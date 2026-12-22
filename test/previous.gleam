@@ -57,6 +57,7 @@ pub fn definition() -> #(
         |> pog.execute(db)
       },
     )
+  let #(ctx, next) = workflow.deadline(ctx, "next", of: step, to: step)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -74,7 +75,7 @@ pub fn definition() -> #(
           let c: #(String, Int) = s.command
           case c.1 {
             0 -> []
-            _ -> [workflow.arm(step, #(c.0, c.1 - 1), slot: "next", due: t + 1)]
+            _ -> [workflow.arm(next, #(c.0, c.1 - 1), due: t + 1)]
           }
         },
       ),

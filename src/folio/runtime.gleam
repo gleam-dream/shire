@@ -888,7 +888,7 @@ fn handling(fault: Fault) -> Handling {
     | error.TraceExpired
     | error.Constraint(_)
     | error.Invalid(_)
-    | error.DuplicateSlot(_)
+    | error.DuplicateDeadline(_)
     | error.ReusedId
     | error.TooEarly -> Count("invalid")
   }

@@ -29,7 +29,7 @@ shipment carries them. The queries are the files in
 
 - Opening sets revision 1. Every later accepted change adds one: extend,
   resolve, and escalation by the deadline.
-- `manage` arms the slot `sla` on open and extend, which replaces any earlier
+- `manage` arms the deadline `sla` on open and extend, which replaces any earlier
   timer, and disarms it on resolve. The timer carries the revision it was
   armed for.
 - `deadline` escalates only if the case is open, the revision matches and

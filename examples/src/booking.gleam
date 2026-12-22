@@ -149,6 +149,8 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
       answer: codec.integer,
       refusal: codec.unit,
     )
+  let #(ctx, expiry) =
+    workflow.deadline(ctx, "expires", of: booking, to: booking)
   let configure =
     workflow.define(
       room,
@@ -173,12 +175,12 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
       evolve: fn(_, change) { change != Vacate },
       react: fn(s, now) {
         case s.change {
-          Vacate -> [workflow.disarm("expires")]
+          Vacate -> [workflow.disarm(expiry)]
           New -> [
             workflow.send(notice, s.command.guest),
-            expiry(booking, s.command, now + hold),
+            release(expiry, s.command, now + hold),
           ]
-          Renew -> [expiry(booking, s.command, now + hold)]
+          Renew -> [release(expiry, s.command, now + hold)]
         }
       },
     )
@@ -191,17 +193,12 @@ pub fn holding(ports: Ports(mode), hold: Int) -> App(mode) {
   App(program, room, booking, notice)
 }
 
-fn expiry(
-  ep: Address(Request, Nil, Refusal),
+fn release(
+  expiry: workflow.Deadline(Request, Request),
   request: Request,
   due: Int,
-) -> workflow.Effect {
-  workflow.arm(
-    ep,
-    Release(request.room, request.guest),
-    slot: "expires",
-    due: due,
-  )
+) -> workflow.Effect(Request) {
+  workflow.arm(expiry, Release(request.room, request.guest), due:)
 }
 
 fn decide(

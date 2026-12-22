@@ -58,6 +58,7 @@ fn app(revision: Int, command: codec.Codec(c), key: fn(c) -> String) {
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, later) = workflow.deadline(ctx, "later", of: schedule, to: record)
   let m =
     workflow.define(
       record,
@@ -73,9 +74,7 @@ fn app(revision: Int, command: codec.Codec(c), key: fn(c) -> String) {
         |> port.recorded(state: codec.unit, facts: codec.unit),
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { Nil },
-      react: fn(s, t) {
-        [workflow.arm(record, s.command, slot: "later", due: t + 10)]
-      },
+      react: fn(s, t) { [workflow.arm(later, s.command, due: t + 10)] },
     )
   let assert Ok(p) =
     ctx |> context.workflow(m) |> context.workflow(producer) |> context.build

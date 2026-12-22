@@ -185,6 +185,7 @@ fn marking(revision: Int) {
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, next) = workflow.deadline(ctx, "next", of: mark, to: mark)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -193,9 +194,7 @@ fn marking(revision: Int) {
         port.none(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
         evolve: fn(_, _) { Nil },
-        react: fn(s, _) {
-          [workflow.arm(mark, 0, slot: "next", due: s.command)]
-        },
+        react: fn(s, _) { [workflow.arm(next, 0, due: s.command)] },
       ),
     )
     |> context.build

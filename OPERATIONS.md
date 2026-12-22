@@ -731,7 +731,7 @@ A paused item blocks nothing else. To repair it:
    still there is paused again at its third failure. Do not use it for `copied`:
    the original [sends those](#a-copy-beside-the-original).
 
-A turn that arms the same deadline slot again replaces a paused item, and
+A turn that arms the same deadline again replaces a paused item, and
 `disarm` deletes it. There is no call to discard an item that can never be
 read; delete its row from `folio_pending` as the owner.
 

@@ -134,6 +134,7 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
       refusal: contract.hold_refusal(),
     )
 
+  let #(ctx, expiry) = workflow.deadline(ctx, "expiry", of: hold, to: hold)
   let stocking =
     workflow.define(
       stock,
@@ -154,10 +155,10 @@ pub fn new(ports: Ports(mode)) -> Result(Inventory(mode), context.Problem) {
         let #(sku, id) = #(s.command.sku, s.command.hold)
         case s.change {
           Some(Hold(status: Held, expires_at: due, ..)) -> [
-            workflow.arm(hold, Expire(sku, id), slot: "expiry", due:),
+            workflow.arm(expiry, Expire(sku, id), due:),
           ]
           Some(Hold(status: Expired, ..)) -> []
-          Some(_) | None -> [workflow.disarm("expiry")]
+          Some(_) | None -> [workflow.disarm(expiry)]
         }
       },
     )

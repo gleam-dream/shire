@@ -154,6 +154,12 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
       refusal: reason,
     )
 
+  let #(ctx, due) = workflow.deadline(ctx, "due", of: invoice, to: collection)
+  let #(ctx, overdue) =
+    workflow.deadline(ctx, "overdue", of: collection, to: collection)
+  let #(ctx, again) =
+    workflow.deadline(ctx, "collect", of: reopen, to: collection)
+
   let one_invoice = codec.option(wire.invoice())
   let crediting =
     workflow.define(
@@ -181,13 +187,12 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
         case s.command {
           Issue(account:, invoice:, ..) -> [
             workflow.arm(
-              collection,
+              due,
               Collect(account, invoice, Remind),
-              slot: "due",
               due: s.change.due,
             ),
           ]
-          Cancel(..) -> [workflow.disarm("due")]
+          Cancel(..) -> [workflow.disarm(due)]
         }
       },
     )
@@ -211,9 +216,8 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
         case s.change.stage {
           Reminded -> [
             workflow.arm(
-              collection,
+              overdue,
               Collect(s.command.account, s.command.invoice, MarkOverdue),
-              slot: "overdue",
               due: s.change.due + grace,
             ),
           ]
@@ -228,23 +232,21 @@ pub fn new(ports: Ports(mode)) -> Result(Ledger(mode), context.Problem) {
         |> port.recorded(state: one_invoice, facts: wire.standing()),
       decide: decide_reopen,
       evolve: fn(_, next) { Some(next) },
-      // The slot is this instance's own. A later cancellation cannot disarm
-      // it, and `collection` then refuses the step.
+      // This deadline is not the one of `invoice`: a later cancellation cannot
+      // disarm it, and `collection` then refuses the step.
       react: fn(s, _) {
         case s.change.stage {
           Current -> [
             workflow.arm(
-              collection,
+              again,
               Collect(s.command.account, s.command.invoice, Remind),
-              slot: "collect",
               due: s.change.due,
             ),
           ]
           Reminded -> [
             workflow.arm(
-              collection,
+              again,
               Collect(s.command.account, s.command.invoice, MarkOverdue),
-              slot: "collect",
               due: s.change.due + grace,
             ),
           ]

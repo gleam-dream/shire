@@ -57,9 +57,10 @@ at any depth.
 | `at`, `under`, `apart` | Declare an address: on the root, on a part under it, or apart from any root |
 | `define` | Bind an address to a port and to `decide`, `evolve` and `react` |
 | `Decision` (`Accept`, `Owe`, `Settle`, `Refuse`, `Unless`) | What `decide` returns. `Unless` gives the refusal for a constraint that the save breaks |
-| `send`, `arm`, `disarm`, `publish` | What `react` returns: `Effect` |
+| `deadline` | Declare a deadline of a workflow |
+| `send`, `arm`, `disarm`, `publish` | What `react` returns: `Effect(by)`, `by` being the command of its workflow |
 | `outlet` | Declare a destination outside the context |
-| `Address(c, a, r)`, `Workflow(mode)`, `Outlet(c)` | Types for annotations |
+| `Address(c, a, r)`, `Workflow(mode)`, `Outlet(c)`, `Deadline(by, c)` | Types for annotations |
 
 `decide` is given the state, the facts, the command and the time. `react` is
 given the `Step`, as `save` is, and the time.
@@ -127,7 +128,7 @@ The rest takes both.
 | `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written, an address or ticket of another definition or store, an outlet without a receiver |
 | `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet, or its trace was pruned |
 | `Erased` | The ID was decided before, and its receipt was erased |
-| `DuplicateSlot(slot)` | One turn used a deadline slot twice |
+| `DuplicateDeadline(name)` | One turn armed or cancelled a deadline twice |
 | `Unacknowledged(declined)` | An outlet's receiver, or the other context of a link, answered `Declined` |
 | `Internal(reason)` | Folio could not complete an attempt |
 

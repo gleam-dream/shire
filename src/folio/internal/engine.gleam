@@ -44,6 +44,7 @@ pub opaque type Builder(root, mode) {
     name: String,
     root: root,
     addresses: List(Identity),
+    timers: List(Timer),
     members: List(Member(mode)),
     revision: Int,
     rules: Int,
@@ -51,11 +52,11 @@ pub opaque type Builder(root, mode) {
 }
 
 pub fn new(name: String) -> Builder(Rootless, mode) {
-  Builder(name, Rootless, [], [], 0, 0)
+  Builder(name, Rootless, [], [], [], 0, 0)
 }
 
 pub fn rooted(name: String, key: Codec(k)) -> Builder(Root(k), mode) {
-  Builder(name, Root(key), [], [], 0, 0)
+  Builder(name, Root(key), [], [], [], 0, 0)
 }
 
 pub fn revision(builder: Builder(r, mode), revision: Int) -> Builder(r, mode) {
@@ -204,15 +205,41 @@ pub fn apart(
   )
 }
 
-pub opaque type Effect {
-  Post(
-    target: Identity,
-    encoded: Result(String, Nil),
-    timer: Option(#(String, Int)),
+/// The deadline `name` of the workflow `by`. Each instance of it has at most one
+/// pending, which `to` receives.
+type Timer {
+  Timer(by: Identity, name: String, to: Identity)
+}
+
+pub opaque type Deadline(by, c) {
+  Deadline(timer: Timer, encode: fn(c) -> Result(String, Nil))
+}
+
+/// Declare a deadline and register it, so that `build` sees two of one name.
+pub fn deadline(
+  builder: Builder(root, mode),
+  name: String,
+  by: Endpoint(by, a, r),
+  to: Endpoint(c, x, y),
+) -> #(Builder(root, mode), Deadline(by, c)) {
+  let timer = Timer(by.id, name, to.id)
+  #(
+    Builder(..builder, timers: [timer, ..builder.timers]),
+    Deadline(timer, outgoing(to, _)),
   )
+}
+
+fn called(timer: Timer) -> String {
+  "deadline " <> timer.name <> " of " <> timer.by.name
+}
+
+/// What a workflow whose command is `by` asks for.
+pub opaque type Effect(by) {
+  Post(target: Identity, encoded: Result(String, Nil))
   /// With the event's key beside its text.
   Tell(event: Identity, encoded: Result(#(String, String), Nil))
-  Disarm(slot: String)
+  Arm(timer: Timer, encoded: Result(String, Nil), due: Int)
+  Disarm(timer: Timer)
 }
 
 fn outgoing(to: Endpoint(c, a, r), command: c) -> Result(String, Nil) {
@@ -221,25 +248,20 @@ fn outgoing(to: Endpoint(c, a, r), command: c) -> Result(String, Nil) {
   encoded
 }
 
-pub fn send(to: Endpoint(c, a, r), command: c) -> Effect {
-  Post(to.id, outgoing(to, command), None)
+pub fn send(to: Endpoint(c, a, r), command: c) -> Effect(by) {
+  Post(to.id, outgoing(to, command))
 }
 
-pub fn arm(
-  slot: String,
-  due: Int,
-  to: Endpoint(c, a, r),
-  command: c,
-) -> Effect {
-  Post(to.id, outgoing(to, command), Some(#(slot, due)))
+pub fn arm(deadline: Deadline(by, c), command: c, due: Int) -> Effect(by) {
+  Arm(deadline.timer, deadline.encode(command), due)
 }
 
-pub fn disarm(slot: String) -> Effect {
-  Disarm(slot)
+pub fn disarm(deadline: Deadline(by, c)) -> Effect(by) {
+  Disarm(deadline.timer)
 }
 
-/// `known` are the addresses effects may name, and `revision` and `rules` the
-/// definition's.
+/// `known` are the addresses effects may name and `timers` the deadlines, and
+/// `revision` and `rules` the definition's.
 type Input {
   Input(
     id: String,
@@ -247,6 +269,7 @@ type Input {
     now: Int,
     body: String,
     known: List(Identity),
+    timers: List(Timer),
     revision: Int,
     rules: Int,
     origin: String,
@@ -336,71 +359,78 @@ fn sender(input: Input, actions: List(p.Action)) -> String {
   }
 }
 
+/// The effects of the workflow `by`, for its instance `input.owner`.
 fn compile_effects(
+  by: Identity,
   input: Input,
-  effects: List(Effect),
+  effects: List(Effect(c)),
 ) -> Result(List(p.Action), Fault) {
-  let indexed = list.index_map(effects, fn(e, i) { #(e, i) })
-  use #(_, actions) <- result.map(
-    list.try_fold(indexed, #([], []), fn(acc, pair) {
-      let #(e, i) = pair
-      let slot = case e {
-        Disarm(s) | Post(_, _, Some(#(s, _))) -> Some(s)
-        _ -> None
+  let slot = fn(timer: Timer) { coding.pack(input.owner, timer.name) }
+  let queue = fn(target: Identity, encoded, i, due, slot) {
+    use body <- result.try(result.replace_error(
+      encoded,
+      error.Invalid(target.name),
+    ))
+    use <- bool.guard(!p.time_ok(due), Error(error.Invalid("deadline")))
+    let id = p.child_id(origin(input, target), input.id, i)
+    Ok(p.Queue(p.Work(id, due, p.Envelope(target.name, body), slot)))
+  }
+  let known = fn(target: Identity, next) {
+    case list.contains(input.known, target) {
+      True -> next()
+      False -> Error(error.Mismatch(target.name))
+    }
+  }
+  // Two workflows may take the same type of command, so the compiler does not
+  // find every deadline of another one.
+  let owned = fn(timer: Timer, next) {
+    case timer.by == by && list.contains(input.timers, timer) {
+      True -> next()
+      False -> Error(error.Mismatch(called(timer)))
+    }
+  }
+  let timers =
+    list.filter_map(effects, fn(effect) {
+      case effect {
+        Arm(timer:, ..) | Disarm(timer:) -> Ok(timer.name)
+        Post(..) | Tell(..) -> Error(Nil)
       }
-      let #(slots, actions) = acc
-      use next <- result.try(case slot {
-        None -> Ok(slots)
-        Some(s) ->
-          case list.contains(slots, s), p.bounded(s) && s != "" {
-            True, _ -> Error(error.DuplicateSlot(s))
-            _, False -> Error(error.Invalid("deadline slot"))
-            _, _ -> Ok([s, ..slots])
-          }
-      })
-      let key = option.map(slot, fn(s) { coding.pack(input.owner, s) })
-      use action <- result.map(case e {
-        Disarm(s) -> Ok(p.Cancel(coding.pack(input.owner, s)))
-        Tell(event, told) -> {
-          use #(body, key) <- result.try(result.replace_error(
-            told,
-            error.Invalid(event.name),
-          ))
-          let id = p.announced(input.origin, event.name, key)
-          let message = p.Envelope(event.name, body)
-          case list.contains(input.known, event) {
-            True -> Ok(p.Announce(p.Work(id, input.now, message, None)))
-            False -> Error(error.Mismatch(event.name))
-          }
-        }
-        Post(target, body, timer) -> {
-          use body <- result.try(result.replace_error(
-            body,
-            error.Invalid(target.name),
-          ))
-          let due = case timer {
-            None -> input.now
-            Some(#(_, due)) -> due
-          }
-          case list.contains(input.known, target), p.time_ok(due) {
-            False, _ -> Error(error.Mismatch(target.name))
-            _, False -> Error(error.Invalid("deadline"))
-            True, True ->
-              Ok(
-                p.Queue(p.Work(
-                  p.child_id(origin(input, target), input.id, i),
-                  due,
-                  p.Envelope(target.name, body),
-                  key,
-                )),
-              )
-          }
-        }
-      })
-      #(next, [action, ..actions])
+    })
+  use _ <- result.try(
+    list.try_fold(timers, [], fn(seen, name) {
+      case list.contains(seen, name) {
+        True -> Error(error.DuplicateDeadline(name))
+        False -> Ok([name, ..seen])
+      }
     }),
   )
-  list.reverse(actions)
+  list.index_map(effects, fn(e, i) { #(e, i) })
+  |> list.try_map(fn(pair) {
+    let #(effect, i) = pair
+    case effect {
+      Post(target, encoded) -> {
+        use <- known(target)
+        queue(target, encoded, i, input.now, None)
+      }
+      Tell(event, told) -> {
+        use <- known(event)
+        use #(body, key) <- result.map(result.replace_error(
+          told,
+          error.Invalid(event.name),
+        ))
+        let id = p.announced(input.origin, event.name, key)
+        p.Announce(p.Work(id, input.now, p.Envelope(event.name, body), None))
+      }
+      Arm(timer, encoded, due) -> {
+        use <- owned(timer)
+        queue(timer.to, encoded, i, due, Some(slot(timer)))
+      }
+      Disarm(timer) -> {
+        use <- owned(timer)
+        Ok(p.Cancel(slot(timer)))
+      }
+    }
+  })
 }
 
 /// What a decision came to: the reply, and unless it was refused, the step to
@@ -424,7 +454,7 @@ pub fn define(
   over: Port(mode, c, s, f, d),
   decide: fn(s, f, c, Int) -> #(Choice(a, d, r), List(#(String, r))),
   evolve: fn(s, d) -> s,
-  react: fn(Step(c, s, d), Int) -> List(Effect),
+  react: fn(Step(c, s, d), Int) -> List(Effect(c)),
 ) -> Member(mode) {
   let refusal = fn(reason, broken) {
     use body <- result.map(checked(ep.reason, reason))
@@ -439,7 +469,7 @@ pub fn define(
       })
       let step = Step(command, state, change, evolve(state, change))
       let effects = react(step, input.now)
-      use actions <- result.map(compile_effects(input, effects))
+      use actions <- result.map(compile_effects(ep.id, input, effects))
       Plan(reply, Some(step), actions, unless, None)
     }
     case choice {
@@ -616,7 +646,12 @@ pub type Rejection {
 }
 
 pub opaque type Program(mode) {
-  Program(schema: p.Schema, members: List(Member(mode)), rules: Int)
+  Program(
+    schema: p.Schema,
+    members: List(Member(mode)),
+    timers: List(Timer),
+    rules: Int,
+  )
 }
 
 fn valid_name(s: String) -> Bool {
@@ -651,6 +686,33 @@ fn names(items: List(String)) -> Result(Nil, Rejection) {
   Nil
 }
 
+/// A name is written into the slot of each pending deadline, so anything that
+/// an older release armed may go on: only what no slot can hold is refused.
+fn deadlines(
+  timers: List(Timer),
+  addresses: List(Identity),
+) -> Result(Nil, Rejection) {
+  use _ <- result.map(
+    list.try_fold(timers, [], fn(seen, timer: Timer) {
+      let key = #(timer.by, timer.name)
+      use <- bool.guard(
+        timer.name == "" || !p.bounded(timer.name),
+        Error(InvalidName(called(timer))),
+      )
+      use <- bool.guard(
+        !list.contains(addresses, timer.by)
+          || !list.contains(addresses, timer.to),
+        Error(ForeignDeclaration(called(timer))),
+      )
+      case list.contains(seen, key) {
+        True -> Error(Duplicate(called(timer)))
+        False -> Ok([key, ..seen])
+      }
+    }),
+  )
+  Nil
+}
+
 pub fn build(builder: Builder(root, mode)) -> Result(Program(mode), Rejection) {
   let members = list.reverse(builder.members)
   let addresses = list.reverse(builder.addresses)
@@ -662,6 +724,7 @@ pub fn build(builder: Builder(root, mode)) -> Result(Program(mode), Rejection) {
   let foreign = list.find(members, fn(m) { !list.contains(addresses, m.id) })
   let undefined =
     list.find(addresses, fn(a) { !list.any(members, fn(m) { m.id == a }) })
+  use _ <- result.try(deadlines(list.reverse(builder.timers), addresses))
   case members, foreign, undefined {
     [], _, Error(Nil) -> Error(Empty)
     _, Ok(m), _ -> Error(ForeignDeclaration(m.id.name))
@@ -669,7 +732,7 @@ pub fn build(builder: Builder(root, mode)) -> Result(Program(mode), Rejection) {
     _, _, _ -> {
       let contracts = list.map(members, fn(m) { #(m.id.name, m.id.shape) })
       let schema = p.Schema(builder.name, contracts, builder.revision)
-      Ok(Program(schema, members, builder.rules))
+      Ok(Program(schema, members, builder.timers, builder.rules))
     }
   }
 }
@@ -1092,6 +1155,7 @@ fn input(
     now,
     message.body,
     known,
+    program.timers,
     program.schema.revision,
     program.rules,
     origin,
@@ -1762,7 +1826,7 @@ pub fn outlet(
   #(register(builder, route(outlet)), outlet)
 }
 
-pub fn publish(outlet: Outlet(c), command: c) -> Effect {
+pub fn publish(outlet: Outlet(c), command: c) -> Effect(by) {
   send(outlet.ep, command)
 }
 
@@ -2467,7 +2531,7 @@ pub fn event(
   #(register(builder, copying(ep)), Event(ep))
 }
 
-pub fn announce(event: Event(c), command: c) -> Effect {
+pub fn announce(event: Event(c), command: c) -> Effect(by) {
   Tell(event.ep.id, keyed(event.ep, command))
 }
 

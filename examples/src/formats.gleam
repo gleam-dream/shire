@@ -47,7 +47,7 @@ type Formats(c) {
 }
 
 /// Answers the amount, or refuses a negative one. An accepted payment arms
-/// the same command again, due at `due`, in the slot `timer`.
+/// the same command again, due at `due`.
 fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
   let ctx = context.new(schema) |> context.revision(revision)
   let #(ctx, pay) =
@@ -60,6 +60,7 @@ fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
       answer: formats.answer,
       refusal: formats.refusal,
     )
+  let #(ctx, timer) = workflow.deadline(ctx, "timer", of: pay, to: pay)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -73,7 +74,7 @@ fn pay(schema: String, revision: Int, due: Int, formats: Formats(c)) -> Pay(c) {
           }
         },
         evolve: fn(_, _) { Nil },
-        react: fn(s, _) { [workflow.arm(pay, s.command, slot: "timer", due:)] },
+        react: fn(s, _) { [workflow.arm(timer, s.command, due:)] },
       ),
     )
     |> context.build
@@ -424,7 +425,7 @@ fn replies(pool: process.Name(pog.Message)) -> Nil {
 
 fn keys(pool: process.Name(pog.Message)) -> Nil {
   let timers = fn(found: Found(Payment)) {
-    // The next payment of x arms the same slot.
+    // The next payment of x arms the same deadline.
     let assert Ok(_) =
       runtime.submit(found.store, "next", found.app.pay, #("x", 1))
     let assert Ok(runtime.Backlog(pending:, ..)) = runtime.backlog(found.store)

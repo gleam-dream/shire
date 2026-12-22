@@ -22,8 +22,8 @@ fn tally() -> Port(Memory(Int), String, Int, Nil, change) {
   port.memory(load: fn(n, _) { #(n, Nil) }, save: fn(_, s) { s.after })
 }
 
-/// F-slot: a slot is owned by the arming instance. Another workflow at the
-/// same root disarming the same slot name is accepted and changes nothing.
+/// F-slot (fixed): a deadline is of the workflow it was declared for. Another
+/// one of the same command that disarms it faults in its first turn.
 fn foreign_disarm() -> Nil {
   let ctx = context.rooted("probe_slot", codec.text)
   let #(ctx, fire) =
@@ -53,6 +53,7 @@ fn foreign_disarm() -> Nil {
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, due) = workflow.deadline(ctx, "due", of: start, to: fire)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -70,9 +71,7 @@ fn foreign_disarm() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 0) },
         evolve: fn(n, _) { n },
-        react: fn(s, t) {
-          [workflow.arm(fire, s.command, slot: "due", due: t + 10)]
-        },
+        react: fn(s, t) { [workflow.arm(due, s.command, due: t + 10)] },
       ),
     )
     |> context.workflow(
@@ -81,19 +80,16 @@ fn foreign_disarm() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 0) },
         evolve: fn(n, _) { n },
-        react: fn(_, _) { [workflow.disarm("due")] },
+        react: fn(_, _) { [workflow.disarm(due)] },
       ),
     )
     |> context.build
   let s = runtime.memory(definition, 0)
   let assert Ok(#(s, runtime.Accepted(Nil))) =
     runtime.submit(s, "start", start, "a")
-  let assert Ok(s) = runtime.at(s, 1)
-  let assert Ok(#(s, runtime.Accepted(Nil))) =
+  let assert Error(error.Mismatch("deadline due of start")) =
     runtime.submit(s, "stop", stop, "a")
-  let assert Ok(s) = runtime.at(s, 10)
-  let assert Ok([_]) = runtime.ready(s, 10)
-  io.println("probe slot: disarm from another workflow was a silent no-op")
+  io.println("probe slot: disarm from another workflow was refused")
 }
 
 /// F-delivery (fixed): a delivered deadline returns what its target
@@ -183,6 +179,7 @@ fn unregistered_target() -> Nil {
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, due) = workflow.deadline(ctx, "due", of: start, to: target)
   let assert Error(context.Undefined("target")) =
     ctx
     |> context.workflow(
@@ -191,7 +188,7 @@ fn unregistered_target() -> Nil {
         tally(),
         decide: fn(_, _, _, _) { workflow.Accept(Nil, 1) },
         evolve: fn(n, d) { n + d },
-        react: fn(_, t) { [workflow.arm(target, "x", slot: "due", due: t + 1)] },
+        react: fn(_, t) { [workflow.arm(due, "x", due: t + 1)] },
       ),
     )
     |> context.build

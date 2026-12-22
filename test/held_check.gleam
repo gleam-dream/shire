@@ -58,6 +58,7 @@ fn app() -> App {
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, later) = workflow.deadline(ctx, "t", of: tick, to: tick)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -68,7 +69,7 @@ fn app() -> App {
         case s.command {
           #(_, 0) -> []
           #(text, ms) -> [
-            workflow.arm(tick, #(text, 0), slot: "t", due: now + ms),
+            workflow.arm(later, #(text, 0), due: now + ms),
           ]
         }
       }),

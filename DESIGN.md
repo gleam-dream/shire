@@ -8,7 +8,7 @@ why. To write a context read [STORAGE.md](STORAGE.md); to run one read
 
 A context owns its tables and its workflows. On PostgreSQL it is one schema. A
 workflow owns the meaning of its address: the command it takes, its answer and
-refusal, and its deadline slots.
+refusal, and its deadlines.
 
 An address finds an **instance** in each command. In a rooted context `at` keys
 the instance by the root, and `under` by the root and a part. `apart` keys it by
@@ -137,9 +137,9 @@ says otherwise, nothing is recorded and the ID stays unused.
 | `runtime.open`, or the first call of a store from `runtime.unopened` | The schema is missing or does not match | `SchemaChanged`; without a connection, `Busy` |
 | `runtime.open` | The pool started before the application `folio`, or another module took its [integer types](STORAGE.md#integers) | `Internal(reason)`, which says what to do |
 | Every call of a store | A release or another Folio engine was applied | `SchemaChanged` |
-| Input | An empty ID; an ID, key or slot over 512 bytes; a NUL character anywhere in a command; a due time outside 0 to 2^63−1; a value that does not survive its codec | `Invalid` |
+| Input | An empty ID; an ID or key over 512 bytes; a NUL character anywhere in a command; a due time outside 0 to 2^63−1; a value that does not survive its codec | `Invalid` |
 | Input | An address, or an effect's target, of another definition | `Mismatch` |
-| Input | One slot used twice in a turn | `DuplicateSlot` |
+| Input | One deadline armed or cancelled twice in a turn | `DuplicateDeadline` |
 | Port | See [STORAGE.md](STORAGE.md#what-a-failure-in-a-port-becomes) | `Port`, `Constraint`, `Storage` or `Corrupt` |
 | Port | The save breaks a constraint that the decision names with `Unless` | `Refused(reason)`, **recorded** |
 | Stored text | A command, answer or refusal that the codec does not read back exactly | `Corrupt` |
@@ -320,13 +320,24 @@ of the fence is taken away. Folio 0.1 and `125af44` do not know this fence.
 `react` returns effects, and they commit with the turn:
 
 - `workflow.send(to, command)` queues work that is due at once.
-- `workflow.arm(to, command, slot:, due:)` queues work for a time, and replaces
-  what the slot held. `workflow.disarm(slot)` deletes it. **A slot belongs to
-  the instance that armed it.** Another instance or workflow cannot renew or
-  cancel it, and disarming it there does nothing. Where that matters, let the
-  target decide from the stored state.
+- `workflow.arm(deadline, command, due:)` queues work for a time, and replaces
+  what this deadline still held. `workflow.disarm(deadline)` deletes it. A
+  deadline is a value: `workflow.deadline(ctx, name, of:, to:)` declares it for
+  one workflow and one target. **Each instance has its own.** Another instance
+  cannot renew or cancel it; where that matters, let the target decide from the
+  stored state.
 - `workflow.publish(outlet, command)` queues work for another system.
 - `event.announce(event, command)` queues one item, whoever listens.
+
+An effect has the command type of the workflow that returns it, so the compiler
+refuses the deadline of a workflow with another command. If the two take the
+same type, or the builder with the deadline was dropped, the first turn that
+names it ends with `Mismatch`. `context.build` refuses two deadlines of one name
+for one workflow, and a deadline of or to another builder's address.
+
+What is stored for a deadline is its instance and its name. So the name is as
+permanent as a workflow's: a deadline that waits under an old name is delivered,
+and nothing cancels or replaces it.
 
 The ID of a work item comes from its parent's ID and the effect's position, so
 the same message always queues the same IDs. An event's ID comes from its name and

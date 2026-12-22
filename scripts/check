@@ -55,6 +55,17 @@ part_store() {
   gleam run -m replay_restored
 }
 
+# Deadlines that the last commit armed in which they were strings.
+part_waiting() {
+  disposable
+  start_cluster
+  mkdir "$tmp/strings"
+  git archive c2fa0eb -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/strings"
+  cp scripts/waiting_seed.gleam "$tmp/strings/test/"
+  (cd "$tmp/strings" && gleam run -m waiting_seed)
+  gleam run -m waiting_check
+}
+
 # Requests whose answer is owed: who fetches a reply, and a race of three ends
 # during which the server is stopped at once.
 part_obligations() {
@@ -523,7 +534,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library hosts migrations restart turns store obligations erasure planted listeners unguarded events unheard newcomer delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library hosts migrations restart turns store waiting obligations erasure planted listeners unguarded events unheard newcomer delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"

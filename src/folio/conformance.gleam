@@ -370,7 +370,7 @@ fn queues(
       <> " as "
       <> w.id
       <> case w.slot {
-        Some(slot) -> " in slot " <> opened(slot)
+        Some(slot) -> " as deadline " <> opened(slot)
         None -> ""
       }
     })

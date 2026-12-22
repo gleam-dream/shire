@@ -226,6 +226,7 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
       refusal:,
     )
 
+  let #(ctx, sla) = workflow.deadline(ctx, "sla", of: manage, to: deadline)
   let managing =
     workflow.define(
       manage,
@@ -252,7 +253,16 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
         }
       },
       evolve: fn(_, next) { Some(next) },
-      react: fn(s, _now) { timer(deadline, s.command.case_id, s.change) },
+      react: fn(s, _now) {
+        let Case(status:, revision:, due:) = s.change
+        case status {
+          Open -> [
+            workflow.arm(sla, Deadline(s.command.case_id, revision), due:),
+          ]
+          Resolved -> [workflow.disarm(sla)]
+          Escalated -> []
+        }
+      },
     )
   let expiring =
     workflow.define(
@@ -267,7 +277,7 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
         }
       },
       evolve: fn(_, next) { Some(next) },
-      react: fn(s, _now) { timer(deadline, s.command.case_id, s.change) },
+      react: fn(_, _) { [] },
     )
 
   ctx
@@ -278,26 +288,6 @@ pub fn app(ports: Ports(mode)) -> Result(Desk(mode), String) {
   |> result.map_error(fn(problem) {
     "invalid case desk definition: " <> string.inspect(problem)
   })
-}
-
-/// An open case has a deadline, and a resolved one has none.
-fn timer(
-  deadline: Address(Deadline, Nil, Rejection),
-  case_id: String,
-  next: Case,
-) -> List(workflow.Effect) {
-  case next.status {
-    Open -> [
-      workflow.arm(
-        deadline,
-        Deadline(case_id, next.revision),
-        slot: "sla",
-        due: next.due,
-      ),
-    ]
-    Resolved -> [workflow.disarm("sla")]
-    Escalated -> []
-  }
 }
 
 fn evidence(port: CasePort(mode, command)) -> CasePort(mode, command) {

@@ -82,6 +82,7 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
       answer: codec.initial("loan answer", codec.unit),
       refusal: codec.initial("loan refusal", codec.text),
     )
+  let #(ctx, end) = workflow.deadline(ctx, "due", of: loan, to: loan)
   let lending =
     workflow.define(
       loan,
@@ -104,9 +105,9 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
         case step.after {
           Some(Loan(late: True, ..)) -> []
           Some(Loan(due:, ..)) -> [
-            workflow.arm(loan, Overdue(step.command.book), slot: "due", due:),
+            workflow.arm(end, Overdue(step.command.book), due:),
           ]
-          None -> [workflow.disarm("due")]
+          None -> [workflow.disarm(end)]
         }
       },
     )

@@ -70,7 +70,7 @@ pub fn silent(
 fn placing(
   ctx,
   orders: Port(mode, Order, Option(Int), Nil, Order),
-  react: fn(Order) -> List(Effect),
+  react: fn(Order) -> List(Effect(Order)),
 ) -> #(context.Definition(mode), Address(Order, Nil, String)) {
   let #(ctx, place) =
     workflow.apart(

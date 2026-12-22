@@ -42,6 +42,7 @@ pub fn hub(names: List(String)) -> Hub(mode) {
     by_key(ctx, "later", codec.pair(codec.text, codec.boolean), fn(c) { c.0 })
   let #(ctx, told) =
     by_key(ctx, "told", codec.pair(codec.text, codec.text), fn(c) { c.0 })
+  let #(ctx, last) = workflow.deadline(ctx, "later", of: later, to: later)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -56,7 +57,7 @@ pub fn hub(names: List(String)) -> Hub(mode) {
       doing(later, fn(command, now) {
         case command {
           #(id, True) -> [
-            workflow.arm(later, #(id, False), slot: "later", due: now + 10),
+            workflow.arm(last, #(id, False), due: now + 10),
           ]
           _ -> []
         }

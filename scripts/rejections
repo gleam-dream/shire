@@ -59,6 +59,23 @@ pub fn good(){
   let #(shop, sale) = workflow.apart(context.new("shop"),"sale",codec.text,fn(k){k},codec.text,codec.unit,codec.unit)
   #(shop, workflow.send(sale,"x"))
 }'
+# A deadline is declared for one workflow and one target. The workflow `order`
+# takes an `Int`, and what may arm or cancel it is typed by that.
+over_deadline() { # over_deadline <the command of the workflow> <its effect>
+  printf '%s\n' "import folio/context
+import folio/port
+import folio/workflow
+pub fn client(c:context.Builder(r,m),order:workflow.Address(Int,Nil,Nil),pay:workflow.Address(String,Nil,Nil),a:workflow.Address($1,Nil,Nil),p:port.Port(m,$1,Nil,Nil,Nil)){
+  let #(c,approval)=workflow.deadline(c,\"approval\",of:order,to:pay)
+  context.workflow(c,workflow.define(a,p,decide:fn(_,_,_,_){workflow.Accept(Nil,Nil)},evolve:fn(_,_){Nil},react:fn(_,now){[$2]}))
+}"
+}
+accept 'deadline of its own workflow' "$(over_deadline Int 'workflow.arm(approval,"x",due:now)')"
+reject 'a deadline by its name' "$(over_deadline Int 'workflow.disarm("aproval")')" 'Type mismatch' 'workflow.Deadline(Int, a)' 'String'
+reject 'a misspelt deadline' "$(over_deadline Int 'workflow.disarm(aproval)')" 'Unknown variable'
+reject 'the deadline of another workflow armed' "$(over_deadline Bool 'workflow.arm(approval,"x",due:now)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Int))'
+reject 'the deadline of another workflow cancelled' "$(over_deadline Bool 'workflow.disarm(approval)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), Int) -> List(workflow.Effect(Int))'
+reject 'a deadline with the command of another target' "$(over_deadline Int 'workflow.arm(approval,1,due:now)')" 'Type mismatch' 'String' 'Int'
 reject 'writes in a refusal' 'import folio/workflow
 pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
 reject 'a live database in simulation' 'import folio/port

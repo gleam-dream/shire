@@ -146,7 +146,7 @@ pub fn label(fault: Fault) -> String {
     error.Corrupt(_) -> "corrupt"
     error.Invalid(_) -> "invalid"
     error.Mismatch(_) -> "mismatch"
-    error.DuplicateSlot(_) -> "duplicate slot"
+    error.DuplicateDeadline(_) -> "duplicate deadline"
     error.ReusedId -> "reused id"
     error.Erased -> "erased"
     error.Obsolete -> "obsolete"

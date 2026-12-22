@@ -1,6 +1,6 @@
 //// The context that the nodes serve. An `add` puts an amount on an account
-//// and answers the new balance, arms a reminder of its own that falls due soon,
-//// and publishes a payment to a receiver outside. So one command that was
+//// and answers the new balance, has a `wait` of its own that arms a reminder due
+//// soon, and publishes a payment to a receiver outside. So one command that was
 //// settled once leaves one receipt, one reminder and one payment, and the
 //// answers of an account are its balances in a serial order.
 ////
@@ -11,7 +11,6 @@ import folio/context
 import folio/port.{type Postgres}
 import folio/workflow.{type Address, type Outlet}
 import gleam/dynamic/decode
-import gleam/int
 import gleam/option
 import gleam/result
 import pog
@@ -39,8 +38,8 @@ pub type Release {
     /// Whether an `add` also sends thanks, to a workflow and a table that the
     /// first release does not know.
     thanks: Bool,
-    /// Whether an `add` counts its deadline from the clock of the database, as
-    /// Folio gives it, or from that of its own host.
+    /// Whether a reminder counts from the clock of the database, as Folio
+    /// gives it, or from that of its own host.
     stamped: Bool,
   )
 }
@@ -100,6 +99,17 @@ pub fn new(
       answer: codec.integer,
       refusal: codec.text,
     )
+  let #(ctx, wait) =
+    workflow.apart(
+      ctx,
+      "wait",
+      identity: amount,
+      key: fn(nth) { nth },
+      command: amount,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let #(ctx, due) = workflow.deadline(ctx, "due", of: wait, to: remind)
   let adding =
     workflow.define(
       add,
@@ -126,24 +136,29 @@ pub fn new(
         workflow.Accept({ balance + amount } / unit, amount)
       },
       evolve: fn(balance, amount) { balance + amount },
-      react: fn(s, now) {
-        let now = case stamped {
-          True -> now
-          False -> host_clock()
-        }
+      react: fn(s, _) {
         let after = [
           workflow.publish(pay, s.command),
-          workflow.arm(
-            remind,
-            s.command.0,
-            slot: int.to_string(s.after / unit),
-            due: now + 50,
-          ),
+          workflow.send(wait, #(s.command.0, s.after / unit)),
         ]
         case thanks {
           True -> [workflow.send(thank, s.command.0), ..after]
           False -> after
         }
+      },
+    )
+  let waiting =
+    workflow.define(
+      wait,
+      port.none(),
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+      evolve: fn(_, _) { Nil },
+      react: fn(s, now) {
+        let now = case stamped {
+          True -> now
+          False -> host_clock()
+        }
+        [workflow.arm(due, s.command.0, due: now + 50)]
       },
     )
   let reminding =
@@ -166,7 +181,11 @@ pub fn new(
       evolve: fn(_, _) { Nil },
       react: fn(_, _) { [] },
     )
-  let ctx = ctx |> context.workflow(adding) |> context.workflow(reminding)
+  let ctx =
+    ctx
+    |> context.workflow(adding)
+    |> context.workflow(waiting)
+    |> context.workflow(reminding)
   let assert Ok(definition) =
     context.build(case thanks {
       True -> context.workflow(ctx, thanking)

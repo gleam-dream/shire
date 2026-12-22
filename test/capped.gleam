@@ -120,9 +120,6 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
       refusal: codec.text,
     )
   let #(ctx, out) = workflow.outlet(ctx, "out", codec.text)
-  let tells = fn(rules: Rules) {
-    [workflow.send(note, rules.note), workflow.publish(out, rules.note)]
-  }
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -141,7 +138,7 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
           }
         },
         evolve: fn(_, rules: Rules) { Some(rules.level) },
-        react: fn(s, _) { tells(s.change) },
+        react: fn(s, _) { tells(note, out, s.change) },
       ),
     )
     |> context.workflow(
@@ -160,7 +157,7 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
           }
         },
         evolve: fn(_, change: #(String, Rules)) { Some(change.0) },
-        react: fn(s, _) { tells(s.change.1) },
+        react: fn(s, _) { tells(note, out, s.change.1) },
       ),
     )
     |> context.workflow(
@@ -183,6 +180,10 @@ pub fn new(ports: Ports(mode), rules: fn() -> Rules) -> Capped(mode) {
     )
     |> context.build
   Capped(definition:, set:, alias:, own:, out:)
+}
+
+fn tells(note, out, rules: Rules) {
+  [workflow.send(note, rules.note), workflow.publish(out, rules.note)]
 }
 
 // --- memory ----------------------------------------------------------------

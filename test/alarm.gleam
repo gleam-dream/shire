@@ -59,15 +59,14 @@ pub fn new(
       answer: codec.integer,
       refusal: codec.text,
     )
+  let #(ctx, later) = workflow.deadline(ctx, "ring", of: set, to: ring)
   let arming =
     workflow.define(
       set,
       ports.set,
       decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
       evolve: fn(_, _) { True },
-      react: fn(s, t) {
-        [workflow.arm(ring, s.command, slot: "ring", due: t + 10)]
-      },
+      react: fn(s, t) { [workflow.arm(later, s.command, due: t + 10)] },
     )
   let ringing =
     workflow.define(

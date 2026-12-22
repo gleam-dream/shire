@@ -9,9 +9,9 @@ comes from the two consumers' reports,
 
 ## P4. Cancel a deadline of another instance
 
-A slot belongs to the instance that armed it, and `disarm` from another workflow
-silently does nothing. Proposal: `workflow.disarm_at(address, command, slot)`,
-with the owner computed from the target's key.
+A deadline belongs to the instance that armed it, and another workflow cannot
+disarm it. Proposal: `workflow.disarm_at(deadline, command)`, with the owner
+computed from the key of the deadline's own workflow.
 
 ## P5. Smaller points
 
@@ -39,4 +39,5 @@ Each gap has a sign that would bring the work back.
 | An erasure reads every receipt | A journal whose pass takes longer than an operator can wait, or erasures every hour | Let `about` name instances, and find their receipts by an index |
 | No call discards an item that nobody will repair | Operators who delete rows of `folio_pending` by hand every week | A call that deletes a paused item and leaves a receipt |
 | A worker's look for replies reads past the other context's due backlog | Looks that take longer than the poll, beside a backlog of many hundred thousand | An index of the replies alone |
+| An instance has one deadline of each declared name, so it cannot have a number of them that only its data knows | An instance whose parts each need a deadline and cannot be instances of their own | A declared family of deadlines, armed with a part in a codec of its own |
 | A server's clock can step back, and Folio does not compare a turn's time with the instance's previous one | A rule broken by time running backwards | Keep the last time on the instance and refuse an earlier one |

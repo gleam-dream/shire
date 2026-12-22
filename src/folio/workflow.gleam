@@ -22,9 +22,14 @@ pub type Workflow(mode) =
   engine.Member(mode)
 
 /// Work a decision asks for once it commits: a command sent now or at a
-/// deadline, a deadline cancelled, or an intent published to an outlet.
-pub type Effect =
-  engine.Effect
+/// deadline, a deadline cancelled, or an intent published to an outlet. `by`
+/// is the command of the workflow whose `react` returns it.
+pub type Effect(by) =
+  engine.Effect(by)
+
+/// A deadline of a workflow whose command is `by`, which sends a `c`.
+pub type Deadline(by, c) =
+  engine.Deadline(by, c)
 
 /// A typed destination outside the context.
 pub type Outlet(c) =
@@ -149,7 +154,7 @@ pub fn define(
   port: Port(mode, c, s, f, d),
   decide decide: fn(s, f, c, Int) -> Decision(a, d, r),
   evolve evolve: fn(s, d) -> s,
-  react react: fn(Step(c, s, d), Int) -> List(Effect),
+  react react: fn(Step(c, s, d), Int) -> List(Effect(c)),
 ) -> Workflow(mode) {
   engine.define(
     address,
@@ -161,26 +166,41 @@ pub fn define(
 }
 
 /// Send `command` to `to` once the turn commits.
-pub fn send(to: Address(c, a, r), command: c) -> Effect {
+pub fn send(to: Address(c, a, r), command: c) -> Effect(by) {
   engine.send(to, command)
 }
 
-/// Send `command` to `to` at `due`, unless the slot is disarmed or armed
-/// again first. A slot names one pending deadline of this instance.
-/// Another instance, or another workflow with the same key, has slots of its
-/// own.
-pub fn arm(
-  to: Address(c, a, r),
-  command: c,
-  slot slot: String,
-  due due: Int,
-) -> Effect {
-  engine.arm(slot, due, to, command)
+/// Declare a deadline of the workflow at `of`, and register it. When it is due,
+/// `to` receives the command that it was armed with:
+///
+///     let #(ctx, approval) =
+///       workflow.deadline(ctx, "approval", of: order, to: order)
+///
+/// Each instance of `of` has one of its own, at most one pending. Another
+/// workflow cannot arm or cancel it: the compiler refuses that if the two take
+/// different commands, and the turn ends with `Mismatch` if they take the same.
+///
+/// The name is stored with what is pending, so keep it for as long as one may
+/// be. Under a new name nothing cancels or replaces what the old one armed. It
+/// is still delivered.
+pub fn deadline(
+  builder: Builder(root, mode),
+  name: String,
+  of by: Address(by, a, r),
+  to to: Address(c, x, y),
+) -> #(Builder(root, mode), Deadline(by, c)) {
+  engine.deadline(builder, name, by, to)
 }
 
-/// Cancel this instance's pending deadline in `slot`, if there is one.
-pub fn disarm(slot: String) -> Effect {
-  engine.disarm(slot)
+/// Send `command` at `due`, unless this instance disarms the deadline or arms it
+/// again first.
+pub fn arm(deadline: Deadline(by, c), command: c, due due: Int) -> Effect(by) {
+  engine.arm(deadline, command, due)
+}
+
+/// Cancel this instance's deadline, if it is pending.
+pub fn disarm(deadline: Deadline(by, c)) -> Effect(by) {
+  engine.disarm(deadline)
 }
 
 /// Declare a destination outside this context, and register it. Connect its
@@ -194,6 +214,6 @@ pub fn outlet(
 }
 
 /// Queue `command` for the outlet's receiver once the turn commits.
-pub fn publish(outlet: Outlet(c), command: c) -> Effect {
+pub fn publish(outlet: Outlet(c), command: c) -> Effect(by) {
   engine.publish(outlet, command)
 }

@@ -90,6 +90,7 @@ fn new(
       answer: codec.integer,
       refusal: codec.integer,
     )
+  let #(ctx, end) = workflow.deadline(ctx, "end", of: address, to: address)
   let assert Ok(definition) =
     context.workflow(
       ctx,
@@ -113,12 +114,7 @@ fn new(
           case s.command.amount {
             0 -> []
             _ -> [
-              workflow.arm(
-                address,
-                Change(s.command.name, 0, []),
-                slot: "end",
-                due: now + wait,
-              ),
+              workflow.arm(end, Change(s.command.name, 0, []), due: now + wait),
             ]
           }
         },
@@ -446,7 +442,8 @@ fn statements(pool: Pool) -> Nil {
   compared(pool, Pair(..silent(right), wait: #(20, 21)), commands)
   |> reports([
     "at one:", "the work that only one has queued\n",
-    "PostgreSQL: change Change(\"a\", 0, []) due at ", "in slot (change:a, end)",
+    "PostgreSQL: change Change(\"a\", 0, []) due at ",
+    "as deadline (change:a, end)",
   ])
 
   // The rows of the comparison before are there.

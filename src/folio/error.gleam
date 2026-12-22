@@ -48,7 +48,7 @@ pub type Fault {
   Corrupt(resource: String)
   Invalid(resource: String)
   Mismatch(resource: String)
-  DuplicateSlot(slot: String)
+  DuplicateDeadline(name: String)
   ReusedId
   /// This ID was decided before, and `runtime.erase` has removed what its
   /// turn recorded. Nothing ran, and nothing says whether the command was the

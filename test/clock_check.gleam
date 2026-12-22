@@ -42,6 +42,7 @@ fn clocks() -> Clocks {
       answer: codec.integer,
       refusal: codec.unit,
     )
+  let #(ctx, later) = workflow.deadline(ctx, "later", of: stamp, to: stamp)
   let stamping =
     workflow.define(
       stamp,
@@ -53,7 +54,7 @@ fn clocks() -> Clocks {
         case c.1 {
           0 -> []
           delay if delay > 0 -> [
-            workflow.arm(stamp, #(c.0, 0), slot: "later", due: now + delay),
+            workflow.arm(later, #(c.0, 0), due: now + delay),
           ]
           _ -> [workflow.publish(published, now)]
         }

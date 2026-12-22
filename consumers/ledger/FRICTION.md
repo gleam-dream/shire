@@ -36,7 +36,7 @@ a workflow that is not listed is reported as `unread`.
   taken before the erasure, and the same steps erase the person again.
 - **Control.** After `runtime.forget` the old request runs again.
 - **Friction.** Deadlines keep an account from being erased at once: `closing`
-  cannot disarm a slot of another instance (P4 in the
+  cannot disarm a deadline of another instance (P4 in the
   [proposals](../../PROPOSALS.md)), so one waits until they are due.
 
 ## The credit limit
@@ -159,24 +159,24 @@ is a worse answer. The caller gets a fault, or a refusal whose total is wrong,
 until the port loads the `Standing` and the decision uses `admit`. A rule that
 no trigger keeps has the old problem in full.
 
-### 3. Unsafe: a deadline slot belongs to one workflow instance (*probe*)
+### 3. A deadline belongs to one workflow instance (*probe*)
 
-The due deadline is armed by the `invoice` instance. `workflow.disarm("due")`
-from another workflow of the same account is accepted and does nothing.
+The due deadline is declared for `invoice`. Another workflow of the same account
+cannot disarm it: the compiler refuses that, or the first turn if the two take
+the same command. Before, it was accepted and did nothing.
 
 - Cancelling had to share the `invoice` address with issuing in order to disarm
   the deadline, which causes finding 4.
 - A paid invoice's deadline still fires, and `collection` refuses it with
   `Settled`.
-- `reopen` arms the next collection step in a slot of its own, because it
-  cannot renew the slot of `invoice`. A later cancellation cannot disarm it,
+- `reopen` arms the next collection step by a deadline of its own, because it
+  cannot renew the one of `invoice`. A later cancellation cannot disarm it,
   and an invoice cancelled after its reminder keeps `collection`'s deadline
   too. A deadline of a cancelled invoice is refused with `Settled`. If the
   invoice is reopened first, two deadlines are due for one step: one takes it
   and the other gets `OutOfStep`. The scenario shows each case on both stores.
 
-Proposal: name the owner of the slot, `workflow.disarm_at(address, command,
-slot)`, or refuse to disarm a slot that the instance never armed.
+Proposal: name the instance, `workflow.disarm_at(deadline, command)`.
 
 ### 4. Unsafe: one facts type for all commands of an address
 

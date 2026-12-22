@@ -28,6 +28,7 @@ fn ticking(calls, always, idle) {
       refusal: codec.unit,
     )
   let #(ctx, bell) = workflow.outlet(ctx, "bell", codec.integer)
+  let #(ctx, again) = workflow.deadline(ctx, "tick", of: tick, to: tick)
   let assert Ok(program) =
     ctx
     |> context.workflow(
@@ -45,7 +46,7 @@ fn ticking(calls, always, idle) {
           case s.command {
             0 -> [workflow.publish(bell, s.after)]
             left -> [
-              workflow.arm(tick, left - 1, slot: "tick", due: now + 2),
+              workflow.arm(again, left - 1, due: now + 2),
             ]
           }
         },

@@ -1,11 +1,11 @@
-//// One deadline slot under replacement, cancellation and delivery at once,
+//// One deadline deadline under replacement, cancellation and delivery at once,
 //// plus late, out-of-order and stale tickets.
 ////
-//// A lease arms or cancels its "expiry" slot. Each armed version targets a
+//// A lease arms or cancels its "expiry" deadline. Each armed version targets a
 //// separate fire workflow that counts how often that version fired. A
 //// ticket fetched before a replacement or cancellation must become
 //// Obsolete without effect, every redelivery of a committed ticket must
-//// return its receipt, and a cancelled slot must never come back.
+//// return its receipt, and a cancelled deadline must never come back.
 
 import adversity_deadlines/sql
 import adversity_support as s
@@ -59,7 +59,8 @@ fn app() -> Lease {
       answer: codec.integer,
       refusal: codec.unit,
     )
-  // Any version but zero replaces the slot. The answer is the lease's whole
+  let #(ctx, expiry) = workflow.deadline(ctx, "expiry", of: lease, to: fire)
+  // Any version but zero replaces the deadline. The answer is the lease's whole
   // history, which tells in what order its turns committed.
   let leasing =
     workflow.define(
@@ -71,8 +72,8 @@ fn app() -> Lease {
       evolve: fn(past, version) { list.append(past, [version]) },
       react: fn(s, now) {
         case s.change {
-          0 -> [workflow.disarm("expiry")]
-          _ -> [workflow.arm(fire, s.command, slot: "expiry", due: now)]
+          0 -> [workflow.disarm(expiry)]
+          _ -> [workflow.arm(expiry, s.command, due: now)]
         }
       },
     )
@@ -176,14 +177,14 @@ fn deterministic(pool, admin: pog.Connection) -> Nil {
   installed.emptied(pool, "adversity_deadlines")
   let store = installed.open(app.program, pool) |> runtime.checked
   let k = "det"
-  // The slot is armed for the turn's own time, so it is due at once: an
+  // The deadline is armed for the turn's own time, so it is due at once: an
   // early delivery is covered by `clock_check` and the memory tests.
   let _ = lease(store, app, "v1", k, 1)
   let t1 = ticket(store, "v1")
   // Replaced before delivery: the fetched ticket is now stale.
   let _ = lease(store, app, "v2", k, 2)
   let assert Error(error.Obsolete) = runtime.deliver(store, t1)
-  s.check(pending(admin, ["v1", "v2"]) == 1, "one item per slot")
+  s.check(pending(admin, ["v1", "v2"]) == 1, "one item per deadline")
   let t2 = ticket(store, "v2")
   let assert Ok(_) = runtime.deliver(store, t2)
   let assert Ok(_) = runtime.deliver(store, t2)
@@ -195,7 +196,7 @@ fn deterministic(pool, admin: pog.Connection) -> Nil {
   let t3 = ticket(store, "v3")
   let _ = lease(store, app, "cancel3", k, 0)
   let assert Error(error.Obsolete) = runtime.deliver(store, t3)
-  s.check(pending(admin, ["v3"]) == 0, "cancelled slot is gone")
+  s.check(pending(admin, ["v3"]) == 0, "cancelled deadline is gone")
   // Out of order: a later arm, a late duplicate cancel with a new ID that
   // finds nothing to cancel, and the old ticket arriving last.
   let _ = lease(store, app, "v4", k, 4)
@@ -316,7 +317,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
         "final history ends with the later turn",
       )
       s.check(pending(admin, ["a1-" <> k]) == 0, "v1 never stays pending")
-      // A cancelled slot is not resurrected by the late replacement.
+      // A cancelled deadline is not resurrected by the late replacement.
       case last {
         "c" ->
           s.check(
@@ -346,7 +347,7 @@ fn race(pool, admin: pog.Connection, rounds: Int) -> #(Int, Int, Int) {
   let assert Ok(left) = runtime.ready(store, 1000)
   s.check(
     list.length(left) == rounds - counts.2,
-    "one pending per slot replaced last",
+    "one pending per deadline replaced last",
   )
   list.each(left, fn(t) {
     let assert Ok(_) = runtime.deliver(store, t)
@@ -376,7 +377,7 @@ pub fn main() -> Nil {
   let rounds = 32
   let #(delivered, superseded, cancelled) = race(pool, admin, rounds)
   io.println(
-    "Deadline slot: stale, cancelled and out-of-order tickets had no effect; "
+    "Deadlines: stale, cancelled and out-of-order tickets had no effect; "
     <> int.to_string(rounds)
     <> " races of 3 deliveries vs replace vs cancel gave "
     <> int.to_string(delivered)

@@ -95,6 +95,8 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
         Ok(Held(user, tag, handle))
       },
     )
+  let #(ctx, followup) =
+    workflow.deadline(ctx, "followup", of: create, to: request)
   let requesting =
     workflow.define(
       request,
@@ -115,9 +117,7 @@ fn new(ports: Ports(mode)) -> Result(Links(mode), context.Problem) {
         }
       },
       evolve: fn(_, c) { Held(True, Some(c.1), Some(c.1)) },
-      react: fn(s, t) {
-        [workflow.arm(request, s.command, slot: "followup", due: t + 1)]
-      },
+      react: fn(s, t) { [workflow.arm(followup, s.command, due: t + 1)] },
     )
   let removing =
     workflow.define(

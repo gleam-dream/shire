@@ -73,6 +73,7 @@ pub fn new(
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, more) = workflow.deadline(ctx, "more", of: add, to: add)
   let adding =
     workflow.define(
       add,
@@ -88,7 +89,7 @@ pub fn new(
       react: fn(s, now) {
         case s.change {
           10 -> [
-            workflow.arm(add, #("a", 1), slot: "more", due: now + rules().delay),
+            workflow.arm(more, #("a", 1), due: now + rules().delay),
           ]
           _ -> []
         }

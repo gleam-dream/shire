@@ -169,6 +169,7 @@ pub fn office(port: CasePort(mode), rule: Rule) -> Office(mode) {
       answer: codec.text,
       refusal: codec.text,
     )
+  let #(ctx, expiry) = workflow.deadline(ctx, "expiry", of: cases, to: cases)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -181,9 +182,9 @@ pub fn office(port: CasePort(mode), rule: Rule) -> Office(mode) {
         react: fn(s, _) {
           case s.command {
             Open(id, due) -> [
-              workflow.arm(cases, Expire(id), slot: "expiry", due:),
+              workflow.arm(expiry, Expire(id), due:),
             ]
-            _ -> [workflow.disarm("expiry")]
+            _ -> [workflow.disarm(expiry)]
           }
         },
       ),
@@ -210,6 +211,7 @@ pub fn desk(port: ToldPort(mode)) -> Desk(mode) {
   let #(ctx, ask) = by_id(ctx, "ask", question)
   let #(ctx, told) = by_id(ctx, "told", codec.pair(codec.text, codec.text))
   let #(ctx, later) = by_id(ctx, "later", codec.pair(codec.text, codec.boolean))
+  let #(ctx, last) = workflow.deadline(ctx, "later", of: later, to: later)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -221,7 +223,7 @@ pub fn desk(port: ToldPort(mode)) -> Desk(mode) {
         react: fn(s, now) {
           case s.command {
             #(id, True) -> [
-              workflow.arm(later, #(id, False), slot: "later", due: now + 10),
+              workflow.arm(last, #(id, False), due: now + 10),
             ]
             _ -> []
           }

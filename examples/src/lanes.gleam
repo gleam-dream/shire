@@ -97,6 +97,10 @@ pub fn main() {
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, turns) = {
+    use ctx, i <- list.map_fold(upto(items), ctx)
+    workflow.deadline(ctx, "item" <> int.to_string(i), of: seed, to: log)
+  }
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -120,15 +124,10 @@ pub fn main() {
       evolve: fn(_, _) { Nil },
       // Arm the items in reverse so insertion order differs from due order.
       react: fn(s, now) {
-        list.reverse(upto(items))
-        |> list.map(fn(i) {
-          workflow.arm(
-            log,
-            #(s.command, i),
-            slot: "item" <> int.to_string(i),
-            due: now + i,
-          )
+        list.index_map(turns, fn(turn, i) {
+          workflow.arm(turn, #(s.command, i + 1), due: now + i + 1)
         })
+        |> list.reverse
       },
     ))
     |> context.build

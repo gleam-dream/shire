@@ -282,14 +282,16 @@ pub fn run(
       react:,
     )
   }
+  let #(ctx, later) = workflow.deadline(ctx, "later", of: write, to: ring)
+  let #(ctx, soon) = workflow.deadline(ctx, "soon", of: write, to: ring)
   // The second write moves both deadlines. The last cancels one.
   let writing =
     adds(write, fn(s: port.Step(String, Int, Int), now) {
       case s.after {
-        4 -> [workflow.disarm("later")]
+        4 -> [workflow.disarm(later)]
         _ -> [
-          workflow.arm(ring, s.command, slot: "later", due: now + 3_600_000),
-          workflow.arm(ring, s.command, slot: "soon", due: now),
+          workflow.arm(later, s.command, due: now + 3_600_000),
+          workflow.arm(soon, s.command, due: now),
           workflow.publish(news, s.command),
         ]
       }

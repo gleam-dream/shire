@@ -53,6 +53,7 @@ pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
       answer: codec.unit,
       refusal: codec.text,
     )
+  let #(ctx, review) = workflow.deadline(ctx, "review", of: start, to: reminder)
   let schedule =
     workflow.define(
       start,
@@ -64,9 +65,7 @@ pub fn new(ports: Ports(mode)) -> Result(Reminders(mode), context.Problem) {
         }
       },
       evolve: fn(_, _) { True },
-      react: fn(s, t) {
-        [workflow.arm(reminder, s.command, slot: "review", due: t + 10)]
-      },
+      react: fn(s, t) { [workflow.arm(review, s.command, due: t + 10)] },
     )
   let notify =
     workflow.define(

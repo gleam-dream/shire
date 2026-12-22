@@ -378,7 +378,7 @@ instance owes; the others are those of `Accept`, for the command that ends it.
   the instance still owes, and `decide` must look: of an approval, a
   cancellation and a deadline that meet, the first ends it and the others
   refuse.
-- **A deadline is yours.** Folio does not end what is owed for long. Arm a slot
+- **A deadline is yours.** Folio does not end what is owed for long. Arm one
   in the turn that owes, and settle with a refusal when it is due.
 - **The receipt stays as it was.** The command's ID answers `Owed` for ever;
   `runtime.settlement(store, id, address)` says what became of it.

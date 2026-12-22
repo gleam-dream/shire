@@ -66,7 +66,7 @@ pub fn declare(
 /// whatever their number, because a worker makes the copies. If there is none,
 /// the event ends with a receipt that says `unheard`, and with
 /// `telemetry.Unheard`.
-pub fn announce(event: Event(c), command: c) -> Effect {
+pub fn announce(event: Event(c), command: c) -> Effect(by) {
   engine.announce(event, command)
 }
 

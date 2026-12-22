@@ -67,6 +67,7 @@ pub fn new(port: TakePort(mode), named: fn() -> List(Named)) -> Rooms(mode) {
   let ctx = context.new("hotel") |> context.revision(1)
   let #(ctx, take) = takes(ctx, "take", codec.integer, codec.text)
   let #(ctx, ask) = takes(ctx, "ask", codec.unit, codec.unit)
+  let #(ctx, another) = workflow.deadline(ctx, "x", of: take, to: take)
   let taking =
     workflow.define(
       take,
@@ -92,7 +93,7 @@ pub fn new(port: TakePort(mode), named: fn() -> List(Named)) -> Rooms(mode) {
       react: fn(s, now) {
         case s.command.1 {
           "pair" -> [
-            workflow.arm(take, #(s.command.0, "x"), slot: "x", due: now),
+            workflow.arm(another, #(s.command.0, "x"), due: now),
           ]
           _ -> []
         }

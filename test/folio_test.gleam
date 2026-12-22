@@ -70,6 +70,7 @@ pub fn journal_test() -> Nil {
       answer: codec.integer,
       refusal: codec.unit,
     )
+  let #(ctx, due) = workflow.deadline(ctx, "due", of: ep, to: ep)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -79,9 +80,7 @@ pub fn journal_test() -> Nil {
           |> port.recorded(state: codec.integer, facts: codec.unit),
         decide: fn(_, _, i, now) { workflow.Accept(i + now, i) },
         evolve: fn(_, i) { i },
-        react: fn(s, t) {
-          [workflow.arm(ep, s.after + 1, slot: "due", due: t + 1)]
-        },
+        react: fn(s, t) { [workflow.arm(due, s.after + 1, due: t + 1)] },
       ),
     )
     |> context.build
@@ -124,6 +123,7 @@ pub fn cross_context_and_slot_test() -> Nil {
       answer: codec.unit,
       refusal: codec.unit,
     )
+  let #(ctx, alarm) = workflow.deadline(ctx, "alarm", of: local, to: local)
   let member =
     workflow.define(
       local,
@@ -134,8 +134,8 @@ pub fn cross_context_and_slot_test() -> Nil {
         case s.command {
           "foreign" -> [workflow.send(target, "message")]
           "conflict" -> [
-            workflow.disarm("alarm"),
-            workflow.arm(local, "later", slot: "alarm", due: 5),
+            workflow.disarm(alarm),
+            workflow.arm(alarm, "later", due: 5),
           ]
           _ -> [workflow.send(local, "another")]
         }
@@ -149,7 +149,7 @@ pub fn cross_context_and_slot_test() -> Nil {
     runtime.submit(store, "id", target, "x")
   let assert Error(error.Mismatch("post")) =
     runtime.submit(store, "id", local, "foreign")
-  let assert Error(error.DuplicateSlot("alarm")) =
+  let assert Error(error.DuplicateDeadline("alarm")) =
     runtime.submit(store, "id", local, "conflict")
   let assert Ok(#(s, _)) = runtime.submit(store, "id", local, "ok")
   let assert Ok([w]) = runtime.ready(s, 1)
@@ -244,6 +244,7 @@ fn stamped() -> #(
       answer: codec.integer,
       refusal: codec.unit,
     )
+  let #(ctx, later) = workflow.deadline(ctx, "later", of: ep, to: ep)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -254,7 +255,7 @@ fn stamped() -> #(
         evolve: fn(_, _) { Nil },
         react: fn(s, now) {
           case s.command > 0 {
-            True -> [workflow.arm(ep, 0, slot: "later", due: now + s.command)]
+            True -> [workflow.arm(later, 0, due: now + s.command)]
             False -> []
           }
         },
@@ -426,6 +427,7 @@ pub fn document_timer_test() -> Nil {
       answer: codec.integer,
       refusal: codec.text,
     )
+  let #(ctx, lock) = workflow.deadline(ctx, "lock", of: edit, to: edit)
   let assert Ok(definition) =
     ctx
     |> context.workflow(
@@ -446,7 +448,7 @@ pub fn document_timer_test() -> Nil {
         react: fn(s, now) {
           case s.after {
             Locked(_) -> []
-            Editing(_) -> [workflow.arm(edit, "", slot: "lock", due: now + 5)]
+            Editing(_) -> [workflow.arm(lock, "", due: now + 5)]
           }
         },
       ),
