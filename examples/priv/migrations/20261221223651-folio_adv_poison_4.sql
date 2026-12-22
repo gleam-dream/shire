@@ -14,6 +14,9 @@ CREATE TABLE "adv_poison".folio_instances (
   owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
   turn text COLLATE "C" CONSTRAINT folio_turn_recorded
     REFERENCES "adv_poison".folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
+CREATE INDEX folio_latest ON "adv_poison".folio_instances (turn) WHERE turn IS NOT NULL;
+CREATE INDEX folio_erased
+  ON "adv_poison".folio_journal (recorded_at) WHERE result = 'erased';
 CREATE TABLE "adv_poison".folio_pending (
   id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
@@ -26,6 +29,7 @@ CREATE TABLE "adv_poison".folio_formats (
 CREATE TABLE "adv_poison".folio_obligations (
   id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
   asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
+  reply text COLLATE "C",
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON "adv_poison".folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE "adv_poison".folio_deployment (

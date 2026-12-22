@@ -88,8 +88,8 @@ fn with_receipt(
   sql.beside(
     call,
     ",(SELECT id FROM folio_deployment),j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
-    " LEFT JOIN folio_journal j ON j.id=$1",
-    [pog.text(id)],
+    " LEFT JOIN folio_journal j ON j.id IN ($1,$2)",
+    [pog.text(id), pog.text(p.tombstone(id))],
     {
       use origin <- d.field(2, d.string)
       use found <- d.field(3, d.optional(d.string))
@@ -260,19 +260,32 @@ fn settle(
         _ ->
           list.map(rows, fn(row) { #(row.id, row.asker) })
           |> p.late(receipt, list.length(actions) - 1, reply, _)
-          |> Ok
+          |> replied(tx, _)
       }
     }
     _ -> Ok([])
   }
 }
 
+/// Note with each obligation the item that holds its reply, for `erase`.
+fn replied(
+  tx: Tx,
+  replies: List(#(String, p.Work)),
+) -> Result(List(p.Work), Fault) {
+  let #(owed, works) = list.unzip(replies)
+  use <- bool.guard(works == [], Ok([]))
+  let ids = list.map(works, fn(work) { work.id })
+  sql.count(tx, queries.replied(_, owed, ids)) |> result.replace(works)
+}
+
 /// The command of an outlet's item, by the item's ID.
 pub fn asked(tx: Tx, id: String) -> Result(Option(String), Fault) {
-  use rows <- result.map(sql.rows(tx, queries.asked(_, id)))
-  list.first(rows)
-  |> result.map(fn(row) { row.command })
-  |> option.from_result
+  use rows <- result.try(sql.rows(tx, queries.asked(_, id, p.tombstone(id))))
+  case rows {
+    [] -> Ok(None)
+    [queries.AskedRow(erased: True, ..), ..] -> Error(error.Erased)
+    [row, ..] -> Ok(Some(row.command))
+  }
 }
 
 pub fn obligation(tx: Tx, id: String) -> Result(Option(p.Obligation), Fault) {

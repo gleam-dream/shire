@@ -131,6 +131,8 @@ const refused = [
   // Indexes the engine needs
   #("missing_ready", ["DROP INDEX $s.folio_ready"]),
   #("missing_trace_age", ["DROP INDEX $s.folio_trace_age"]),
+  #("missing_erased", ["DROP INDEX $s.folio_erased"]),
+  #("missing_latest", ["DROP INDEX $s.folio_latest"]),
   #("ready_opclass", [
     "DROP INDEX $s.folio_ready",
     "CREATE INDEX folio_ready ON $s.folio_pending (due,id text_pattern_ops)",

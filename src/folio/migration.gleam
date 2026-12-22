@@ -53,6 +53,9 @@ CREATE TABLE {schema}.folio_instances (
   owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL,
   turn text COLLATE \"C\" CONSTRAINT folio_turn_recorded
     REFERENCES {schema}.folio_journal (id) DEFERRABLE INITIALLY DEFERRED);
+CREATE INDEX folio_latest ON {schema}.folio_instances (turn) WHERE turn IS NOT NULL;
+CREATE INDEX folio_erased
+  ON {schema}.folio_journal (recorded_at) WHERE result = 'erased';
 CREATE TABLE {schema}.folio_pending (
   id text COLLATE \"C\" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE \"C\" NOT NULL, command text COLLATE \"C\" NOT NULL,
@@ -65,6 +68,7 @@ CREATE TABLE {schema}.folio_formats (
 CREATE TABLE {schema}.folio_obligations (
   id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
   asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
+  reply text COLLATE \"C\",
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE {schema}.folio_deployment (
@@ -103,6 +107,9 @@ ALTER TABLE {schema}.folio_pending
 ALTER TABLE {schema}.folio_instances ADD COLUMN turn text COLLATE \"C\"
   CONSTRAINT folio_turn_recorded
     REFERENCES {schema}.folio_journal (id) DEFERRABLE INITIALLY DEFERRED;
+CREATE INDEX folio_latest ON {schema}.folio_instances (turn) WHERE turn IS NOT NULL;
+CREATE INDEX IF NOT EXISTS folio_erased
+  ON {schema}.folio_journal (recorded_at) WHERE result = 'erased';
 INSERT INTO {schema}.folio_versions (resource, shape) VALUES
   ('engine:delivery', '2'), ('engine:retention', '1'), ('engine:turn', '1')
   ON CONFLICT (resource) DO NOTHING;
@@ -114,6 +121,7 @@ INSERT INTO {schema}.folio_formats (workflow, revision, shape)
 CREATE TABLE IF NOT EXISTS {schema}.folio_obligations (
   id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
   asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
+  reply text COLLATE \"C\",
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX IF NOT EXISTS folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
 CREATE INDEX IF NOT EXISTS folio_owing ON {schema}.folio_journal (id) WHERE result = 'owe';
@@ -130,6 +138,7 @@ CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 const adopt_down =
   "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
 DROP TABLE {schema}.folio_formats, {schema}.folio_obligations, {schema}.folio_deployment;
+DROP INDEX {schema}.folio_erased;
 ALTER TABLE {schema}.folio_instances DROP COLUMN turn;
 DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
 "

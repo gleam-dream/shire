@@ -1,0 +1,795 @@
+//// `runtime.erase` and `runtime.forget`: what they leave in every table, and
+//// what each later use of an erased message ID comes to. `scripts/check` runs
+//// it.
+
+import folio/codec
+import folio/conformance.{call}
+import folio/error.{Erased, Rejected, Unacknowledged}
+import folio/internal/protocol as p
+import folio/runtime.{Accepted, Erasure, Owed}
+import folio/workflow
+import gleam/dict
+import gleam/dynamic.{type Dynamic}
+import gleam/erlang/process
+import gleam/io
+import gleam/list
+import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
+import installed
+import owing.{Approve, Open}
+import owing_check.{type World, insist, now, opened, until, working}
+import pair
+import pog
+import reply_check
+
+pub fn main() -> Nil {
+  let pool = installed.connect("postgres", pog.pool_size(_, 8))
+  owed(pool)
+  linked(pool)
+  moving(pool)
+  late(pool)
+  orphaned(pool)
+  taken(pool)
+  repeated(pool)
+  settling(pool)
+  worker(pool)
+  adopted(pool)
+  granted(pool)
+  copied(pool)
+  compared(pool)
+  raced(pool)
+}
+
+@external(erlang, "file", "read_file")
+fn read_file(path: String) -> Result(String, Dynamic)
+
+/// Give the database the functions that look through every table.
+fn search(pool: Pool) -> Nil {
+  let assert Ok(text) = read_file("scripts/named.sql")
+  // The driver takes one statement at a time.
+  let assert Ok(#(forms, named)) = string.split_once(text, "-- public.named")
+  installed.execute(pool, forms)
+  installed.execute(pool, "-- public.named" <> named)
+}
+
+/// The tables of the database that hold this text, of Folio and of the
+/// application.
+fn named(pool: Pool, text: String) -> List(String) {
+  owing_check.rows(
+    pool,
+    "SELECT name, '' FROM public.named('" <> text <> "') ORDER BY 1",
+  )
+  |> list.map(fn(row) { row.0 })
+}
+
+/// Every command here is one text, or starts with one: whose is it?
+fn of(person: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+  fn(_, command, _) {
+    codec.decode(codec.text, command)
+    |> result.map(string.contains(_, person))
+    |> result.replace_error(Nil)
+  }
+}
+
+fn owed(pool: process.Name(pog.Message)) -> Nil {
+  installed.new(pool, "office", 1, [owing.case_table])
+  let app = owing.office(owing.case_postgres(), owing.rule)
+  let s = runtime.checked(installed.open(app.definition, pool))
+  let submit = fn(id, command) { runtime.submit(s, id, app.cases, command) }
+  let about = fn(_, _, _) { Ok(True) }
+  let assert Ok(now) = runtime.now(s)
+  let assert Ok(#(_, Owed)) = submit("ask", Open("ada", now + 60_000))
+  // The request is open, and its deadline waits: both are named.
+  let assert Ok(Erasure(0, [_, _] as waiting, [])) = runtime.erase(s, about)
+  let assert ["input:ask", "work:" <> _] = list.sort(waiting, string.compare)
+  let assert Ok(#(_, Owed)) = submit("ask", Open("ada", now + 60_000))
+  let assert Ok(Some(runtime.Open)) = runtime.settlement(s, "ask", app.cases)
+  let assert Ok(#(_, Accepted("approved"))) = submit("yes", Approve("ada"))
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(s, about)
+  let assert Ok(Erasure(0, [], [])) = runtime.erase(s, about)
+  let assert Error(Erased) = runtime.settlement(s, "ask", app.cases)
+  let assert Ok(None) = runtime.settlement(s, "never", app.cases)
+  let assert Error(Erased) = submit("ask", Open("ada", now + 60_000))
+  let assert Error(Erased) = submit("yes", Approve("ada"))
+  let assert 0 =
+    installed.number(
+      pool,
+      "SELECT (SELECT count(*) FROM office.folio_obligations)
+        + (SELECT count(*) FROM office.folio_instances)
+        + (SELECT count(*) FROM office.folio_pending)",
+    )
+  io.println(
+    "postgres: an open request blocks its erasure, and a settled one goes with it",
+  )
+}
+
+fn linked(pool: process.Name(pog.Message)) -> Nil {
+  installed.new(pool, "asker", 1, [])
+  installed.new(pool, "helper", 1, [])
+  let #(asker, helper) = #(pair.asker(), pair.helper())
+  let helping = installed.open(helper.definition, pool)
+  let asking = installed.open(asker.definition, pool)
+  let assert Ok(asking) =
+    runtime.link(asking, pair.questions(asker, helper), to: helping)
+  let assert Ok(asking) =
+    runtime.link(asking, pair.news(asker, helper), to: helping)
+
+  // The receiver took the message, the sender does not know it yet, and the
+  // receiver is erased first. `there` is the link's first step.
+  let there = fn(ticket, text) {
+    let id = "folio:asker:" <> runtime.id(ticket)
+    let assert Ok(#(_, Accepted(_))) =
+      runtime.submit(helping, id, helper.answer, text)
+    id
+  }
+  let publish = fn(id, address, text) {
+    let assert Ok(#(_, Accepted(Nil))) =
+      runtime.submit(asking, id, address, text)
+    let assert Ok([ticket]) = runtime.ready(asking, 10)
+    ticket
+  }
+  let deliver = fn(ticket) {
+    runtime.deliver(asking, ticket) |> result.replace(Nil)
+  }
+  let received = fn() {
+    installed.number(
+      pool,
+      "SELECT count(*) FROM helper.folio_journal WHERE result <> 'erased'",
+    )
+  }
+
+  // Without a reply the item is done.
+  let news = publish("n1", asker.tell, "yes ada 1")
+  let _ = there(news, "yes ada 1")
+  let assert Ok(Erasure(1, [], [])) = runtime.erase(helping, of("ada"))
+  let assert Ok(Nil) = deliver(news)
+  let assert 0 = received()
+
+  // With a reply nobody can say what it was. The item waits for a person.
+  let question = publish("q1", asker.ask, "yes ada 2")
+  let _ = there(question, "yes ada 2")
+  let assert Ok(Erasure(1, [], [])) = runtime.erase(helping, of("ada"))
+  let assert Error(Unacknowledged(Rejected("Erased"))) = deliver(question)
+  let assert 0 = received()
+  // The sender's erasure names it, so the sender goes first.
+  let assert Ok(Erasure(_, [waiting], [])) = runtime.erase(asking, of("ada"))
+  let assert True = waiting == runtime.id(question)
+
+  // The control: with the ID forgotten, the receiver decides again.
+  process.sleep(5)
+  let assert Ok(2) = runtime.forget(helping, 1, 10)
+  let assert Ok(Nil) = deliver(question)
+  let assert 1 = received()
+
+  // The reply was taken and erased, and the link's steps are done again.
+  let question = publish("q2", asker.ask, "yes ada 3")
+  let id = there(question, "yes ada 3")
+  let assert Ok(#(_, Accepted(Nil))) =
+    runtime.submit(asking, id <> ":reply", asker.told, #("yes ada 3", "Ok(9)"))
+  let told = fn(_, command, _) { Ok(!string.contains(command, " ")) }
+  let assert Ok(Erasure(_, _, _)) = runtime.erase(asking, told)
+  let assert Error(Erased) = runtime.audit(asking, id <> ":reply")
+  let assert Ok(Nil) = deliver(question)
+
+  // In the right order both sides end clean, and a delivery once more finds
+  // nothing to do.
+  let assert Ok(Erasure(_, [], [])) = runtime.erase(asking, of("ada"))
+  let assert Ok(Erasure(_, [], [])) = runtime.erase(helping, of("ada"))
+  list.each([news, question], fn(t) {
+    let assert Error(Erased) = deliver(t)
+  })
+  let assert 0 = received()
+  io.println(
+    "postgres: a link done again finds what was erased, and runs nothing",
+  )
+}
+
+/// A pending message is delivered while the erasure looks. It is found where
+/// it was or where it went. Looking at the receipts first would miss both.
+fn moving(pool: process.Name(pog.Message)) -> Nil {
+  let #(asker, helper) = #(pair.asker(), pair.helper())
+  let helping = installed.open(helper.definition, pool)
+  let asking = installed.open(asker.definition, pool)
+  let assert Ok(asking) =
+    runtime.link(asking, pair.questions(asker, helper), to: helping)
+  let assert Ok(asking) =
+    runtime.link(asking, pair.news(asker, helper), to: helping)
+  // Receipts of others, whose IDs lie on both sides of any new one.
+  list.index_map(list.repeat(Nil, 9), fn(_, i) {
+    let text = "yes other " <> string.repeat("x", i)
+    let assert Ok(_) = runtime.submit(asking, text, asker.tell, text)
+    let assert Ok([t]) = runtime.ready(asking, 10)
+    let assert Ok(_) = runtime.deliver(asking, t)
+  })
+  let missed =
+    list.index_map(list.repeat(Nil, 9), fn(_, i) {
+      let text = "yes ada " <> string.repeat("y", i)
+      let assert Ok(_) = runtime.submit(asking, text, asker.tell, text)
+      let assert Ok(Erasure(1, [_], [])) = runtime.erase(asking, of("ada"))
+      let assert Ok([ticket]) = runtime.ready(asking, 10)
+      let about = fn(workflow, command, time) {
+        let found = of("ada")(workflow, command, time)
+        // It is delivered as soon as somebody else's receipt was looked at.
+        let _ = case found {
+          Ok(False) -> runtime.deliver(asking, ticket) |> result.replace(Nil)
+          _ -> Ok(Nil)
+        }
+        found
+      }
+      let assert Ok(pass) = runtime.erase(asking, about)
+      let assert Ok(_) = runtime.erase(asking, of("ada"))
+      pass == Erasure(0, [], [])
+    })
+  let assert True = list.all(missed, fn(m) { !m }) as string.inspect(missed)
+  // By age: what was decided before this moment goes, whoever it is about.
+  let assert Ok(now) = runtime.now(asking)
+  process.sleep(5)
+  let assert Ok(_) = runtime.submit(asking, "new", asker.ask, "yes new")
+  let old = fn(_, _, time) { Ok(time <= now) }
+  let assert Ok(Erasure(18, [], [])) = runtime.erase(asking, old)
+  let assert Error(Erased) = runtime.audit(asking, "yes other ")
+  let assert Ok(Some(_)) = runtime.audit(asking, "new")
+  io.println("postgres: a message that moves during the erasure is not missed")
+}
+
+// --- a request that is owed, over a link -----------------------------------
+
+const person = "Adalgisa Unsworth"
+
+type Pool =
+  process.Name(pog.Message)
+
+/// What the office owes names the case, so its reply holds the person too.
+fn naming(status: Option(String), command: owing.Command) {
+  case command, status {
+    Approve(id), Some("open") ->
+      workflow.Settle(
+        owed: Ok("approved " <> id),
+        answer: "approved",
+        change: "approved",
+      )
+    _, _ -> owing.shared(status, command)
+  }
+}
+
+/// The desk and the office in databases of their own, without workers.
+fn world(admin: Pool, name: String) -> #(Pool, World) {
+  let desk = database(admin, name <> "_desk")
+  let hub = database(admin, name <> "_office")
+  installed.new(desk, "desk", 1, [owing.told_table])
+  installed.new(hub, "office", 1, [owing.case_table])
+  list.each([desk, hub], search)
+  #(desk, opened(desk, hub, naming))
+}
+
+fn database(admin: Pool, name: String) -> Pool {
+  installed.execute(admin, "CREATE DATABASE " <> name)
+  reply_check.few(name)
+}
+
+/// The desk asks for a case, and the office has the request.
+fn ask(w: World, id: String) -> Nil {
+  let assert Accepted(Nil) =
+    insist(w.asking, id, w.desk.ask, #(id, now(w) + 600_000))
+  deliver(w)
+}
+
+fn deliver(w: World) -> Nil {
+  let assert Ok(tickets) = runtime.ready(w.asking, 10)
+  use ticket <- list.each(tickets)
+  let assert Ok(_) = runtime.deliver(w.asking, ticket)
+}
+
+fn approve(w: World, id: String) -> Nil {
+  let assert Accepted("approved") =
+    insist(w.cases, id <> " approve", w.office.cases, Approve(id))
+  Nil
+}
+
+/// No reply waits in the office.
+fn quiet(w: World) -> Bool {
+  installed.number(
+    w.pool,
+    "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%'",
+  )
+  == 0
+}
+
+/// Stands for a turn of the application that removes its own rows.
+fn own_rows(pool: Pool, table: String, id: String) -> Nil {
+  installed.execute(
+    pool,
+    "DELETE FROM " <> table <> " WHERE id = '" <> id <> "'",
+  )
+}
+
+/// A reply that waits belongs to the person of its request. It is listed and
+/// not erased, and its request stays until it was taken.
+fn late(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "late")
+  ask(w, person)
+  ask(w, "other")
+  approve(w, person)
+  approve(w, "other")
+  let assert [
+    "office.cases",
+    "office.folio_instances",
+    "office.folio_journal",
+    "office.folio_obligations",
+    "office.folio_pending",
+  ] = named(w.pool, person)
+  let about = owing.about(person)
+  // Of the person only the turn that settled is over.
+  let assert Ok(Erasure(1, [reply], [])) = runtime.erase(w.cases, about)
+  let assert 1 =
+    installed.number(
+      w.pool,
+      "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%' AND id = '"
+        <> reply
+        <> "'",
+    )
+  let assert Ok(Erasure(0, [same], [])) = runtime.erase(w.cases, about)
+  let assert True = same == reply
+  reply_check.until_idle(w, desk)
+  let assert [#(_, "approved " <> _)] = reply_check.told(desk, person)
+  // The request, and the record that its reply was taken.
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.cases, about)
+  let assert Ok(Erasure(0, [], [])) = runtime.erase(w.cases, about)
+  own_rows(w.pool, "office.cases", person)
+  let assert [] = named(w.pool, person)
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(w.asking, about)
+  let assert ["desk.told"] = named(desk, person)
+  own_rows(desk, "desk.told", person)
+  let assert [] = named(desk, person)
+  // The other's request, its settlement and its reply are as they were.
+  let assert Ok(Erasure(3, [], [])) =
+    runtime.erase(w.cases, owing.about("other"))
+  io.println(
+    "postgres: a reply that waited was listed and kept with its request; once it was taken, no table of either context held the person",
+  )
+}
+
+/// The desk erases a person while the office still owes it an answer. The
+/// reply finds nobody, and is set aside in the office.
+fn orphaned(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "orphaned")
+  ask(w, person)
+  ask(w, "other")
+  let about = owing.about(person)
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.asking, about)
+  let assert [] = named(desk, person)
+  approve(w, person)
+  approve(w, "other")
+  let held = fn() {
+    let assert Ok(held) = runtime.quarantined(w.cases, 10)
+    held
+  }
+  working(w, fn() {
+    until("the quarantine", 1500, fn() { held() != [] })
+    until("the other reply", 500, fn() { reply_check.told(desk, "other") != [] })
+  })
+  let assert [item] = held()
+  let assert "rejected Erased" = item.reason
+  let assert [] = reply_check.told(desk, person)
+  let assert [] = named(desk, person)
+  // The office lists it until an operator has decided that nobody needs it.
+  let assert Ok(Erasure(1, [listed], [])) = runtime.erase(w.cases, about)
+  let assert True = listed == item.id
+  installed.execute(
+    w.pool,
+    "DELETE FROM office.folio_pending WHERE id = '" <> listed <> "'",
+  )
+  let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, about)
+  own_rows(w.pool, "office.cases", person)
+  let assert [] = named(w.pool, person)
+  io.println(
+    "postgres: a reply whose asker had erased the request was quarantined as \"rejected Erased\" and held no other back",
+  )
+}
+
+/// The desk took a reply, the office could not record that, and the desk's
+/// receipt is erased meanwhile. The reply comes again, and is done.
+fn taken(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "taken")
+  ask(w, person)
+  installed.execute(
+    w.pool,
+    "CREATE FUNCTION public.short() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      RAISE EXCEPTION 'short' USING ERRCODE = '53400'; END $$",
+  )
+  installed.execute(
+    w.pool,
+    "CREATE TRIGGER short BEFORE DELETE ON office.folio_pending FOR EACH ROW WHEN (OLD.machine LIKE 'folio_reply:%') EXECUTE FUNCTION public.short()",
+  )
+  approve(w, person)
+  working(w, fn() {
+    until("the reply", 500, fn() { reply_check.told(desk, person) != [] })
+  })
+  let assert False = quiet(w)
+  let assert Ok(Erasure(1, [], [])) =
+    runtime.erase(w.asking, fn(name, _, _) { Ok(name == "told") })
+  installed.execute(w.pool, "DROP TRIGGER short ON office.folio_pending")
+  working(w, fn() { until("the office", 500, fn() { quiet(w) }) })
+  let assert [_] = reply_check.told(desk, person)
+  let assert Ok([]) = runtime.quarantined(w.cases, 10)
+  io.println(
+    "postgres: a reply that came again after its receipt was erased was done, and was not told twice",
+  )
+}
+
+/// A desk that is restored from before the erasure sends its request again.
+/// The office has erased it, and does not open the case a second time.
+fn repeated(admin: Pool) -> Nil {
+  let #(_, w) = world(admin, "repeated")
+  list.each([person, "other"], fn(id) {
+    insist(w.asking, id, w.desk.ask, #(id, now(w) + 600_000))
+  })
+  let backup = reply_check.cloned(admin, "repeated_desk", "repeated_backup")
+  let desk = reply_check.few("repeated_desk")
+  let w = opened(desk, w.pool, naming)
+  deliver(w)
+  approve(w, person)
+  working(w, fn() {
+    until("the reply", 500, fn() {
+      reply_check.told(desk, person) != [] && quiet(w)
+    })
+  })
+  let about = owing.about(person)
+  let assert Ok(Erasure(_, [], [])) = runtime.erase(w.asking, about)
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(w.cases, about)
+  own_rows(w.pool, "office.cases", person)
+
+  let w = opened(backup, w.pool, naming)
+  let held = fn() {
+    let assert Ok(held) = runtime.quarantined(w.asking, 10)
+    held
+  }
+  working(w, fn() {
+    until("the quarantine", 1500, fn() { held() != [] })
+    approve(w, "other")
+    until("the other reply", 500, fn() {
+      reply_check.told(backup, "other") != []
+    })
+  })
+  let assert [item] = held()
+  let assert #("questions", "rejected Erased") = #(item.workflow, item.reason)
+  let assert [] = named(w.pool, person)
+  // The restored desk has its own list to run. What is quarantined is named.
+  let assert Ok(Erasure(1, [listed], [])) = runtime.erase(w.asking, about)
+  let assert True = listed == item.id
+  installed.execute(
+    backup,
+    "DELETE FROM desk.folio_pending WHERE id = '" <> listed <> "'",
+  )
+  let assert Ok(Erasure(0, [], [])) = runtime.erase(w.asking, about)
+  let assert [] = named(backup, person)
+  io.println(
+    "postgres: a request that a restored desk sent again after its erasure ran nothing, was quarantined as \"rejected Erased\" and held no other back",
+  )
+}
+
+/// A turn settles what another person's case owed. Its receipt is erased and
+/// the obligation stays, which named that receipt.
+fn settling(admin: Pool) -> Nil {
+  let #(_, w) = world(admin, "settling")
+  ask(w, "other")
+  let id = person <> " says yes"
+  let assert Accepted("approved") =
+    insist(w.cases, id, w.office.cases, Approve("other"))
+  let assert [
+    "office.folio_instances",
+    "office.folio_journal",
+    "office.folio_obligations",
+    ..
+  ] = named(w.pool, person)
+  // The approvals of this case, and not the request.
+  let approvals = fn(workflow, body, time) {
+    owing.about("other")(workflow, body, time)
+    |> result.map(fn(is) { is && string.contains(body, "approve") })
+  }
+  let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, approvals)
+  let assert [] = named(w.pool, person)
+  let assert Error(Erased) = runtime.audit(w.cases, id)
+  let assert [#("folio:" <> _ as request, _)] =
+    owing_check.rows(
+      w.pool,
+      "SELECT substr(id, 7), '' FROM office.folio_obligations",
+    )
+  let assert runtime.Settled(Ok("approved other")) =
+    owing_check.settled(w, request)
+  io.println(
+    "postgres: an obligation outlived the receipt that settled it, and names it by its digest",
+  )
+}
+
+// --- a worker, an adopted row, a copy and the comparisons ------------------
+
+/// Work of the desk's own: a deadline that is delivered.
+fn remind(w: World, id: String, of: String) -> Nil {
+  let assert Accepted(Nil) = insist(w.asking, id, w.desk.later, #(of, True))
+  Nil
+}
+
+/// The turn that queued an item is forgotten and runs again, and the item is
+/// there again under an ID whose receipt was erased.
+fn worker(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "worker")
+  remind(w, "first", person)
+  process.sleep(20)
+  deliver(w)
+  let about = owing.about(person)
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.asking, about)
+  process.sleep(5)
+  let assert Ok(1) = runtime.forget(w.asking, 1, 1)
+  remind(w, "first", person)
+  remind(w, "second", "other")
+  let held = fn() {
+    let assert Ok(held) = runtime.quarantined(w.asking, 10)
+    held
+  }
+  working(w, fn() {
+    until("the quarantine", 500, fn() { held() != [] })
+    until("the other deadline", 500, fn() {
+      let assert Ok(left) = runtime.backlog(w.asking)
+      left.pending == 1
+    })
+  })
+  let assert [item] = held()
+  let assert #("later", "erased") = #(item.workflow, item.reason)
+  let assert 1 =
+    installed.number(
+      desk,
+      "SELECT count(*) FROM desk.folio_journal WHERE id LIKE 'erased:%'",
+    )
+  io.println(
+    "postgres: a worker quarantined an item whose receipt was erased, and went on",
+  )
+}
+
+/// The rows that an older Folio left of its instances name no turn.
+fn adopted(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "adopted")
+  let tell = fn(id, of) {
+    let assert Accepted(Nil) = insist(w.asking, id, w.desk.told, #(of, "x"))
+  }
+  tell("1", person)
+  tell("2", "other")
+  installed.execute(desk, "UPDATE desk.folio_instances SET turn = NULL")
+  let assert Ok(Erasure(1, [], [])) =
+    runtime.erase(w.asking, owing.about(person))
+  let assert ["desk.told"] = named(desk, person)
+  let assert 1 =
+    installed.number(desk, "SELECT count(*) FROM desk.folio_instances")
+  io.println("postgres: an instance's row that names no turn went too")
+}
+
+/// The rights that OPERATIONS.md names, beside those of an application role.
+fn granted(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "granted")
+  let assert Accepted(Nil) = insist(w.asking, "1", w.desk.told, #(person, "x"))
+  let run = installed.execute(desk, _)
+  list.each(
+    [
+      "CREATE ROLE keeper LOGIN",
+      "GRANT USAGE ON SCHEMA desk TO keeper",
+      "GRANT SELECT ON desk.folio_engine_4, desk.folio_revision_1 TO keeper",
+      "GRANT SELECT, INSERT ON desk.folio_journal, desk.folio_deployment TO keeper",
+      "GRANT SELECT, INSERT, UPDATE ON desk.folio_instances, desk.folio_formats, desk.folio_obligations TO keeper",
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON desk.folio_pending TO keeper",
+    ],
+    run,
+  )
+  let keeper =
+    installed.connect("granted_desk", fn(config) { pog.user(config, "keeper") })
+    |> installed.open(w.desk.definition, _)
+  let denied = Error(error.Storage("42501"))
+  let erased = fn() { runtime.erase(keeper, owing.about(person)) }
+  let assert True = erased() == denied
+  run("GRANT UPDATE ON desk.folio_journal TO keeper")
+  let assert True = erased() == denied
+  run("GRANT DELETE ON desk.folio_instances TO keeper")
+  let assert True = erased() == denied
+  run("GRANT DELETE ON desk.folio_obligations TO keeper")
+  let assert Ok(Erasure(1, [], [])) = erased()
+  process.sleep(5)
+  let assert Error(error.Storage("42501")) = runtime.forget(keeper, 1, 10)
+  run("GRANT DELETE ON desk.folio_journal TO keeper")
+  let assert Ok(1) = runtime.forget(keeper, 1, 10)
+  io.println("postgres: an erasure needs three rights more, and forgetting one")
+}
+
+/// An erasure does not reach a copy, detached or not, and a copy has its own.
+fn copied(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "copied")
+  let gone = "Berenike Oyelaran"
+  list.each([gone, person], fn(id) {
+    ask(w, id)
+    approve(w, id)
+  })
+  reply_check.until_idle(w, desk)
+  ask(w, "waits")
+  approve(w, "waits")
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(w.cases, owing.about(gone))
+  let used = fn(store) {
+    runtime.submit(store, gone <> " approve", w.office.cases, Approve(gone))
+  }
+  let assert Error(Erased) = used(w.cases)
+  let copy = reply_check.cloned(admin, "copied_office", "copied_staging")
+  let store = installed.open(w.office.definition, copy)
+  let assert Ok(Nil) = runtime.detach(store, "staging")
+  let assert Error(Erased) = used(store)
+  let assert Ok(runtime.Comparison([], decided)) =
+    runtime.compare(w.office.definition, copy, turns: 100)
+  let assert True = decided >= 4
+
+  let w = opened(desk, reply_check.few("copied_office"), naming)
+  let about = owing.about(person)
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(w.cases, about)
+  own_rows(w.pool, "office.cases", person)
+  let assert [] = named(w.pool, person)
+  let assert ["office.cases", ..] = named(copy, person)
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(store, about)
+  own_rows(copy, "office.cases", person)
+  let assert [] = named(copy, person)
+  // The reply that waited when the copy was made is its original's to give.
+  let assert Ok(Erasure(1, [reply], [])) =
+    runtime.erase(store, owing.about("waits"))
+  let assert Ok([held]) = runtime.quarantined(store, 10)
+  let assert True = held.reason == "copied" && held.id == reply
+  io.println(
+    "postgres: a detached copy knew the IDs erased before it was made, kept the person that its original erased later, and erased them by itself",
+  )
+}
+
+/// `folio/conformance` on a database that holds erased receipts.
+fn compared(admin: Pool) -> Nil {
+  let #(_, w) = world(admin, "compared")
+  let assert runtime.Owed =
+    insist(w.cases, "ask", w.office.cases, Open(person, now(w) + 600_000))
+  approve(w, person)
+  let assert Ok(Erasure(2, [], [])) =
+    runtime.erase(w.cases, owing.about(person))
+  own_rows(w.pool, "office.cases", person)
+  let memory = owing.office(owing.case_memory(), naming)
+  let due = now(w) + 600_000
+  let steps = fn(cases, first) {
+    [call(first, cases, Open("new", due)), call("end", cases, Approve("new"))]
+  }
+  let run = fn(first) {
+    conformance.run(
+      postgres: conformance.side(
+        w.cases,
+        fn(_) {
+          owing_check.rows(w.pool, "SELECT id, status FROM office.cases")
+          |> list.map(fn(row) { #(row.0, [row.1]) })
+          |> dict.from_list
+        },
+        steps(w.office.cases, first),
+      ),
+      memory: conformance.side(
+        runtime.memory(memory.definition, dict.new()),
+        runtime.data,
+        steps(memory.cases, first),
+      ),
+    )
+  }
+  let assert Error(report) = run("ask")
+  let assert True = string.contains(report, "failed Erased") as report
+  let assert Ok(["owed", "accepted \"approved\""]) = run("new")
+  io.println(
+    "postgres: conformance compared new IDs beside erased ones, and reported one that was erased",
+  )
+}
+
+// --- a message that is decided while its receipt is erased -----------------
+
+/// A first turn and a repeat of its message begin together, and the repeat
+/// finds no receipt. The first commits and is erased, and nothing is left that
+/// the repeat could run into: neither the instance's row nor the ID. Each of
+/// the two looked for the receipt that the other wrote, and that stops it.
+fn raced(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "raced")
+  let late =
+    installed.connect("raced_desk", fn(config) {
+      config
+      |> pog.pool_size(2)
+      |> pog.connection_parameter("raced.late", "on")
+    })
+  // The repeat stands still between its look at the receipts and its claim.
+  installed.execute(
+    desk,
+    "CREATE FUNCTION public.stand() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+      IF current_setting('raced.late', true) = 'on' THEN
+        WHILE NOT pg_try_advisory_xact_lock(7) LOOP PERFORM pg_sleep(0.005); END LOOP;
+      END IF; RETURN NEW; END $$",
+  )
+  installed.execute(
+    desk,
+    "CREATE TRIGGER stand BEFORE INSERT ON desk.folio_instances FOR EACH ROW EXECUTE FUNCTION public.stand()",
+  )
+  let first = fn(id) {
+    let assert Accepted(Nil) =
+      insist(w.asking, id, w.desk.told, #(person, "told"))
+    let assert Ok(Erasure(1, [], [])) =
+      runtime.erase(w.asking, owing.about(person))
+    Nil
+  }
+  let runs = fn() { installed.number(desk, "SELECT count(*) FROM desk.told") }
+
+  let repeat = opened(late, w.pool, naming)
+  let ended =
+    beside(desk, fn() { first("m") }, fn() {
+      runtime.submit(repeat.asking, "m", repeat.desk.told, #(person, "told"))
+    })
+  let assert Error(Erased) = ended
+  let assert 1 = runs()
+
+  // The control: the statements of a turn, at two levels. Only the one that
+  // tracks its reads is stopped.
+  let by_hand = fn(id, level) {
+    beside(desk, fn() { first(id) }, fn() {
+      use db <- pog.transaction(pog.named_connection(late))
+      list.try_each(
+        [
+          "SET TRANSACTION ISOLATION LEVEL " <> level,
+          "SELECT id FROM desk.folio_journal WHERE id IN ('input:"
+            <> id
+            <> "','"
+            <> p.tombstone("input:" <> id)
+            <> "')",
+          "INSERT INTO desk.folio_instances (owner, revision, turn) VALUES ('told:"
+            <> id
+            <> "', 1, 'input:"
+            <> id
+            <> "') ON CONFLICT (owner) DO UPDATE SET revision = 2, turn = excluded.turn",
+          "INSERT INTO desk.told (id, told) VALUES ('by hand', 'told')",
+          "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+            VALUES ('input:"
+            <> id
+            <> "', 'told:"
+            <> id
+            <> "', 'told', '', 0, 'ok', '', 'null') ON CONFLICT (id) DO NOTHING",
+        ],
+        fn(sql) { pog.query(sql) |> pog.execute(db) },
+      )
+    })
+  }
+  let assert Error(pog.TransactionRolledBack(pog.PostgresqlError("40001", _, _))) =
+    by_hand("n", "SERIALIZABLE")
+  let assert 2 = runs()
+  let assert Ok(Nil) = by_hand("o", "REPEATABLE READ")
+  let assert 4 = runs()
+  io.println(
+    "postgres: a repeat that had missed the first receipt heard Erased and ran nothing; with reads that are not tracked it ran a second time",
+  )
+}
+
+/// Run `late` until it stands still, then `meanwhile`, and then let it go on.
+fn beside(desk: Pool, meanwhile: fn() -> Nil, late: fn() -> a) -> a {
+  let holding = process.new_subject()
+  let done = process.new_subject()
+  process.spawn(fn() {
+    let release = process.new_subject()
+    let assert Ok(Nil) =
+      pog.transaction(pog.named_connection(desk), fn(db) {
+        let assert Ok(_) =
+          pog.query("SELECT 1 FROM pg_advisory_xact_lock(7)") |> pog.execute(db)
+        process.send(holding, release)
+        process.receive(release, 20_000)
+      })
+  })
+  let assert Ok(release) = process.receive(holding, 1000)
+  process.spawn(fn() { process.send(done, late()) })
+  until("the repeat to stand still", 200, fn() {
+    installed.number(
+      desk,
+      "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event = 'PgSleep'",
+    )
+    == 1
+  })
+  meanwhile()
+  process.send(release, Nil)
+  let assert Ok(ended) = process.receive(done, 20_000)
+  ended
+}

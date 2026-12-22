@@ -85,6 +85,18 @@ part_obligations() {
   grep "^postgres:" "$tmp/owing.log"
 }
 
+# What Folio keeps of one person, erased, and every table searched for them.
+part_erasure() {
+  disposable
+  start_cluster
+  # The driver logs each connection that ends with its database.
+  if ! gleam run -m erase_check > "$tmp/erase.log" 2>&1; then
+    tail -n 80 "$tmp/erase.log"
+    exit 1
+  fi
+  grep "^postgres:" "$tmp/erase.log"
+}
+
 # Start a cluster for example modules, which run in copies of the database
 # that this makes, and go to their folder.
 examples() {
@@ -397,7 +409,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library migrations restart turns store obligations delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library migrations restart turns store obligations erasure delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"

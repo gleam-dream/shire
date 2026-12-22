@@ -43,6 +43,10 @@ pub type Fault {
   Mismatch(resource: String)
   DuplicateSlot(slot: String)
   ReusedId
+  /// This ID was decided before, and `runtime.erase` has removed what its
+  /// turn recorded. Nothing ran, and nothing says whether the command was the
+  /// same or what it came to. Sending it again changes nothing.
+  Erased
   Obsolete
   TooEarly
   SchemaChanged

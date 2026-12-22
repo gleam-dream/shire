@@ -72,13 +72,13 @@ pub fn label(target: String) -> String {
 pub fn child_id(origin: String, parent: String, index: Int) -> String
 
 /// The replies to queue in the turn that settles: one for each asker, after
-/// the turn's own effects.
+/// the turn's own effects. Each comes with the obligation that it answers.
 pub fn late(
   receipt: Saved,
   effects: Int,
   reply: Reply,
   settled: List(#(String, Option(String))),
-) -> List(Work) {
+) -> List(#(String, Work)) {
   let #(result, detail) = written(reply)
   settled
   |> list.sort(fn(a, b) { string.compare(a.0, b.0) })
@@ -86,10 +86,10 @@ pub fn late(
     option.to_result(one.1, Nil) |> result.map(fn(asker) { #(one.0, asker) })
   })
   |> list.index_map(fn(one, i) {
-    let #(id, asker) = one
-    let body = coding.pack(id, coding.pack(result, detail))
+    let #(owed, asker) = one
+    let body = coding.pack(owed, coding.pack(result, detail))
     let id = child_id("", receipt.id, effects + i)
-    Work(id, receipt.time, Envelope(asker, body), None)
+    #(owed, Work(id, receipt.time, Envelope(asker, body), None))
   })
 }
 
@@ -202,6 +202,22 @@ pub fn read_reply(result: String, detail: String) -> Result(Reply, Fault) {
     "owe" -> Ok(Later)
     "no" -> Ok(No(detail))
     other -> Error(error.Corrupt(other <> " " <> detail))
+  }
+}
+
+/// The ID of a receipt after its erasure. It is looked up beside the ID.
+pub fn tombstone(id: String) -> String {
+  "erased:" <> digest(id)
+}
+
+@external(erlang, "folio_ffi", "digest")
+fn digest(text: String) -> String
+
+/// The receipt, unless only its tombstone is left.
+pub fn whole(saved: Option(Saved)) -> Result(Option(Saved), Fault) {
+  case saved {
+    Some(Saved(result: "erased", ..)) -> Error(error.Erased)
+    _ -> Ok(saved)
   }
 }
 

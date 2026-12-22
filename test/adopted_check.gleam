@@ -1,13 +1,14 @@
 //// Runs in `scripts/migrations`, and in `adoption` over a million turns, once
 //// the installation that release 125af44 made is adopted: this engine reads
 //// its pending work, a release copies its text tables into the application's
-//// own, and then an old ID answers with its old outcome and an old deadline is
-//// delivered.
+//// own, and then an old ID answers with its old outcome until it is erased, and
+//// an old deadline is delivered.
 
 import alarm
 import folio/error
 import folio/runtime.{Accepted}
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import installed
 import pog
@@ -28,6 +29,23 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Error(error.ReusedId) = runtime.submit(s, "loud", app.set, "late")
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(s, "loud")
   let assert Ok(runtime.Backlog(pending: 1, ..)) = runtime.backlog(s)
+  // The adopted rows of its instances name no turn, and go with its receipts.
+  let rows = fn(turn) {
+    installed.number(
+      pool,
+      "SELECT count(*) FROM alarms.folio_instances WHERE owner LIKE '%:loud'"
+        <> turn,
+    )
+  }
+  let unnamed = rows(" AND turn IS NULL")
+  let assert True = unnamed > 0 && unnamed == rows("")
+  let assert Ok(began) = runtime.now(s)
+  let assert Ok(runtime.Erasure(erased, _, [])) =
+    runtime.erase(s, fn(_, command, _) { Ok(command == "loud") })
+  let assert Ok(ended) = runtime.now(s)
+  let assert True = erased == unnamed
+  let assert 0 = rows("")
+  let assert Error(error.Erased) = runtime.submit(s, "loud", app.set, "loud")
   let assert Ok([ring]) = runtime.ready(s, 10)
   let assert Ok(#(_, runtime.Recorded("ring", Accepted("1")))) =
     runtime.deliver(s, ring)
@@ -38,5 +56,14 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       "SELECT count(*) FROM alarms.counts WHERE id IN ('loud', 'late') AND rings = 1",
     )
   let assert 3 = installed.number(pool, "SELECT count(*) FROM alarms.alarms")
-  io.println("This engine opened and served an adopted installation of 125af44")
+  io.println(
+    "This engine opened and served an adopted installation of 125af44, and erased from its "
+    <> int.to_string(installed.number(
+      pool,
+      "SELECT count(*) FROM alarms.folio_journal",
+    ))
+    <> " receipts in "
+    <> int.to_string(ended - began)
+    <> " ms",
+  )
 }

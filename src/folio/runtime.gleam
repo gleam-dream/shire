@@ -704,6 +704,10 @@ fn handling(fault: Fault) -> Handling {
     error.CallbackFailed -> Count("callback")
     error.Port(reason) -> Count("port " <> string.slice(reason, 0, 200))
     error.Mismatch(_) -> Count("contract")
+    // Another worker took it and an erasure followed: then there is no item to
+    // count for. Or it is here again, because the turn that queued it was
+    // forgotten and ran again. It would come back at every poll.
+    error.Erased -> Count("erased")
     error.Unbound(_)
     | error.TraceExpired
     | error.Constraint(_)
@@ -937,6 +941,62 @@ pub fn prune_traces(
   older_than_ms: Int,
   limit: Int,
 ) -> Result(Int, Fault) {
+  batch(store, older_than_ms, limit, queries.prune_traces)
+}
+
+/// What an erasure did, and what it could not finish.
+pub type Erasure {
+  Erasure(
+    /// Receipts erased by this call.
+    erased: Int,
+    /// What concerns the person and is not over: pending work, quarantined or
+    /// not, requests that still owe their answer, and replies that nobody has
+    /// taken. By ID, as in `audit_delivery`.
+    waiting: List(String),
+    /// Workflows with a command that `about` could not read. Something about
+    /// the person may be in it.
+    unread: List(String),
+  )
+}
+
+/// Erase what Folio keeps of the turns and messages that `about` picks. It is
+/// given the name of a workflow or outlet, a command, and the time of its turn
+/// or when it is due, and answers whether to erase it, or `Error(Nil)` if it
+/// cannot tell. So it can pick a person, and also an age.
+///
+/// Of a receipt, a digest of its ID and the time it was written are left. The
+/// message does not run again: whoever sends it hears `Error(Erased)`,
+/// whatever its command. The command, the outcome, the trace, the instance's
+/// key and what it owed are gone.
+///
+/// Call it again until it gives `Erasure(0, [], [])`: then nothing that was
+/// recorded or queued before that call is left. It may be interrupted, and run
+/// beside turns, workers and itself.
+pub fn erase(
+  store: Store(Postgres),
+  about about: fn(String, String, Int) -> Result(Bool, Nil),
+) -> Result(Erasure, Fault) {
+  use #(erased, waiting, unread) <- result.map(engine.erase(store, about))
+  Erasure(erased, waiting, unread)
+}
+
+/// Delete at most `limit` erased receipts that were written more than
+/// `older_than_ms` ago, and return how many. **A message whose ID is forgotten
+/// runs again if it is sent again.** Nothing else in Folio forgets an ID.
+pub fn forget(
+  store: Store(Postgres),
+  older_than_ms: Int,
+  limit: Int,
+) -> Result(Int, Fault) {
+  batch(store, older_than_ms, limit, queries.forget)
+}
+
+fn batch(
+  store: Store(Postgres),
+  older_than_ms: Int,
+  limit: Int,
+  run: fn(pog.Connection, Int, Int) -> Result(pog.Returned(Nil), pog.QueryError),
+) -> Result(Int, Fault) {
   case
     older_than_ms > 0
     && older_than_ms <= 3_155_760_000_000
@@ -946,7 +1006,7 @@ pub fn prune_traces(
     False -> Error(error.Invalid("retention"))
     True -> {
       use tx <- engine.database(store)
-      sql.count(tx, queries.prune_traces(_, older_than_ms, limit))
+      sql.count(tx, run(_, older_than_ms, limit))
     }
   }
 }

@@ -140,7 +140,7 @@ fn settle(
         })
       let askers = dict.to_list(open) |> list.map(fn(one) { #(one.0, one.1.1) })
       let replies = p.late(receipt, list.length(actions) - 1, reply, askers)
-      Ok(#(dict.merge(owed, settled), replies))
+      Ok(#(dict.merge(owed, settled), list.map(replies, fn(r) { r.1 })))
     }
     _ -> Ok(#(owed, []))
   }

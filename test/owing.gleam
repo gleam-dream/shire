@@ -137,6 +137,26 @@ fn command() {
   )
 }
 
+/// Whether a message of either context is about the case of this name, for
+/// `runtime.erase`.
+pub fn about(id: String) -> fn(String, String, Int) -> Result(Bool, Nil) {
+  fn(name, body, _) {
+    case name {
+      "cases" -> codec.decode(command(), body) |> result.map(fn(c) { c.id })
+      "ask" | "questions" -> read(codec.integer, body)
+      "told" -> read(codec.text, body)
+      "later" -> read(codec.boolean, body)
+      _ -> Error(Nil)
+    }
+    |> result.map(fn(found) { found == id })
+  }
+}
+
+fn read(second: codec.Codec(a), body: String) -> Result(String, Nil) {
+  codec.decode(codec.pair(codec.text, second), body)
+  |> result.map(fn(pair) { pair.0 })
+}
+
 pub fn office(port: CasePort(mode), rule: Rule) -> Office(mode) {
   let ctx = context.new("office") |> context.revision(1)
   let #(ctx, cases) =

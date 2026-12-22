@@ -14,6 +14,7 @@ import folio/internal/port.{
 }
 import folio/internal/postgres as pg
 import folio/internal/protocol as p
+import folio/internal/queries/sql as queries
 import folio/internal/sql
 import folio/telemetry
 import gleam/bool
@@ -883,7 +884,7 @@ fn attempt(
   dispatch: p.Dispatch,
   session: p.Session(mode),
 ) -> Result(p.Attempt(mode), Fault) {
-  use previous <- result.try(session.receipt())
+  use previous <- result.try(session.receipt() |> result.try(p.whole))
   case previous {
     Some(e) if e.message != dispatch.command || e.owner != dispatch.owner ->
       Error(error.ReusedId)
@@ -1067,6 +1068,7 @@ fn find_record(
     Snapshot(s, _, _) -> Ok(mem.entry(s, id))
     Pool(pool, _) -> upkeep(store, pool, pg.receipt(_, id))
   }
+  |> result.try(p.whole)
 }
 
 /// What a submission's turn owed, by its message ID.
@@ -1085,8 +1087,15 @@ pub fn owing(
   case store.db {
     Snapshot(s, _, _) -> Ok(mem.obligation(s, id))
     Pool(pool, _) -> {
-      use call <- upkeep(store, pool)
-      sql.serial(call, pg.obligation(_, id))
+      use found <- result.try({
+        use call <- upkeep(store, pool)
+        sql.serial(call, pg.obligation(_, id))
+      })
+      case found {
+        // Never owed, or erased, and only the receipt says which.
+        None -> result.replace(find_record(store, id), None)
+        found -> Ok(found)
+      }
     }
   }
 }
@@ -1108,6 +1117,95 @@ pub fn audit_delivery(
   case string.starts_with(id, "work:") {
     False -> Ok(None)
     True -> find_record(store, id)
+  }
+}
+
+/// Erase the receipts that `about` picks by workflow and command, page by page.
+/// Gives how many, what is not finished, and the workflows that `about` could
+/// not read. Pending work is looked at first: what leaves it afterwards is a
+/// receipt that the second half finds.
+pub fn erase(
+  store: Store(Postgres),
+  about: fn(String, String, Int) -> Result(Bool, Nil),
+) -> Result(#(Int, List(String), List(String)), Fault) {
+  case store.db {
+    Snapshot(..) -> Error(error.Mismatch("postgres"))
+    Pool(pool, _) -> {
+      // The application's function: one that raises could not read it.
+      let picked = fn(workflow, command, time) {
+        protect(fn() { about(workflow, command, time) }) |> result.flatten
+      }
+      use seen <- result.try(erase_pending(store, pool, picked, "", #([], [])))
+      use #(erased, #(waiting, unread)) <- result.map(
+        erase_recorded(store, pool, picked, "", #(0, seen)),
+      )
+      #(erased, list.reverse(waiting), list.reverse(unread))
+    }
+  }
+}
+
+fn noted(unread: List(String), workflow: String) -> List(String) {
+  case list.contains(unread, workflow) {
+    True -> unread
+    False -> [workflow, ..unread]
+  }
+}
+
+fn erase_pending(
+  store: Store(Postgres),
+  pool: pog.Connection,
+  about: fn(String, String, Int) -> Result(Bool, Nil),
+  after: String,
+  seen: #(List(String), List(String)),
+) -> Result(#(List(String), List(String)), Fault) {
+  use page <- result.try(upkeep(store, pool, sql.waiting(_, after)))
+  let seen =
+    list.fold(page, seen, fn(seen, item) {
+      let #(id, workflow, command, due) = item
+      // A reply waits for its request, which the receipts name.
+      use <- bool.guard(p.answers(workflow), seen)
+      case about(workflow, command, due) {
+        Ok(False) -> seen
+        Ok(True) -> #([id, ..seen.0], seen.1)
+        Error(Nil) -> #(seen.0, noted(seen.1, workflow))
+      }
+    })
+  case list.last(page) {
+    Ok(#(id, _, _, _)) -> erase_pending(store, pool, about, id, seen)
+    Error(Nil) -> Ok(seen)
+  }
+}
+
+fn erase_recorded(
+  store: Store(Postgres),
+  pool: pog.Connection,
+  about: fn(String, String, Int) -> Result(Bool, Nil),
+  after: String,
+  seen: #(Int, #(List(String), List(String))),
+) -> Result(#(Int, #(List(String), List(String))), Fault) {
+  use page <- result.try(upkeep(store, pool, sql.recorded(_, after)))
+  let #(chosen, waiting, unread) =
+    list.fold(page, #([], seen.1.0, seen.1.1), fn(seen, row) {
+      let #(chosen, waiting, unread) = seen
+      case about(row.machine, row.command, row.moment), row.waiting {
+        Ok(False), _ -> seen
+        Ok(True), Some(id) -> #(chosen, [id, ..waiting], unread)
+        Ok(True), None -> #([row.id, ..chosen], waiting, unread)
+        Error(Nil), _ -> #(chosen, waiting, noted(unread, row.machine))
+      }
+    })
+  use erased <- result.try(case chosen {
+    [] -> Ok(0)
+    _ -> {
+      use call <- upkeep(store, pool)
+      use tx <- sql.serial(call)
+      sql.count(tx, queries.erase(_, chosen))
+    }
+  })
+  let seen = #(seen.0 + erased, #(waiting, unread))
+  case list.last(page) {
+    Ok(row) -> erase_recorded(store, pool, about, row.id, seen)
+    Error(Nil) -> Ok(seen)
   }
 }
 
@@ -1302,7 +1400,7 @@ fn unreadable_after(
   use page <- result.try(sql.waiting(unreported(pool, program.schema), after))
   let found =
     list.fold(page, found, fn(found, item) {
-      let #(id, workflow, command) = item
+      let #(id, workflow, command, _) = item
       // Reading a command runs the application's codec and key function. One
       // that raises cannot read the item, as in a delivery.
       // A reply that waits here is for another context to read.
@@ -1318,7 +1416,7 @@ fn unreadable_after(
       }
     })
   case list.last(page) {
-    Ok(#(id, _, _)) -> unreadable_after(program, pool, id, found)
+    Ok(#(id, _, _, _)) -> unreadable_after(program, pool, id, found)
     Error(Nil) -> Ok(list.reverse(found))
   }
 }
@@ -1532,7 +1630,7 @@ fn forward(
       }
     }
     False, False -> {
-      use record <- result.try(pg.receipt(call, work.id))
+      use record <- result.try(pg.receipt(call, work.id) |> result.try(p.whole))
       case record {
         Some(r) if r.message == work.message -> Ok(call)
         _ -> Error(error.Obsolete)
@@ -1879,7 +1977,11 @@ fn returning(
       use #(id, message) <- result.try(
         late_leg(link, context, body, command_of(within(), _)),
       )
-      accept(within(), id, message, None) |> result.replace(Nil)
+      case accept(within(), id, message, None) {
+        // Taken before, and erased since.
+        Error(error.Erased) -> Ok(Nil)
+        done -> result.replace(done, Nil)
+      }
     }
     |> result.map_error(answered)
   }
@@ -1936,12 +2038,19 @@ fn travel(
   case leg {
     There(id, message) -> {
       let to = Store(..to, pace: rest(from.pace, to.pace.begin, end))
-      on(accept(to, id, message, asker) |> result.map_error(answered))
+      case accept(to, id, message, asker), link.route {
+        // Taken there, and erased since: there is nothing left to do.
+        Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(Nil)
+        done, _ -> on(result.map_error(done, answered))
+      }
     }
     // This context's own turn, so its faults are its own.
     Back(id, message) -> {
       let from = Store(..from, pace: rest(from.pace, from.pace.begin, end))
-      on(accept(from, id, message, None))
+      case accept(from, id, message, None) {
+        Error(error.Erased) -> Ok(Nil)
+        done -> on(done)
+      }
     }
     Consume -> Ok(Nil)
   }

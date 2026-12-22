@@ -431,7 +431,7 @@ fn settlement_of(store: Store(Postgres), w: World, copy: Pool) {
   runtime.settlement(store, receipt, w.office.cases)
 }
 
-fn cloned(admin: Pool, from: String, to: String) -> Pool {
+pub fn cloned(admin: Pool, from: String, to: String) -> Pool {
   refused(admin, from)
   installed.execute(admin, "CREATE DATABASE " <> to <> " TEMPLATE " <> from)
   allowed(admin, from)
@@ -439,7 +439,7 @@ fn cloned(admin: Pool, from: String, to: String) -> Pool {
 }
 
 /// The server takes 100 connections in all.
-fn few(name: String) -> Pool {
+pub fn few(name: String) -> Pool {
   installed.connect(name, pog.pool_size(_, 3))
 }
 

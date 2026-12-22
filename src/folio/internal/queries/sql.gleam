@@ -57,10 +57,11 @@ SELECT result, detail FROM folio_obligations WHERE id = $1
 /// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
 ///
 pub type AskedRow {
-  AskedRow(command: String)
+  AskedRow(command: String, erased: Bool)
 }
 
-/// The command of an outlet's item, delivered or still pending.
+/// The command of an outlet's item, delivered or still pending. `$2` is the ID
+/// of its receipt after an erasure.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -68,19 +69,23 @@ pub type AskedRow {
 pub fn asked(
   db: pog.Connection,
   id: String,
+  arg_2: String,
 ) -> Result(pog.Returned(AskedRow), pog.QueryError) {
   let decoder = {
     use command <- decode.field(0, decode.string)
-    decode.success(AskedRow(command:))
+    use erased <- decode.field(1, decode.bool)
+    decode.success(AskedRow(command:, erased:))
   }
 
-  "-- The command of an outlet's item, delivered or still pending.
-SELECT command FROM folio_journal WHERE id = $1
-UNION ALL SELECT command FROM folio_pending WHERE id = $1
+  "-- The command of an outlet's item, delivered or still pending. `$2` is the ID
+-- of its receipt after an erasure.
+SELECT command, result = 'erased' AS \"erased!\" FROM folio_journal WHERE id IN ($1, $2)
+UNION ALL SELECT command, false FROM folio_pending WHERE id = $1
 LIMIT 1
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.text(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -297,6 +302,53 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.execute(db)
 }
 
+/// Leave of these receipts the digest of the ID and the time it was written.
+/// With each goes what it owed, the receipt of the reply to that, and the row
+/// of its instance if the latest turn there goes too or is not known, as in an
+/// adopted installation. What one of them settled for another receipt stays,
+/// and names it by the digest.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn erase(
+  db: pog.Connection,
+  arg_1: List(String),
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Leave of these receipts the digest of the ID and the time it was written.
+-- With each goes what it owed, the receipt of the reply to that, and the row
+-- of its instance if the latest turn there goes too or is not known, as in an
+-- adopted installation. What one of them settled for another receipt stays,
+-- and names it by the digest.
+WITH settled AS (
+  DELETE FROM folio_obligations WHERE id = ANY ($1::text[]) RETURNING reply
+), chosen AS (
+  SELECT id, owner,
+    'erased:'::text || encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
+  FROM folio_journal
+  WHERE result <> 'erased'
+    AND id IN (SELECT unnest($1::text[]) UNION ALL SELECT reply FROM settled)
+), instances AS (
+  DELETE FROM folio_instances i USING chosen
+  WHERE i.owner = chosen.owner
+    AND (i.turn IS NULL OR i.turn IN (SELECT c.id FROM chosen c))
+), settling AS (
+  UPDATE folio_obligations o SET turn = chosen.digest
+  FROM chosen WHERE o.turn = chosen.id AND o.id <> ALL ($1::text[])
+)
+UPDATE folio_journal j
+SET id = chosen.digest, owner = '', machine = '', command = '', moment = 0,
+  result = 'erased', detail = '', trace = 'null'::json
+FROM chosen WHERE j.id = chosen.id
+"
+  |> pog.query
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `fail` query
 /// defined in `./src/folio/internal/queries/sql/fail.sql`.
 ///
@@ -337,6 +389,36 @@ RETURNING paused
   |> pog.parameter(pog.text(id))
   |> pog.parameter(pog.int(arg_2))
   |> pog.parameter(pog.text(reason))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Delete the oldest erased receipts of at least this age. Their IDs are new
+/// again.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn forget(
+  db: pog.Connection,
+  arg_1: Int,
+  arg_2: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Delete the oldest erased receipts of at least this age. Their IDs are new
+-- again.
+WITH batch AS (
+  SELECT id FROM folio_journal
+  WHERE result = 'erased'
+    AND recorded_at < statement_timestamp() - $1::bigint::float8 * interval '1 millisecond'
+  ORDER BY recorded_at LIMIT $2 FOR UPDATE SKIP LOCKED
+)
+DELETE FROM folio_journal j USING batch WHERE j.id = batch.id
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.parameter(pog.int(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -738,6 +820,83 @@ ON CONFLICT (id) DO NOTHING
   |> pog.parameter(pog.text(arg_6))
   |> pog.parameter(pog.text(arg_7))
   |> pog.parameter(pog.text(arg_8))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `recorded` query
+/// defined in `./src/folio/internal/queries/sql/recorded.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type RecordedRow {
+  RecordedRow(
+    id: String,
+    machine: String,
+    command: String,
+    moment: Int,
+    waiting: Option(String),
+  )
+}
+
+/// A page of receipts after the ID `$1`, whatever their release, each with what
+/// it still waits for: itself if its answer is owed, or the reply that the one
+/// who asked has not taken. The receipt of a reply goes with its request.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn recorded(
+  db: pog.Connection,
+  arg_1: String,
+) -> Result(pog.Returned(RecordedRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use machine <- decode.field(1, decode.string)
+    use command <- decode.field(2, decode.string)
+    use moment <- decode.field(3, decode.int)
+    use waiting <- decode.field(4, decode.optional(decode.string))
+    decode.success(RecordedRow(id:, machine:, command:, moment:, waiting:))
+  }
+
+  "-- A page of receipts after the ID `$1`, whatever their release, each with what
+-- it still waits for: itself if its answer is owed, or the reply that the one
+-- who asked has not taken. The receipt of a reply goes with its request.
+SELECT j.id, j.machine, j.command, j.moment,
+  CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END AS \"waiting?\"
+FROM folio_journal j
+LEFT JOIN folio_obligations o ON o.id = j.id
+LEFT JOIN folio_pending p ON p.id = o.reply
+WHERE j.id > $1 AND j.result <> 'erased'
+  AND NOT starts_with(j.machine, 'folio_reply:'::text)
+ORDER BY j.id LIMIT 500
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Which item holds the reply to each of these obligations.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn replied(
+  db: pog.Connection,
+  arg_1: List(String),
+  arg_2: List(String),
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Which item holds the reply to each of these obligations.
+UPDATE folio_obligations o SET reply = r.reply
+FROM unnest($1::text[], $2::text[]) AS r (id, reply) WHERE o.id = r.id
+"
+  |> pog.query
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

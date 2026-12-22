@@ -19,6 +19,7 @@
 import folio/error.{type Fault}
 import folio/internal/meter.{type Meter}
 import folio/internal/protocol as p
+import folio/internal/queries/sql as queries
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -628,7 +629,7 @@ const system_tables = [
   ),
   #(
     "folio_obligations",
-    "id:text/C,owner:text/C,asker:text?/C,turn:text?/C,result:text?/default,detail:text?/default",
+    "id:text/C,owner:text/C,asker:text?/C,turn:text?/C,result:text?/default,detail:text?/default,reply:text?/C",
     ["id"],
   ),
   #("folio_deployment", "one:boolean,id:text/default,copy:text?/default", [
@@ -642,6 +643,8 @@ const system_indexes = [
   #("folio_pending", "u|slot/C|btree"),
   #("folio_pending", "i|due,id/C|btree"),
   #("folio_journal", "i|recorded_at,id/C|btree|partial"),
+  #("folio_journal", "i|recorded_at|btree|partial"),
+  #("folio_instances", "i|turn/C|btree|partial"),
   #("folio_obligations", "i|owner/C|btree|partial"),
 ]
 
@@ -910,19 +913,34 @@ pub fn survey(
   }
 }
 
-/// A page of pending work after this ID: ID, workflow and command. It is
+/// A page of receipts after this ID that were not erased. No turn conflicts
+/// with this read, and it needs none to: a receipt's command never changes.
+pub fn recorded(
+  call: Call,
+  after: String,
+) -> Result(List(queries.RecordedRow), Fault) {
+  use call <- retry(call, 1)
+  use tx <- transaction(call)
+  use _ <- result.try(
+    exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", []),
+  )
+  use _ <- result.try(fence(tx, call.schema, "", "", [], d.success(Nil)))
+  rows(tx, queries.recorded(_, after))
+}
+
+/// A page of pending work after this ID: ID, workflow, command and due time. It is
 /// asked by code of another revision than the database's, so it checks the
 /// engine's name only.
 pub fn waiting(
   call: Call,
   after: String,
-) -> Result(List(#(String, String, String)), Fault) {
+) -> Result(List(#(String, String, String, Int)), Fault) {
   use call <- retry(call, 1)
   use tx <- transaction(call)
   use _ <- result.try(prelude(tx, call.schema))
   query(
     tx,
-    "SELECT id,machine,command FROM "
+    "SELECT id,machine,command,due FROM "
       <> engine_view
       <> " CROSS JOIN folio_pending WHERE id>$1 ORDER BY id LIMIT 500",
     [pog.text(after)],
@@ -930,7 +948,8 @@ pub fn waiting(
       use id <- d.field(0, d.string)
       use workflow <- d.field(1, d.string)
       use command <- d.field(2, d.string)
-      d.success(#(id, workflow, command))
+      use due <- d.field(3, d.int)
+      d.success(#(id, workflow, command, due))
     },
   )
   |> result.map_error(absent)
