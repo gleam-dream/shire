@@ -54,10 +54,14 @@ pub fn main() -> Nil {
   let only = scenario()
   use #(name, run) <- list.each(scenarios)
   case only == "" || only == name {
-    True -> run(pool)
+    True -> alone(fn() { run(pool) })
     False -> Nil
   }
 }
+
+/// Each scenario has pools of its own, and the server only so many places.
+@external(erlang, "folio_test_ffi", "alone")
+fn alone(scenario: fn() -> Nil) -> Nil
 
 @external(erlang, "folio_test_ffi", "scenario")
 fn scenario() -> String

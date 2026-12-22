@@ -1,6 +1,6 @@
 -module(folio_test_ffi).
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
--export([dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0]).
+-export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0]).
 socket() -> list_to_binary(os:getenv("FOLIO_SOCKET","")).
 scenario() -> list_to_binary(os:getenv("FOLIO_SCENARIO","")).
 micros() -> erlang:monotonic_time(microsecond).
@@ -24,6 +24,20 @@ dead(Name) ->
     {_, Queue, _} = sys:get_state(Name),
     length([Holder || {{_, Holder}} <- ets:tab2list(Queue),
                       not is_process_alive(ets:lookup_element(Holder, '__info__', 2))]).
+
+%% Run Work, and end what it has started and linked to this process: its pools.
+alone(Work) ->
+    {links, Before} = process_info(self(), links),
+    Value = Work(),
+    {links, After} = process_info(self(), links),
+    lists:foreach(fun(Pid) ->
+        unlink(Pid),
+        Ref = monitor(process, Pid),
+        exit(Pid, shutdown),
+        receive {'DOWN', Ref, _, _, _} -> ok
+        after 10000 -> erlang:error({does_not_end, Pid}) end
+    end, [Pid || Pid <- After -- Before, is_pid(Pid)]),
+    Value.
 
 raised(Work) ->
     try {returned, Work()} catch _:Reason -> Reason end.
