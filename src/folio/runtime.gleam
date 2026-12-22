@@ -14,12 +14,12 @@ import folio/context
 import folio/error.{type Fault}
 import folio/internal/engine
 import folio/internal/protocol as p
+import folio/internal/queries/sql as queries
 import folio/internal/sql
 import folio/port.{type Memory, type Postgres}
 import folio/workflow
 import gleam/bool
 import gleam/dict
-import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -304,22 +304,12 @@ pub type Quarantined {
 /// and future work. Due counts only items eligible for delivery now.
 pub fn backlog(store: Store(Postgres)) -> Result(Backlog, Fault) {
   use tx <- engine.database(store)
-  let decoder = {
-    use pending <- d.field(0, d.int)
-    use ready <- d.field(1, d.int)
-    use paused <- d.field(2, d.int)
-    use oldest <- d.field(3, d.optional(d.int))
-    d.success(Backlog(pending, ready, paused, oldest))
+  use rows <- result.try(sql.rows(tx, queries.backlog))
+  case rows {
+    [queries.BacklogRow(pending, due, paused, oldest)] ->
+      Ok(Backlog(pending, due, paused, oldest))
+    _ -> Error(error.Internal("backlog"))
   }
-  use rows <- result.try(sql.query(
-    tx,
-    "
-    SELECT count(*),count(*) FILTER (WHERE eligible),count(*) FILTER (WHERE paused),min(due) FILTER (WHERE eligible)
-    FROM (SELECT paused,due, NOT paused AND greatest(available,due) <= floor(extract(epoch from statement_timestamp())*1000::numeric)::bigint AS eligible FROM folio_pending) p",
-    [],
-    decoder,
-  ))
-  list.first(rows) |> result.replace_error(error.Internal("backlog"))
 }
 
 pub fn quarantined(
@@ -330,20 +320,9 @@ pub fn quarantined(
     False -> Error(error.Invalid("limit"))
     True -> {
       use tx <- engine.database(store)
-      let decoder = {
-        use id <- d.field(0, d.string)
-        use target <- d.field(1, d.string)
-        use due <- d.field(2, d.int)
-        use failures <- d.field(3, d.int)
-        use reason <- d.field(4, d.string)
-        d.success(Quarantined(id, target, due, failures, reason))
-      }
-      sql.query(
-        tx,
-        "SELECT id,machine,due,failures,reason FROM folio_pending WHERE paused ORDER BY due,id LIMIT $1",
-        [pog.int(limit)],
-        decoder,
-      )
+      use rows <- result.map(sql.rows(tx, queries.quarantined(_, limit)))
+      use row <- list.map(rows)
+      Quarantined(row.id, row.machine, row.due, row.failures, row.reason)
     }
   }
 }
@@ -351,13 +330,7 @@ pub fn quarantined(
 /// Repair the underlying problem before resuming the original ID.
 pub fn resume(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
   use tx <- engine.database(store)
-  use count <- result.try(
-    sql.exec(
-      tx,
-      "UPDATE folio_pending SET paused=false,available=0,failures=0,reason='' WHERE id=$1 AND paused",
-      [pog.text(id)],
-    ),
-  )
+  use count <- result.try(sql.count(tx, queries.resume(_, id)))
   case count {
     1 -> Ok(Nil)
     _ -> Error(error.Obsolete)
@@ -370,15 +343,11 @@ pub fn now(store: Store(m)) -> Result(Int, Fault) {
   engine.now(store)
 }
 
-// The database clock when a failure is recorded. Retry delays count from
-// it, not from the poll that fetched the item: a receiver or a turn may
-// have taken longer than the delay itself.
-const failed_at =
-  "(SELECT floor(extract(epoch FROM clock_timestamp())*1000::numeric)::bigint AS tick) clock"
-
 // Postpone an item after a transient fault without counting it towards
 // quarantine. The delay grows with how late the item already is, so repeated
 // transient faults back off geometrically without a stored attempt count.
+// It counts from the database clock when the failure is recorded, here and in
+// `failed`: a receiver or a turn may have taken longer than the delay itself.
 // `fetched` is the poll's time: an item another worker has already
 // postponed or counted since is available later than that, so it is left
 // alone.
@@ -388,13 +357,7 @@ fn defer(
   fetched: Int,
 ) -> Result(Nil, Fault) {
   use tx <- engine.database(store)
-  sql.exec(tx, "UPDATE folio_pending SET
-      available=tick+least(greatest((tick-due)/4,100),10000)
-      FROM " <> failed_at <> "
-      WHERE id=$1 AND NOT paused AND available <= $2", [
-    pog.text(engine.work_id(ticket)),
-    pog.int(fetched),
-  ])
+  sql.count(tx, queries.postpone(_, engine.work_id(ticket), fetched))
   |> result.replace(Nil)
 }
 
@@ -420,14 +383,7 @@ fn failed(
   // Count an observed failure once even if two replicas raced the same ID:
   // the first to record it moves availability past the poll's time.
   // Renewing a deadline changes its ID and cannot inherit this failure.
-  sql.exec(tx, "UPDATE folio_pending SET failures=failures+1,paused=failures>=2,
-      available=tick+100*(1 << least(failures,6)),reason=$3
-      FROM " <> failed_at <> "
-      WHERE id=$1 AND NOT paused AND available <= $2", [
-    pog.text(engine.work_id(ticket)),
-    pog.int(fetched),
-    pog.text(reason),
-  ])
+  sql.count(tx, queries.fail(_, engine.work_id(ticket), fetched, reason))
   |> result.replace(Nil)
 }
 
@@ -855,18 +811,7 @@ pub fn prune_traces(
     False -> Error(error.Invalid("retention"))
     True -> {
       use tx <- engine.database(store)
-      sql.exec(
-        tx,
-        "
-        WITH batch AS (
-          SELECT id FROM folio_journal
-          WHERE trace::text <> 'null'
-            AND recorded_at < statement_timestamp() - $1::bigint::float8 * interval '1 millisecond'
-          ORDER BY recorded_at,id LIMIT $2 FOR UPDATE SKIP LOCKED
-        )
-        UPDATE folio_journal j SET trace='null'::json FROM batch WHERE j.id=batch.id",
-        [pog.int(older_than_ms), pog.int(limit)],
-      )
+      sql.count(tx, queries.prune_traces(_, older_than_ms, limit))
     }
   }
 }

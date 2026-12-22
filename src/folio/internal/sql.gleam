@@ -1,12 +1,20 @@
 //// The only SQL boundary. All identifiers come from a sealed declaration.
 //// User values, including encoded keys, are always parameters.
 ////
+//// Folio's statements with a fixed text are the files in
+//// `internal/queries/sql`. Squirrel generates a function for each, and
+//// `rows` and `count` run it. The statements in this module are written by
+//// hand: they set up the transaction, name a schema, an engine or a revision,
+//// or read the catalog. So is the receipt's lookup in `internal/postgres`,
+//// which is part of the fence's statement.
+////
 //// A turn's search path holds the context's schema, for the port's queries,
 //// and the application may have functions and operators there. PostgreSQL
 //// looks in `pg_catalog` first and takes an exact match, so every call in
 //// Folio's own statements must have exact argument types: cast a literal
 //// where the function has other types too, and a number to the type beside
-//// it. `test/crowded_check` finds a call that has not.
+//// it. `test/crowded_check` finds a call that has not. This holds for the
+//// files as well.
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
@@ -110,24 +118,47 @@ fn refused(e: pog.QueryError) -> Fault {
   }
 }
 
-pub fn query(
+/// The rows of a query. The query cannot answer with a fault, so its error
+/// always ends the attempt by the rules above.
+pub fn rows(
+  tx: Tx,
+  ask: fn(pog.Connection) -> Result(pog.Returned(a), pog.QueryError),
+) -> Result(List(a), Fault) {
+  use returned <- result.map(run(tx, ask))
+  returned.rows
+}
+
+/// Like `rows`, for how many rows a statement wrote.
+pub fn count(
+  tx: Tx,
+  ask: fn(pog.Connection) -> Result(pog.Returned(a), pog.QueryError),
+) -> Result(Int, Fault) {
+  use returned <- result.map(run(tx, ask))
+  returned.count
+}
+
+fn run(
+  tx: Tx,
+  ask: fn(pog.Connection) -> Result(pog.Returned(a), pog.QueryError),
+) -> Result(pog.Returned(a), Fault) {
+  ask(tx.conn) |> result.map_error(classify)
+}
+
+fn query(
   tx: Tx,
   sql: String,
   args: List(pog.Value),
   decoder: d.Decoder(a),
 ) -> Result(List(a), Fault) {
+  use db <- rows(tx)
   list.fold(args, pog.query(sql), pog.parameter)
   |> pog.returning(decoder)
-  |> pog.execute(tx.conn)
-  |> result.map_error(classify)
-  |> result.map(fn(r) { r.rows })
+  |> pog.execute(db)
 }
 
-pub fn exec(tx: Tx, sql: String, args: List(pog.Value)) -> Result(Int, Fault) {
-  list.fold(args, pog.query(sql), pog.parameter)
-  |> pog.execute(tx.conn)
-  |> result.map_error(classify)
-  |> result.map(fn(r) { r.count })
+fn exec(tx: Tx, sql: String, args: List(pog.Value)) -> Result(Int, Fault) {
+  use db <- count(tx)
+  list.fold(args, pog.query(sql), pog.parameter) |> pog.execute(db)
 }
 
 fn quoted(name: String) -> String {

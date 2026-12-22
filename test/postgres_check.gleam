@@ -22,6 +22,7 @@ import pog
 import port_check
 import read_check
 import replay_check
+import slot_check
 import unread_check
 
 pub fn main() -> Nil {
@@ -36,6 +37,7 @@ pub fn main() -> Nil {
   unread_check.run(pool)
   read_check.run(pool, configured)
   crowded_check.run(pool)
+  slot_check.run(pool)
   port_check.run(pool, configured)
 }
 

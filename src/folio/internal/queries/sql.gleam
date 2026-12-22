@@ -1,0 +1,546 @@
+//// This module contains the code to run the sql queries defined in
+//// `./src/folio/internal/queries/sql`.
+//// > 🐿️ This module was generated automatically using v4.7.0 of
+//// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+////
+
+import gleam/dynamic/decode
+import gleam/option.{type Option}
+import pog
+
+/// A row you get from running the `backlog` query
+/// defined in `./src/folio/internal/queries/sql/backlog.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type BacklogRow {
+  BacklogRow(pending: Int, due: Int, paused: Int, oldest: Option(Int))
+}
+
+/// Runs the `backlog` query
+/// defined in `./src/folio/internal/queries/sql/backlog.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn backlog(
+  db: pog.Connection,
+) -> Result(pog.Returned(BacklogRow), pog.QueryError) {
+  let decoder = {
+    use pending <- decode.field(0, decode.int)
+    use due <- decode.field(1, decode.int)
+    use paused <- decode.field(2, decode.int)
+    use oldest <- decode.field(3, decode.optional(decode.int))
+    decode.success(BacklogRow(pending:, due:, paused:, oldest:))
+  }
+
+  "SELECT count(*) AS \"pending!\", count(*) FILTER (WHERE eligible) AS \"due!\",
+  count(*) FILTER (WHERE paused) AS \"paused!\",
+  min(due) FILTER (WHERE eligible) AS \"oldest?\"
+FROM (
+  SELECT paused, due, NOT paused AND greatest(available, due)
+    <= floor(extract(epoch FROM statement_timestamp()) * 1000::numeric)::bigint AS eligible
+  FROM folio_pending) p
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Runs the `cancel` query
+/// defined in `./src/folio/internal/queries/sql/cancel.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn cancel(
+  db: pog.Connection,
+  slot: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "DELETE FROM folio_pending WHERE slot = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(slot))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Raise the instance's row. That fences a waiter whose snapshot predates the
+/// previous holder's commit, including on another VM. The claim names the
+/// receipt this turn will write, by a key checked at commit: a port that
+/// commits early, before the receipt exists, fails that commit.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn claim(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Raise the instance's row. That fences a waiter whose snapshot predates the
+-- previous holder's commit, including on another VM. The claim names the
+-- receipt this turn will write, by a key checked at commit: a port that
+-- commits early, before the receipt exists, fails that commit.
+INSERT INTO folio_instances (owner, revision, turn) VALUES ($1, 1, $2)
+ON CONFLICT (owner) DO UPDATE
+  SET revision = folio_instances.revision + 1, turn = excluded.turn
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `due` query
+/// defined in `./src/folio/internal/queries/sql/due.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type DueRow {
+  DueRow(
+    id: String,
+    due: Int,
+    machine: String,
+    command: String,
+    slot: Option(String),
+  )
+}
+
+/// Items due by `$1`, after the item with due time `$3` and ID `$4`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn due(
+  db: pog.Connection,
+  arg_1: Int,
+  arg_2: Int,
+  arg_3: Int,
+  arg_4: String,
+  arg_5: List(String),
+) -> Result(pog.Returned(DueRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use due <- decode.field(1, decode.int)
+    use machine <- decode.field(2, decode.string)
+    use command <- decode.field(3, decode.string)
+    use slot <- decode.field(4, decode.optional(decode.string))
+    decode.success(DueRow(id:, due:, machine:, command:, slot:))
+  }
+
+  "-- Items due by `$1`, after the item with due time `$3` and ID `$4`.
+SELECT id, due, machine, command, slot
+FROM folio_pending
+WHERE NOT paused AND available <= $1 AND due <= $1 AND (due, id) > ($3, $4)
+  AND machine = ANY ($5::text[])
+ORDER BY due, id LIMIT $2
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `eligible` query
+/// defined in `./src/folio/internal/queries/sql/eligible.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type EligibleRow {
+  EligibleRow(id: String)
+}
+
+/// The item, if `take` would consume it.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn eligible(
+  db: pog.Connection,
+  id: String,
+  due: Int,
+  machine: String,
+  command: String,
+  arg_5: List(String),
+  arg_6: Int,
+) -> Result(pog.Returned(EligibleRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(EligibleRow(id:))
+  }
+
+  "-- The item, if `take` would consume it.
+SELECT id FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND NOT paused AND available <= $6
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.int(due))
+  |> pog.parameter(pog.text(machine))
+  |> pog.parameter(pog.text(command))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
+  |> pog.parameter(pog.int(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Count a failure of an item that the poll at `$2` read. The third pauses it.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn fail(
+  db: pog.Connection,
+  id: String,
+  arg_2: Int,
+  reason: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Count a failure of an item that the poll at `$2` read. The third pauses it.
+UPDATE folio_pending
+SET failures = failures + 1, paused = failures >= 2,
+  available = tick + 100 * (1 << least(failures, 6)), reason = $3
+FROM (SELECT floor(extract(epoch FROM clock_timestamp()) * 1000::numeric)::bigint AS tick) clock
+WHERE id = $1 AND NOT paused AND available <= $2
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.text(reason))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `in_turn` query
+/// defined in `./src/folio/internal/queries/sql/in_turn.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type InTurnRow {
+  InTurnRow(in_turn: Bool)
+}
+
+/// Whether this is still the turn's own transaction.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn in_turn(
+  db: pog.Connection,
+) -> Result(pog.Returned(InTurnRow), pog.QueryError) {
+  let decoder = {
+    use in_turn <- decode.field(0, decode.bool)
+    decode.success(InTurnRow(in_turn:))
+  }
+
+  "-- Whether this is still the turn's own transaction.
+SELECT coalesce(current_setting('folio.turn'::text, true), '') = 'on' AS \"in_turn!\"
+"
+  |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `poll` query
+/// defined in `./src/folio/internal/queries/sql/poll.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type PollRow {
+  PollRow(
+    id: String,
+    due: Int,
+    machine: String,
+    command: String,
+    slot: Option(String),
+    tick: Int,
+  )
+}
+
+/// Items due now, after the item with due time `$1` and ID `$2`, each with the
+/// time of this statement.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn poll(
+  db: pog.Connection,
+  arg_1: Int,
+  arg_2: String,
+  arg_3: Int,
+  arg_4: List(String),
+) -> Result(pog.Returned(PollRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use due <- decode.field(1, decode.int)
+    use machine <- decode.field(2, decode.string)
+    use command <- decode.field(3, decode.string)
+    use slot <- decode.field(4, decode.optional(decode.string))
+    use tick <- decode.field(5, decode.int)
+    decode.success(PollRow(id:, due:, machine:, command:, slot:, tick:))
+  }
+
+  "-- Items due now, after the item with due time `$1` and ID `$2`, each with the
+-- time of this statement.
+SELECT id, due, machine, command, slot, tick AS \"tick!\"
+FROM folio_pending CROSS JOIN
+  (SELECT floor(extract(epoch FROM statement_timestamp()) * 1000::numeric)::bigint AS tick) clock
+WHERE NOT paused AND available <= tick AND due <= tick AND (due, id) > ($1, $2)
+  AND machine = ANY ($4::text[])
+ORDER BY due, id LIMIT $3
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_4))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Postpone an item that the poll at `$2` read, without counting a failure.
+/// The delay grows with how late the item already is.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn postpone(
+  db: pog.Connection,
+  id: String,
+  arg_2: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Postpone an item that the poll at `$2` read, without counting a failure.
+-- The delay grows with how late the item already is.
+UPDATE folio_pending
+SET available = tick + least(greatest((tick - due) / 4, 100), 10000)
+FROM (SELECT floor(extract(epoch FROM clock_timestamp()) * 1000::numeric)::bigint AS tick) clock
+WHERE id = $1 AND NOT paused AND available <= $2
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Runs the `prune_traces` query
+/// defined in `./src/folio/internal/queries/sql/prune_traces.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn prune_traces(
+  db: pog.Connection,
+  arg_1: Int,
+  arg_2: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "WITH batch AS (
+  SELECT id FROM folio_journal
+  WHERE trace::text <> 'null'
+    AND recorded_at < statement_timestamp() - $1::bigint::float8 * interval '1 millisecond'
+  ORDER BY recorded_at, id LIMIT $2 FOR UPDATE SKIP LOCKED
+)
+UPDATE folio_journal j SET trace = 'null'::json FROM batch WHERE j.id = batch.id
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `quarantined` query
+/// defined in `./src/folio/internal/queries/sql/quarantined.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type QuarantinedRow {
+  QuarantinedRow(
+    id: String,
+    machine: String,
+    due: Int,
+    failures: Int,
+    reason: String,
+  )
+}
+
+/// Runs the `quarantined` query
+/// defined in `./src/folio/internal/queries/sql/quarantined.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn quarantined(
+  db: pog.Connection,
+  arg_1: Int,
+) -> Result(pog.Returned(QuarantinedRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    use machine <- decode.field(1, decode.string)
+    use due <- decode.field(2, decode.int)
+    use failures <- decode.field(3, decode.int)
+    use reason <- decode.field(4, decode.string)
+    decode.success(QuarantinedRow(id:, machine:, due:, failures:, reason:))
+  }
+
+  "SELECT id, machine, due, failures, reason
+FROM folio_pending WHERE paused ORDER BY due, id LIMIT $1
+"
+  |> pog.query
+  |> pog.parameter(pog.int(arg_1))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Queue work. `$5` holds the slot, or nothing: see `slot` in
+/// `internal/postgres`. A slot's new deadline replaces its old one.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn queue(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: Int,
+  arg_3: String,
+  arg_4: String,
+  arg_5: List(String),
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Queue work. `$5` holds the slot, or nothing: see `slot` in
+-- `internal/postgres`. A slot's new deadline replaces its old one.
+INSERT INTO folio_pending (id, due, machine, command, slot)
+VALUES ($1, $2, $3, $4, ($5::text[])[1])
+ON CONFLICT (slot) DO UPDATE
+  SET id = excluded.id, due = excluded.due, machine = excluded.machine,
+    command = excluded.command, available = 0, paused = false, failures = 0,
+    reason = ''
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Write the receipt, unless the port has ended the turn's transaction:
+/// `folio.turn` was set for that transaction only.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn record(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: String,
+  arg_4: String,
+  arg_5: Int,
+  arg_6: String,
+  arg_7: String,
+  arg_8: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Write the receipt, unless the port has ended the turn's transaction:
+-- `folio.turn` was set for that transaction only.
+INSERT INTO folio_journal (id, owner, machine, command, moment, result, detail, trace)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8::text::json
+WHERE current_setting('folio.turn'::text, true) = 'on'
+ON CONFLICT (id) DO NOTHING
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.int(arg_5))
+  |> pog.parameter(pog.text(arg_6))
+  |> pog.parameter(pog.text(arg_7))
+  |> pog.parameter(pog.text(arg_8))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Runs the `resume` query
+/// defined in `./src/folio/internal/queries/sql/resume.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn resume(
+  db: pog.Connection,
+  id: String,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "UPDATE folio_pending SET paused = false, available = 0, failures = 0, reason = ''
+WHERE id = $1 AND paused
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Consume an item, if it is still the one that was read. `$5` holds its slot,
+/// or nothing.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn take(
+  db: pog.Connection,
+  id: String,
+  due: Int,
+  machine: String,
+  command: String,
+  arg_5: List(String),
+  arg_6: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "-- Consume an item, if it is still the one that was read. `$5` holds its slot,
+-- or nothing.
+DELETE FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND NOT paused AND available <= $6
+"
+  |> pog.query
+  |> pog.parameter(pog.text(id))
+  |> pog.parameter(pog.int(due))
+  |> pog.parameter(pog.text(machine))
+  |> pog.parameter(pog.text(command))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
+  |> pog.parameter(pog.int(arg_6))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}

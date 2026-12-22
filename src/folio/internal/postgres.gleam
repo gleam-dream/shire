@@ -1,6 +1,7 @@
 import folio/error.{type Fault}
 import folio/internal/protocol as p
-import folio/internal/sql.{type Tx, exec, query}
+import folio/internal/queries/sql as queries
+import folio/internal/sql.{type Tx}
 import gleam/bool
 import gleam/dynamic/decode as d
 import gleam/list
@@ -14,23 +15,11 @@ fn queued(
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault)
 
-fn work() -> d.Decoder(p.Work) {
-  use id <- d.field(0, d.string)
-  use due <- d.field(1, d.int)
-  use target <- d.field(2, d.string)
-  use body <- d.field(3, d.string)
-  use slot <- d.field(4, d.optional(d.string))
-  d.success(p.Work(id, due, p.Envelope(target, body), slot))
-}
-
-fn params(w: p.Work) -> List(pog.Value) {
-  [
-    pog.text(w.id),
-    pog.int(w.due),
-    pog.text(w.message.target),
-    pog.text(w.message.body),
-    pog.nullable(pog.text, w.slot),
-  ]
+/// A slot as the parameter of a generated query, which cannot be null: an
+/// array of at most one. The query reads its first element, and that is null
+/// if there is none, so no text stands for "no slot".
+fn slot(held: Option(String)) -> List(String) {
+  option.values([held])
 }
 
 /// Only work addressed to a workflow this definition declares. A database
@@ -44,27 +33,19 @@ pub fn due(
   after: Int,
   id: String,
 ) -> Result(List(p.Work), Fault) {
-  query(
-    tx,
-    "SELECT id,due,machine,command,slot FROM folio_pending WHERE NOT paused AND available <= $1 AND due <= $1 AND (due,id) > ($3,$4) AND machine = ANY($5::text[]) ORDER BY due,id LIMIT $2",
-    [
-      pog.int(now),
-      pog.int(limit),
-      pog.int(after),
-      pog.text(id),
-      pog.array(pog.text, machines),
-    ],
-    work(),
+  use rows <- result.map(
+    sql.rows(tx, queries.due(_, now, limit, after, id, machines)),
   )
+  use row <- list.map(rows)
+  p.Work(row.id, row.due, p.Envelope(row.machine, row.command), row.slot)
 }
 
 fn take(tx: Tx, now: Int, w: p.Work) -> Result(Nil, Fault) {
   use <- bool.guard(w.due > now, Error(error.TooEarly))
-  use count <- result.try(exec(
-    tx,
-    "DELETE FROM folio_pending WHERE id=$1 AND due=$2 AND machine=$3 AND command=$4 AND slot IS NOT DISTINCT FROM $5 AND NOT paused AND available <= $6",
-    list.append(params(w), [pog.int(now)]),
-  ))
+  let p.Work(id, due, p.Envelope(target, body), held) = w
+  use count <- result.try(
+    sql.count(tx, queries.take(_, id, due, target, body, slot(held), now)),
+  )
   case count {
     1 -> Ok(Nil)
     _ -> Error(error.Obsolete)
@@ -73,14 +54,9 @@ fn take(tx: Tx, now: Int, w: p.Work) -> Result(Nil, Fault) {
 
 fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
   case action {
-    p.Cancel(slot) ->
-      exec(tx, "DELETE FROM folio_pending WHERE slot=$1", [pog.text(slot)])
-    p.Queue(w) ->
-      exec(
-        tx,
-        "INSERT INTO folio_pending(id,due,machine,command,slot) VALUES ($1,$2,$3,$4,$5) ON CONFLICT(slot) DO UPDATE SET id=excluded.id,due=excluded.due,machine=excluded.machine,command=excluded.command,available=0,paused=false,failures=0,reason=''",
-        params(w),
-      )
+    p.Cancel(slot) -> sql.count(tx, queries.cancel(_, slot))
+    p.Queue(p.Work(id, due, p.Envelope(target, body), held)) ->
+      sql.count(tx, queries.queue(_, id, due, target, body, slot(held)))
   }
   |> result.replace(Nil)
 }
@@ -147,20 +123,17 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
   // may resolve to nothing.
   let ended = error.Port("the port ended the turn's transaction")
   use count <- result.try(
-    exec(
-      tx,
-      "INSERT INTO folio_journal(id,owner,machine,command,moment,result,detail,trace) SELECT $1,$2,$3,$4,$5,$6,$7,$8::text::json WHERE current_setting('folio.turn'::text,true)='on' ON CONFLICT(id) DO NOTHING",
-      [
-        pog.text(e.id),
-        pog.text(e.owner),
-        pog.text(e.message.target),
-        pog.text(e.message.body),
-        pog.int(e.time),
-        pog.text(e.result),
-        pog.text(e.detail),
-        pog.text(e.trace),
-      ],
-    )
+    sql.count(tx, queries.record(
+      _,
+      e.id,
+      e.owner,
+      e.message.target,
+      e.message.body,
+      e.time,
+      e.result,
+      e.detail,
+      e.trace,
+    ))
     |> result.map_error(fn(fault) {
       case fault {
         error.Storage("42P01") -> ended
@@ -171,14 +144,9 @@ fn record(tx: Tx, e: p.Saved) -> Result(Nil, Fault) {
   case count {
     1 -> Ok(Nil)
     _ -> {
-      use inside <- result.try(query(
-        tx,
-        "SELECT coalesce(current_setting('folio.turn'::text,true),'')='on'",
-        [],
-        d.at([0], d.bool),
-      ))
+      use inside <- result.try(sql.rows(tx, queries.in_turn))
       case inside {
-        [True] -> sql.contend()
+        [queries.InTurnRow(True)] -> sql.contend()
         _ -> Error(ended)
       }
     }
@@ -198,17 +166,8 @@ pub fn transact(
     case recorded {
       Some(_) -> Ok(recorded)
       None -> {
-        // Updating the instance row fences a waiter whose snapshot
-        // predates the previous holder's commit, including on another VM.
-        // The claim names the receipt this turn will write, by a key checked
-        // at commit: a port that commits early, before the receipt exists,
-        // fails that commit.
         use _ <- result.map(
-          exec(
-            tx,
-            "INSERT INTO folio_instances(owner,revision,turn) VALUES ($1,1,$2) ON CONFLICT(owner) DO UPDATE SET revision=folio_instances.revision+1,turn=excluded.turn",
-            [pog.text(dispatch.owner), pog.text(dispatch.id)],
-          ),
+          sql.count(tx, queries.claim(_, dispatch.owner, dispatch.id)),
         )
         None
       }
@@ -230,12 +189,10 @@ pub fn transact(
 /// Confirm the delivery is still pending before calling an external sink.
 /// This read commits before any I/O. It is not an exclusive lease.
 pub fn eligible(tx: Tx, work: p.Work, now: Int) -> Result(Bool, Fault) {
-  use rows <- result.map(query(
-    tx,
-    "SELECT id FROM folio_pending WHERE id=$1 AND due=$2 AND machine=$3 AND command=$4 AND slot IS NOT DISTINCT FROM $5 AND NOT paused AND available <= $6",
-    list.append(params(work), [pog.int(now)]),
-    d.at([0], d.string),
-  ))
+  let p.Work(id, due, p.Envelope(target, body), held) = work
+  use rows <- result.map(
+    sql.rows(tx, queries.eligible(_, id, due, target, body, slot(held), now)),
+  )
   rows != []
 }
 
@@ -248,24 +205,10 @@ pub fn poll(
   after: Int,
   id: String,
 ) -> Result(List(#(Int, p.Work)), Fault) {
-  let decoder = {
-    use time <- d.field(5, d.int)
-    d.map(work(), fn(w) { #(time, w) })
-  }
-  query(
-    tx,
-    "SELECT id,due,machine,command,slot,tick
-    FROM folio_pending CROSS JOIN
-      (SELECT floor(extract(epoch FROM statement_timestamp())*1000::numeric)::bigint AS tick) clock
-    WHERE NOT paused AND available<=tick AND due<=tick AND (due,id)>($1,$2)
-      AND machine = ANY($4::text[])
-    ORDER BY due,id LIMIT $3",
-    [
-      pog.int(after),
-      pog.text(id),
-      pog.int(limit),
-      pog.array(pog.text, machines),
-    ],
-    decoder,
+  use rows <- result.map(
+    sql.rows(tx, queries.poll(_, after, id, limit, machines)),
   )
+  use row <- list.map(rows)
+  let message = p.Envelope(row.machine, row.command)
+  #(row.tick, p.Work(row.id, row.due, message, row.slot))
 }
