@@ -70,14 +70,14 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
 ### W1. Unsafe: a number too large for its column passes in memory and faults on PostgreSQL
 
 `orders` accepts any positive quantity. A line of 2^70 units was
-`Accepted(Pending)` in memory and `Error(Port("an integer does not fit
-bigint"))` on PostgreSQL. `port.bigint` rightly stops the wrapped value, but
+`Accepted(Pending)` in memory and `Error(Port("a parameter does not fit
+int8"))` on PostgreSQL. The driver's check rightly stops the wrapped value, but
 it runs in `save`, which cannot refuse, so a customer's bad number becomes a
 fault: the caller gets no durable answer, and a message carrying it would be
 counted and quarantined. The memory port has no column, so neither
 `checked` nor a simulation shows it.
 
-The documentation of `port.bigint` now says that `decide` must bound every
+The documentation of `port.wrote` now says that `decide` must bound every
 number a command brings. Proposal: offer the bound as a plain predicate it can
 call.
 

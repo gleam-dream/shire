@@ -22,7 +22,8 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Migration templates | `scripts/templates` | Each file that the last release (a tag `v<version>`) writes is the file that the present source writes. There is no release yet, and the gate says so. |
 | Generated queries | `scripts/cluster` | Squirrel checks Folio's own queries and each project's against a database that the migrations made. A stale query is found. |
 | Both stores agree | `examples/src/check.gleam`, `billing.gleam`, `crew_check`, `lines_check`, `delivery_check` in `test/` | The same scenario gives the same outcomes and audits in memory and on PostgreSQL. |
-| Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, and ports that end the transaction themselves. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
+| Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, and statements that would end the transaction or change the session. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
+| Integers | `test/integer_check.gleam` | Both ends of `int8`, `int4` and `int2` are stored exactly, and one past each is refused. `open` refuses a pool without the check. |
 | Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. |
 | Simulation | `examples/src/roster.gleam` | 1,000 explored schedules keep someone on duty and run again to the same trace. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |

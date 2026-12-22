@@ -210,6 +210,30 @@ supervisor.new(supervisor.RestForOne)
 - `runtime.start(store, poll_ms)` and `runtime.stop` are the short form for a
   single context without an observer.
 
+A pool that another application of the node starts may come before `folio`.
+`runtime.open` refuses it with a fault that says so, because its
+[integers are not checked](STORAGE.md#integers): start it after `folio`.
+
+### A pool that only turns can write through
+
+A port asks its queries through a handle, but a query function gets the raw
+connection. One that commits there and writes again leaves a row without a turn.
+A pool whose sessions are read-only by default closes that gap. Start it with
+`pog.connection_parameter(config, "default_transaction_read_only", "on")`.
+
+Folio's own transactions say `READ WRITE`, so `open`, turns, the worker, `resume`
+and `prune_traces` work as before. Every other write on that pool fails with
+SQLSTATE 25006.
+
+It costs the application a second pool for its own writes outside a turn, with
+that pool's connections, and every query must go to the right one. A query
+function can still say `BEGIN READ WRITE`: the pool guards against a
+mistake, not against intent.
+
+**A read-only default does not stop Folio's turns.** Whoever sets
+`default_transaction_read_only` on a role or database to freeze writes must stop
+the application, or revoke its rights.
+
 ## Pool size and `Busy`
 
 On one VM Folio runs at most 16 transactions at a time per context and pool.

@@ -66,10 +66,14 @@ given the `Step`, as `save` is, and the time.
 | `memory`, `postgres` | A port from a `load` and a `save`, for one backend |
 | `none` | The port of a workflow without data, for either backend |
 | `recorded` | Keep what each turn loaded, for `runtime.replay` |
-| `rows`, `optional`, `one`, `wrote` | Take a query's result |
-| `bigint`, `integer` | Check an integer parameter |
+| `rows`, `optional`, `one` | Run a query that reads |
+| `wrote`, `each` | Run one that writes: a number of rows, or one row for each item |
 | `unexpected` | Report a stored row that makes no sense |
-| `Port(mode, command, state, facts, change)`, `Step(command, state, change)`, `Failure`, `Memory(db)`, `Postgres` | Types for annotations |
+| `Port(mode, command, state, facts, change)`, `Step(command, state, change)`, `Failure`, `Memory(db)`, `Postgres`, `Db(access)`, `Reading`, `Writing`, `Query(a)` | Types for annotations |
+
+`Db` is opaque, and only a port or `runtime.read` is given one: `Db(Reading)`
+in `load` and `read`, `Db(Writing)` in `save`. `wrote` and `each` take only the
+second.
 
 `Failure` is opaque and has no function to `Fault`: `runtime.read` runs a query
 outside a turn and answers with a `Fault`.

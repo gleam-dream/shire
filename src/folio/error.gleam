@@ -29,11 +29,13 @@ pub type Fault {
   Constraint(String)
   /// A port broke its contract: a query gave an unexpected number of
   /// rows or a value the driver cannot read, an integer does not fit its
-  /// column, the port ended the turn's transaction, or, under
-  /// `runtime.checked`, what it saved does not load as the evolved state.
-  /// The turn recorded nothing and its message ID is unused. A port that
-  /// ended the transaction may have committed later writes of its own. The
-  /// reason is diagnostic text, not a contract.
+  /// column, a statement was no query, or, under `runtime.checked`, what it
+  /// saved does not load as the evolved state. The turn recorded nothing and
+  /// its message ID is unused. The reason is diagnostic text, not a contract.
+  ///
+  /// "the port ended the turn's transaction" says that a query function did
+  /// that with the connection it was given. What the function wrote afterwards
+  /// may have committed by itself.
   Port(reason: String)
   Corrupt(resource: String)
   Invalid(resource: String)

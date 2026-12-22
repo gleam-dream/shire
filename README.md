@@ -181,7 +181,9 @@ Each query is a file, such as `src/loans/sql/loan.sql`, from which
 SELECT member, due, late FROM loans.loans WHERE book = $1
 ```
 
-`load` and `save` get the turn's own connection:
+`load` and `save` get a handle on the turn's own transaction. They hand it one
+query at a time, and with it say how many rows they expect. `load` can only
+read:
 
 ```gleam
 pub fn postgres() -> LoanPort(Postgres) {
@@ -189,14 +191,14 @@ pub fn postgres() -> LoanPort(Postgres) {
 }
 
 fn load(
-  db: pog.Connection,
+  db: Db(Reading),
   c: Command,
 ) -> Result(#(Option(Loan), Member), Failure) {
-  use row <- result.try(port.optional(sql.loan(db, c.book)))
+  use row <- result.try(port.optional(db, sql.loan(_, c.book)))
   let loan = option.map(row, fn(r) { Loan(r.member, r.due, r.late) })
   case c {
     Lend(member:, ..) -> {
-      use member <- result.map(port.one(sql.member_exists(db, member)))
+      use member <- result.map(port.one(db, sql.member_exists(_, member)))
       case member.found {
         True -> #(loan, Known)
         False -> #(loan, Unknown)
@@ -207,24 +209,31 @@ fn load(
 }
 
 fn save(
-  db: pog.Connection,
+  db: Db(Writing),
   s: Step(Command, Option(Loan), Option(Loan)),
 ) -> Result(Nil, Failure) {
   case s.after {
-    Some(Loan(member, due, late)) -> {
-      use due <- result.try(port.bigint(due))
-      port.wrote(sql.put_loan(db, s.command.book, member, due, late), rows: 1)
-    }
-    None -> port.wrote(sql.remove_loan(db, s.command.book), rows: 1)
+    Some(Loan(member, due, late)) ->
+      port.wrote(
+        db,
+        sql.put_loan(_, s.command.book, member, due, late),
+        rows: 1,
+      )
+    None -> port.wrote(db, sql.remove_loan(_, s.command.book), rows: 1)
   }
 }
 ```
 
 `save` cannot refuse: `decide` refuses, from what `load` returned. The foreign
-key stands behind that decision. The rules for a port's author are at the top
-of [`folio/port`](src/folio/port.gleam). Two are easy to miss: pass every
-integer through `port.bigint`, because the driver silently wraps one that does
-not fit, and let `load` read every row that `decide` relies on.
+key stands behind that decision. The first query that fails ends the turn, and
+nothing is sent after it. The rules for a port's author are at the top of
+[`folio/port`](src/folio/port.gleam). One is easy to miss: let `load` read
+every row that `decide` relies on.
+
+**An integer that does not fit its column ends the turn.** The driver alone
+would store another number. Folio changes this for the whole node: every `pog`
+pool that starts after the application `folio` refuses such an integer, also a
+pool that Folio never uses.
 
 ### In memory
 

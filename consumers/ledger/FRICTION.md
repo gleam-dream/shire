@@ -63,8 +63,8 @@ exactly their seven accounts.
 - **Conflicts were real.** The server log shows 38 to 46 serialization failures
   a run, and no deadlock. No call answered `Busy` in the race of 48.
 - **Money is exact.** Amounts are `bigint` columns and Gleam integers. A total
-  of 2^53 + 2 is read back exactly. A limit of 2^63 is refused by `port.bigint`
-  and the turn records nothing.
+  of 2^53 + 2 is read back exactly. A limit of 2^63 is refused by the driver's
+  check and the turn records nothing.
 
 ## What written ports made better
 
@@ -163,11 +163,6 @@ not see it, because `load` reads only whether the payment exists. A `CHECK` on
 the table stopped it. This is Squirrel's behaviour, not Folio's, but every
 `save` meets it.
 
-### 16. Unsafe: `port.bigint` is easy to forget
-
-The ledger calls it for seven parameters. Leaving one out compiles, and the
-driver then stores a wrapped number.
-
 ### 17. The open total is defined twice
 
 `policy.open_total` serves the memory port and `standing.sql` serves
@@ -192,6 +187,7 @@ in place. `s.change.amount` did not compile until `save` was written as
 | 10. An address without a workflow built | `context.build` answers `Undefined` (*probe*). An address of another definition is still found only in the turn |
 | 11. Payments could not reference invoices | see above |
 | 13. A port could not be wrapped in a test | a test builds its own port from functions that the application exports, as STORAGE.md says: `postgres.reopen(load)` and `postgres.load_reopen` |
+| 16. `port.bigint` was easy to forget | the driver refuses an integer that does not fit its column |
 
 ## Rules that are the application's
 

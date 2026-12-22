@@ -17,18 +17,19 @@ the top of [`folio/port`](src/folio/port.gleam); read them first.
   data, because it only queues work or its receipt is all the record it needs,
   takes `port.none()`.
 - **Load every row the decision relies on**, in the turn, through the
-  connection given. PostgreSQL protects only what the turn's own transaction
+  handle given. PostgreSQL protects only what the turn's own transaction
   read. That includes a row that is absent and a count over many rows.
 - **Say in the type what was not read.** In the README's example the fact is
   `Unread` when a book comes back, because a return does not look at the
   member.
-- **`decide` bounds every number that a command brings.** `port.bigint` runs
-  in `save`, which cannot refuse. A number that does not fit is a fault on
-  PostgreSQL, so the caller gets no recorded answer. In memory it is accepted.
+- **`decide` bounds every number that a command brings.** `save` cannot
+  refuse. A number that does not fit its column is a fault on PostgreSQL, so the
+  caller gets no recorded answer. In memory it is accepted.
 - **Compare `before` and `after`** where a command may leave the state as it
   was. Otherwise `save` writes a row for nothing, and the write can conflict
   with other turns.
-- **Write several rows in one fixed order**, such as by key. Two turns that
+- **Write several rows in one fixed order.** `port.each` writes rows of one
+  table by key; the order of the tables is yours. Two turns that
   lock the same rows in different orders wait for each other. In
   `examples/src/stress.gleam`, transfers that wrote in no fixed order had a
   p95 of about 770 ms in two of three runs, against 14 ms.
@@ -47,6 +48,26 @@ that `runtime.replay` can run the decision again later. The journal then grows
 by the size of the state on every turn. Without it, a receipt still holds the
 command, the time and the outcome.
 
+## Integers
+
+The driver alone writes an integer that does not fit as another number: 2^63
+becomes −2^63. Folio puts a check for `int8`, `int4` and `int2` into the
+driver, and such an integer fails before its statement is sent, alone or in an
+array.
+
+**The check is the node's, not the store's.** It holds for every `pog` pool that
+starts after the application `folio`, also one that Folio never uses. A query of
+yours outside a turn then answers `UnexpectedArgumentType` where it stored a
+wrong number before.
+
+It stands in the setting `modules` of the application `pg_types`, after the
+modules that are already there. Those keep the types they take, except these
+three. `runtime.open` refuses a pool that started before Folio, or on which
+another module took one of the three: set such a module before Folio starts, or
+leave the types to Folio. A pool reads the setting again whenever it connects,
+so a module added later is found by the next `open` and not by a store that is
+already open.
+
 ## What a failure in a port becomes
 
 | What happened | The turn's result |
@@ -57,27 +78,31 @@ command, the time and the outcome.
 | A constraint, checked at once or at COMMIT | `Constraint(name)` |
 | Another SQLSTATE | `Storage(sqlstate)` |
 | A wrong number of rows, an integer out of range, a value the driver cannot read or write | `Port(reason)` |
+| A statement that neither reads nor writes rows: `COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`, `SET`, `LOCK TABLE`, `LISTEN` | `Port(reason)`. The transaction is rolled back, also after a `COMMIT`: a deferred key of Folio's refuses that. |
+| A write in `load` whose rows are not all returned | `Port(reason)` |
 | A row that does not decode | `Corrupt("sql row")` |
 | A row that makes no sense, which `load` or `save` reports with `port.unexpected(reason)` | `Corrupt(…)` |
 | Any other exception | Rolls back. `submit` raises it to its caller; a delivery ends with `CallbackFailed`. |
 
 None of these records anything: the message ID stays unused, except perhaps
-after `Uncertain`. A failure that `rows`, `optional`, `one`, `wrote`, `bigint`
-or `integer` made ends the turn even if the port drops it. A raw query error
-that the port drops ends it with `Storage("25P02")`.
+after `Uncertain`. After the first failure of `rows`, `optional`, `one`, `wrote` or
+`each`, nothing more is sent and the turn ends with that failure, even if the
+port drops it. An error dropped inside one query function ends it with
+`Storage("25P02")`.
 
 Some mistakes the transaction cannot repair:
 
 | Mistake | What happens |
 | --- | --- |
-| The port commits or rolls back early, with a nested `pog.transaction` | The turn ends with `Port(reason)` and leaves no receipt, claim or queued work. **The port's own later writes commit by themselves and stay.** |
+| A query function uses its connection for more than one query, and commits or rolls back with a nested `pog.transaction` | The turn ends with `Port(reason)` and leaves no receipt, claim or queued work. **What that function writes afterwards commits by itself and stays**, unless the [pool is read-only by default](OPERATIONS.md#a-pool-that-only-turns-can-write-through). |
+| It changes the session with `SELECT set_config(…, false)` or `SELECT pg_advisory_lock(…)::text` | Not detected. The setting or the lock stays on the pool's connection. |
+| `load` writes in a query that returns every row it wrote | Not detected. |
 | It uses another connection | Not prevented. On a pool of one connection the turn is `Busy`, so test on one. |
 | `decide` relies on a fact that `load` did not read | Not detected. Only a [race test](#a-race-test) shows it. |
 | `save` writes something other than the evolved state | Not detected in production. `runtime.checked` finds it in a test. |
-| `SET CONSTRAINTS ALL IMMEDIATE` | Fails on Folio's own deferred key, `folio_turn_recorded`. Name your constraints. |
 
-`test/port_check.gleam` runs the failures of the first table, and the first
-two and the fourth of the second. `examples/src/faults.gleam` cuts the
+`test/port_check.gleam` runs the failures of the first table, and the first,
+the fourth and the sixth of the second. `examples/src/faults.gleam` cuts the
 connection during COMMIT.
 
 ## A rule over many rows
@@ -124,7 +149,7 @@ inventory's `audit.sql` compares the counter with the sum; the ledger's
 A plain query on your own pool is allowed, and is several times cheaper than
 `runtime.read`.
 
-`runtime.read(store, fn(connection) { … })` runs your queries in one read-only
+`runtime.read(store, fn(db) { … })` runs your queries in one read-only
 snapshot. It checks the release first, and tries again after contention or a
 lost connection. Use it:
 

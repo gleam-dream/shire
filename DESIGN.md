@@ -57,7 +57,8 @@ concurrency, no retries, no connected outlets and no quarantine.
 - **A complete rule.** A rule over shared rows holds only if every workflow
   that can break it loads them. See
   [STORAGE.md](STORAGE.md#a-rule-over-many-rows).
-- **What a port does with its connection.** See
+- **What one query function does with its connection.** A port asks its
+  queries through a handle, but each query gets the raw connection. See
   [STORAGE.md](STORAGE.md#what-a-failure-in-a-port-becomes).
 - **Other writers.** A program that writes a table a decision reads must use a
   serializable transaction, or a workflow.
@@ -93,7 +94,8 @@ without steps 1 and 2.
 5. Run the port's `load`, then `decide`. If it accepts or owes, run `evolve`,
    `react` and the port's `save`.
 6. Insert the receipt, only if the transaction is still marked as the turn's
-   own. A port that ended the transaction is found here, or by the foreign key.
+   own. A query function that ended the transaction is found here, or by the
+   foreign key.
 7. Queue work, replace and cancel deadlines, and commit.
 
 A second turn with the same ID on another instance cannot commit: its receipt
@@ -120,9 +122,10 @@ says otherwise, nothing is recorded and the ID stays unused.
 
 | Where | What | Result |
 | --- | --- | --- |
-| Compiler | A workflow with no port, or with a port of another backend, command, state, facts or change. A definition opened on the wrong store. A wrong command, key or answer type. A receiver that answers with a `Fault`. | Does not compile. `scripts/rejections` checks invalid programs, each for its message. |
+| Compiler | A workflow with no port, or with a port of another backend, command, state, facts or change. A definition opened on the wrong store. A wrong command, key or answer type. A receiver that answers with a `Fault`. A `load` or `runtime.read` that uses `wrote` or `each`, and a transaction opened on a port's handle. | Does not compile. `scripts/rejections` checks invalid programs, each for its message. |
 | `context.build` | A bad or duplicate name, an address with no workflow, a workflow for an address of another builder, an empty context | A `Problem`, and no definition |
 | `runtime.open` | The schema is missing or does not match | `SchemaChanged`; without a connection, `Busy` |
+| `runtime.open` | The pool started before the application `folio`, or another module took its [integer types](STORAGE.md#integers) | `Internal(reason)`, which says what to do |
 | Every call of a store | A release or another Folio engine was applied | `SchemaChanged` |
 | Input | An empty ID; an ID, key or slot over 512 bytes; a NUL character anywhere in a command; a due time outside 0 to 2^63−1; a value that does not survive its codec | `Invalid` |
 | Input | An address, or an effect's target, of another definition | `Mismatch` |
