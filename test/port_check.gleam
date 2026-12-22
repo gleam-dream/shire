@@ -66,6 +66,10 @@ pub fn run(
   io.println(
     "postgres: contention and a lost connection inside a port were retried, also behind a let assert",
   )
+  crossed(on, connect)
+  io.println(
+    "postgres: two turns that wrote two rows in opposite orders waited in a circle, which the lock timeout ended before the server looked for a deadlock, or 40P01 where it looks sooner; both committed; by port.each there was no circle",
+  )
   slow(on)
   io.println("postgres: a turn past the driver's 5 s ended with 57014, once")
   commands(on)
@@ -340,6 +344,32 @@ fn failures(on: Pools) -> Nil {
       )
     }),
     error.Constraint("mark_tally"),
+  )
+  let mark = fn(db) {
+    port.wrote(db, query("INSERT INTO ported.freezes VALUES ('a')"), rows: 1)
+  }
+  faults(
+    on,
+    "a duplicate key",
+    saving(fn(db) {
+      use _ <- result.try(mark(db))
+      mark(db)
+    }),
+    error.Constraint("freezes_pkey"),
+  )
+  // Unlike a parameter, what a statement computes is the server's to refuse.
+  faults(
+    on,
+    "a sum past its type",
+    saving(fn(db) {
+      use _ <- result.try(port.wrote(
+        db,
+        ported.put("a", 9_223_372_036_854_775_807),
+        rows: 1,
+      ))
+      port.wrote(db, query("UPDATE ported.tallies SET n = n + 1"), rows: 1)
+    }),
+    error.Storage("22003"),
   )
   faults(
     on,
@@ -682,6 +712,101 @@ fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
     // Until the pool has replaced the connection.
     process.sleep(100)
   })
+}
+
+/// Two turns that write the rows a and b, each its own first, and meet between
+/// the two writes. One of them has to end, and runs again. `port.each` takes
+/// the rows in one order, so there is no circle.
+fn crossed(
+  on: Pools,
+  connect: fn(fn(pog.Config) -> pog.Config) -> process.Name(pog.Message),
+) -> Nil {
+  let one_by_one = fn(db, order, write) {
+    list.try_each(order, fn(id) {
+      port.wrote(db, fn(raw) { write(raw, id) }, rows: 1)
+    })
+  }
+  let ordered = fn(db, order, write) {
+    port.each(db, order, key: fn(id) { id }, query: write)
+  }
+  // Folio's lock timeout is 750 ms, and the server looks after a second.
+  let usual = Pools(..on, turn: connect(pog.pool_size(_, 2)))
+  let assert ["55P03", ..] = met(usual, "crossed", one_by_one)
+  let sooner =
+    Pools(..on, turn: {
+      use config <- connect
+      config
+      |> pog.pool_size(2)
+      |> pog.connection_parameter("deadlock_timeout", "50ms")
+    })
+  let assert ["40P01", ..] = met(sooner, "crossed sooner", one_by_one)
+  let assert False = list.contains(met(sooner, "ordered", ordered), "40P01")
+  Nil
+}
+
+/// The SQLSTATEs that the writes of the two turns met.
+fn met(
+  on: Pools,
+  label: String,
+  save: fn(
+    Db(Writing),
+    List(String),
+    fn(pog.Connection, String) -> Result(pog.Returned(Nil), pog.QueryError),
+  ) -> Result(Nil, port.Failure),
+) -> List(String) {
+  clear(on)
+  let failed = process.new_subject()
+  let between = process.new_subject()
+  let done = process.new_subject()
+  let write = fn(raw, id) {
+    let wrote = ported.put(id, 5)(raw)
+    case wrote {
+      Error(pog.PostgresqlError(code, ..)) -> process.send(failed, code)
+      _ -> Nil
+    }
+    // Each turn's process counts its own writes: the first one waits.
+    case count(label) {
+      1 -> {
+        let go = process.new_subject()
+        process.send(between, go)
+        let _ = process.receive(go, 5000)
+        Nil
+      }
+      _ -> Nil
+    }
+    wrote
+  }
+  let port =
+    port.postgres(
+      load: fn(_, _: ported.Add) { Ok(#(0, False)) },
+      save: fn(db, s) {
+        let order = case s.command.0 {
+          "a" -> ["a", "b"]
+          _ -> ["b", "a"]
+        }
+        save(db, order, write)
+      },
+    )
+  let #(app, s) = open(on, port)
+  list.each(["a", "b"], fn(id) {
+    process.spawn(fn() {
+      use_rules(plain)
+      process.send(done, runtime.submit(s, label <> id, app.add, #(id, 5)))
+    })
+  })
+  // In one order the second turn cannot write before the first has committed.
+  let assert Ok(first) = process.receive(between, 5000)
+  let second = process.receive(between, 500)
+  process.send(first, Nil)
+  let assert Ok(second) =
+    result.lazy_or(second, fn() { process.receive(between, 5000) })
+  process.send(second, Nil)
+  list.each(["a", "b"], fn(_) {
+    let assert Ok(Ok(#(_, Accepted(5)))) = process.receive(done, 10_000)
+      as label
+  })
+  let assert #([#("a", 5), #("b", 5)], #(2, 2, 0)) = left(on) as label
+  drain(failed, [])
 }
 
 fn slow(on: Pools) -> Nil {
