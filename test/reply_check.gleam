@@ -32,6 +32,7 @@ pub fn main() -> Nil {
   observed(opened(north, hub, owing.shared), north)
   compared(hub)
   restored(admin, hub)
+  bereft(admin, hub)
   copied(admin, opened(north, hub, owing.shared))
 }
 
@@ -339,6 +340,47 @@ fn restored(admin: Pool, hub: Pool) -> Nil {
   })
   io.println(
     "postgres: a desk restored to before its requests were delivered sent them again and heard once of each: of one whose reply its original had taken, one whose reply still waited, and an open one whose asker the office did not know",
+  )
+}
+
+/// The backup is of after the request was delivered and before its reply came.
+/// Nothing sends either again. An operator finds what is missing by the IDs, and
+/// submits the reply under the ID that it had.
+fn bereft(admin: Pool, hub: Pool) -> Nil {
+  let w = opened(few("north"), hub, owing.shared)
+  insist(w.asking, "gone", w.desk.ask, #("gone", now(w) + 600_000))
+  let assert Ok([ticket]) = runtime.ready(w.asking, 10)
+  let assert Ok(_) = runtime.deliver(w.asking, ticket)
+  let backup = cloned(admin, "north", "north_later")
+  let north = few("north")
+  let w = opened(north, w.pool, owing.shared)
+  let assert Accepted("approved") =
+    insist(w.cases, "gone approve", w.office.cases, Approve("gone"))
+  until_idle(w, north)
+  let assert [_] = told(north, "gone")
+  let w = opened(backup, w.pool, owing.shared)
+  working(w, fn() { process.sleep(500) })
+  let assert [] = told(backup, "gone")
+  // Commands are in base64: this one begins with `gone`.
+  let assert [#(item, _)] =
+    rows(
+      backup,
+      "SELECT id, '' FROM desk.folio_journal WHERE machine = 'questions' AND command LIKE 'Z29uZQ%'",
+    )
+  let id = "folio:desk:" <> item
+  let assert 0 =
+    installed.number(
+      backup,
+      "SELECT count(*) FROM desk.folio_journal WHERE id = 'input:"
+        <> id
+        <> ":reply'",
+    )
+  let assert runtime.Settled(Ok("approved")) = owing_check.settled(w, id)
+  let assert Accepted(Nil) =
+    insist(w.asking, id <> ":reply", w.desk.told, #("gone", "approved"))
+  let assert [#(_, "approved")] = told(backup, "gone")
+  io.println(
+    "postgres: a desk restored to between its request and the reply did not hear by itself; the settlement in the office and the reply's ID repaired it",
   )
 }
 

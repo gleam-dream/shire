@@ -647,6 +647,23 @@ after a failover or an upgrade in place. What it **sends** again has the IDs tha
 the receivers know, and a request that they had answered brings the answer
 again, also one that was owed and settled meanwhile.
 
+**What it had received is lost.** Another context that delivered a message after
+the backup holds it for done and does not send it again. So is the late reply to
+a request that the backup holds for delivered. A failover to an asynchronous
+standby loses the last commits in the same way. Folio does not notice it. For
+each context that sends here, compare IDs from before the backup until now:
+
+- **A message.** The sender has a receipt for each one it delivered, in its
+  `folio_journal` under the outlet's name as `machine`. Here the receipt's ID is
+  `input:folio:<sender>:<that ID>`. If it is missing, submit the command here,
+  under `folio:<sender>:<that ID>`.
+- **A late reply.** It has the ID `input:folio:<this context>:<ID>:reply`, for
+  the ID of this context's own outlet receipt. If it is missing, ask the other
+  context with `runtime.settlement(store, "folio:<this context>:<ID>", address)`.
+  If it is settled, submit the reply here, under the same ID with `:reply`.
+
+Submit under exactly these IDs: a message that comes after all is then a repeat.
+
 ### A copy beside the original
 
 A copy is a database that runs while its original does too: a dump restored for
