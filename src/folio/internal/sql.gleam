@@ -61,21 +61,29 @@ type Attempt(a) {
 
 /// How long a call tries.
 pub type Pace {
-  /// A caller's call: whatever it takes, for this many milliseconds.
-  Within(ms: Int)
-  /// A worker's. Its next page waits for this one, and the queue offers the
-  /// item again, so it gives up on contention early: after five attempts, or
-  /// when 5 s have passed before one could begin. An attempt that has begun
-  /// keeps its own 5 s, for a turn that is slow.
-  Worker
+  Pace(
+    /// No attempt begins later than this after the call's start.
+    begin: Int,
+    /// What an attempt that began in time may take beyond that.
+    finish: Int,
+    /// How many attempts may be lost to contention.
+    attempts: Option(Int),
+  )
 }
+
+/// A caller's call: whatever it takes, for this many milliseconds.
+pub fn within(ms: Int) -> Pace {
+  Pace(ms, 0, None)
+}
+
+/// A worker's. Its next page waits for this one, and the queue offers the
+/// item again, so it gives up on contention early: after five attempts, or
+/// when 5 s have passed before one could begin. An attempt that has begun
+/// keeps its own 5 s, for a turn that is slow.
+pub const worker = Pace(5000, turn_ms, Some(5))
 
 /// As many as one item had before calls had a limit. `blocked_page` measures
 /// how long unrelated items wait behind it.
-const worker_attempts = 5
-
-const worker_ms = 5000
-
 /// Where a call's transactions run, and when it gives up, as times of
 /// `clock`: everything has ended by `until`, and nothing is waited for and
 /// no attempt begun after `begin`. One call has one of each, for all it does.
@@ -91,14 +99,8 @@ pub type Call {
 
 /// A call that starts now.
 pub fn call(pool: pog.Connection, schema: p.Schema, pace: Pace) -> Call {
-  let now = clock()
-  case pace {
-    Within(ms) -> Call(pool, schema, now + ms, now + ms, None)
-    Worker -> {
-      let begin = now + worker_ms
-      Call(pool, schema, begin + turn_ms, begin, Some(worker_attempts))
-    }
-  }
+  let begin = clock() + pace.begin
+  Call(pool, schema, begin + pace.finish, begin, pace.attempts)
 }
 
 /// The rest of a call whose receiver has acknowledged. Giving up now would
@@ -246,7 +248,8 @@ fn left(until: Int) -> Int
 /// outstanding. Nothing was committed then, or COMMIT was outstanding and the
 /// answer is `Uncertain`.
 fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
-  let own = clock() + turn_ms
+  let began = clock()
+  let own = began + turn_ms
   let until = int.min(call.until, own)
   let over = case call.until <= own {
     True -> error.Busy
@@ -258,7 +261,13 @@ fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
         True -> Done(Error(over))
         False -> Lost
       }
-    Done(Error(error.Storage("57014"))) -> Done(Error(over))
+    // The server gives a statement nine tenths of the time. One that somebody
+    // else cancelled ends sooner.
+    Done(Error(error.Storage("57014"))) ->
+      case clock() >= until - { until - began } / 10 {
+        True -> Done(Error(over))
+        False -> Done(Error(error.Storage("57014")))
+      }
     ended -> ended
   }
 }

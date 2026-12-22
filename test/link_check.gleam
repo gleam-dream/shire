@@ -10,6 +10,7 @@ import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted, Owed, Recorded, Refused}
 import gleam/bool
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
@@ -41,6 +42,7 @@ pub fn run(
   outcomes(w)
   raising(w)
   faults(w)
+  limited(w)
   released(w)
   one_connection(configured(pog.pool_size(_, 1)))
   deployments(pool)
@@ -238,6 +240,68 @@ fn faults(w: World) -> Nil {
   let assert #(Some(Accepted(_)), Some(Accepted(_))) = both(w, ticket)
   io.println(
     "postgres: a passing fault of the other context postponed a delivery, a lasting one was counted, and the asker's own stayed its own",
+  )
+}
+
+/// A turn over a link has what is left of its delivery's limit. If it took a
+/// full one of its own, the delivery would end it, and answer `Uncertain`
+/// where nothing was committed.
+fn limited(w: World) -> Nil {
+  let patient = runtime.within(w.asking, 1200)
+  let try = fn(context) {
+    let ticket = asked(w, "yes, contended " <> context)
+    use <- failing(w, context, "40001")
+    let started = clock()
+    let assert Error(fault) = runtime.deliver(patient, ticket)
+    let ms = clock() - started
+    let assert True = ms > 900 && ms < 1500 as int.to_string(ms)
+    discarded(w)
+    #(fault, ms)
+  }
+  let #(fault, there) = try("helper")
+  let assert True =
+    fault == Unacknowledged(RetryLater(string.inspect(error.Busy)))
+  let #(fault, back) = try("asker")
+  let assert True = fault == error.Busy
+  // The other store's own limit counts too, if it is shorter.
+  let hasty = runtime.within(w.helping, 300)
+  let asking = installed.open(w.asker.definition, w.pool)
+  let asking = linked(w.asker, w.helper, asking, hasty)
+  let ticket = asked(World(..w, asking:), "yes, in haste")
+  let started = clock()
+  let assert Error(Unacknowledged(RetryLater(_))) =
+    failing(w, "helper", "40001", fn() { runtime.deliver(asking, ticket) })
+  let assert True = clock() - started < 1000
+  discarded(w)
+  // A worker hands on its few attempts too, so that a contended receiver does
+  // not keep its page.
+  let _ = asked(w, "yes, by a worker")
+  let postponed = fn() {
+    installed.number(
+      w.pool,
+      "SELECT count(*) FROM asker.folio_pending WHERE available > due",
+    )
+    == 1
+  }
+  let gave_up =
+    failing(w, "helper", "40001", fn() {
+      let started = clock()
+      let assert Ok(worker) = runtime.start(w.asking, 5)
+      until("the postponement", postponed)
+      let ms = clock() - started
+      let assert Ok(Nil) = runtime.stop(worker.data)
+      ms
+    })
+  let assert True = gave_up < 1500 as int.to_string(gave_up)
+  discarded(w)
+  io.println(
+    "postgres: a delivery over a link with a limit of 1200 ms ended after "
+    <> int.to_string(there)
+    <> " ms with a contended receiver and "
+    <> int.to_string(back)
+    <> " ms with a contended reply, both as certainly not committed; a worker gave up after "
+    <> int.to_string(gave_up)
+    <> " ms",
   )
 }
 

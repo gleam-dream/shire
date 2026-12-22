@@ -552,7 +552,7 @@ pub opaque type Store(mode) {
     program: Program(mode),
     db: Database(mode),
     lineage: Reference,
-    sinks: dict.Dict(String, Sink),
+    sinks: dict.Dict(String, Sink(mode)),
     checked: Bool,
     pace: sql.Pace,
   )
@@ -560,15 +560,15 @@ pub opaque type Store(mode) {
 
 /// Twice what one attempt may take, so a turn that is too slow by itself is
 /// told apart from one that waited.
-const usual = sql.Within(10_000)
+const usual = sql.Pace(10_000, 0, None)
 
 pub fn within(store: Store(Postgres), ms: Int) -> Store(Postgres) {
-  Store(..store, pace: sql.Within(ms))
+  Store(..store, pace: sql.within(ms))
 }
 
 /// The same store for a worker, whatever its owner's callers accept.
 pub fn working(store: Store(Postgres)) -> Store(Postgres) {
-  Store(..store, pace: sql.Worker)
+  Store(..store, pace: sql.worker)
 }
 
 fn call(store: Store(mode), pool: pog.Connection) -> sql.Call {
@@ -1155,8 +1155,10 @@ pub opaque type Outlet(c) {
   Outlet(ep: Endpoint(c, Nil, Nil))
 }
 
-type Sink =
-  fn(String, String, Int) -> Result(Nil, Fault)
+/// Offers a message under its ID: from the store that delivers, with its body
+/// and the time of the offer. It is ended at the time given last.
+type Sink(mode) =
+  fn(Store(mode), String, String, Int, Int) -> Result(Nil, Fault)
 
 /// Declare an outlet and register the turn that forwards to it.
 pub fn outlet(
@@ -1205,7 +1207,7 @@ pub fn connect(
   case member.id == ep.id && !dict.has_key(store.sinks, ep.id.name) {
     False -> Error(error.Mismatch(ep.id.name))
     True -> {
-      let forward = fn(id, body, time) {
+      let forward = fn(_, id, body, time, _) {
         use command <- result.try(decode(ep.command, body))
         // The receiver's answer stays its own: the worker never reads it
         // as a fault of this context.
@@ -1234,6 +1236,9 @@ fn call_within(
   ms: Int,
 ) -> Result(Result(Nil, Fault), Nil)
 
+@external(erlang, "folio_ffi", "clock")
+fn clock() -> Int
+
 @external(erlang, "folio_ffi", "left")
 fn left(until: Int) -> Int
 
@@ -1255,7 +1260,9 @@ fn forward(store: Store(mode), work: p.Work) -> Result(sql.Call, Fault) {
         True, False -> {
           let id = outward(schema.name, work)
           let ms = int.min(receiver_ms, left(call.until))
-          case call_within(fn() { send(id, work.message.body, now) }, ms) {
+          let end = clock() + ms
+          let offer = fn() { send(store, id, work.message.body, now, end) }
+          case call_within(offer, ms) {
             Ok(answer) -> result.replace(answer, sql.acknowledged(call))
             // The call may have acted: the next attempt uses the same ID.
             Error(Nil) -> Error(error.Uncertain)
@@ -1495,9 +1502,9 @@ pub fn link(
     False -> Error(error.Mismatch(name))
     True -> {
       // Runs as a receiver does, outside any transaction of `store`.
-      let forward = fn(id, body, _) {
+      let forward = fn(from, id, body, _, end) {
         use leg <- result.try(first_leg(link, id, body))
-        travel(link, store, to, id, body, leg)
+        travel(link, from, to, id, body, leg, end)
       }
       Ok(Store(..store, sinks: dict.insert(store.sinks, name, forward)))
     }
@@ -1511,19 +1518,35 @@ fn travel(
   id: String,
   body: String,
   leg: Leg,
+  end: Int,
 ) -> Result(Nil, Fault) {
   let on = fn(done) {
     use #(_, saved) <- result.try(done)
     use next <- result.try(next_leg(link, id, body, leg, saved))
-    travel(link, from, to, id, body, next)
+    travel(link, from, to, id, body, next, end)
   }
   case leg {
-    There(id, message) ->
+    There(id, message) -> {
+      let to = Store(..to, pace: rest(from.pace, to.pace.begin, end))
       on(accept(to, id, message) |> result.map_error(answered))
+    }
     // This context's own turn, so its faults are its own.
-    Back(id, message) -> on(accept(from, id, message))
+    Back(id, message) -> {
+      let from = Store(..from, pace: rest(from.pace, from.pace.begin, end))
+      on(accept(from, id, message))
+    }
     Consume -> Ok(Nil)
   }
+}
+
+/// How long a turn over a link tries: the attempts of the delivery that it is
+/// part of, for no longer than its own store allows, and for what is left of
+/// the delivery. It gives up a little before `end`, where the delivery ends
+/// it: `Busy` from the turn is certain, and being ended is not.
+fn rest(delivery: sql.Pace, own: Int, end: Int) -> sql.Pace {
+  let left = left(end)
+  let left = left - int.min(left / 10, 100)
+  sql.Pace(..delivery, begin: int.min(own, left), finish: 0)
 }
 
 /// A fault of the other context, as its answer to the sender. What the worker
