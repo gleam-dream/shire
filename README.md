@@ -375,8 +375,10 @@ user that is not root.
 
 | Script | Does |
 | --- | --- |
-| `scripts/check` | The whole gate. Without the tools it runs itself again in a pinned Nix shell. |
+| `scripts/check` | The whole gate, several parts at a time. `scripts/check <part>` runs one alone. Without the tools it runs itself again in a pinned Nix shell. |
 | `scripts/qualify` | The gate, with upgrades of large older installations and 100,000 simulated schedules |
 | `scripts/bench <module>` | One example module on its own cluster, for measurements |
 | `scripts/generate <project>` | Writes the Gleam code of a project's SQL files |
 | `scripts/excerpts` | Compares the code in these documents with its sources |
+| `scripts/templates` | Compares the migration files Folio writes with those of the last release |
+| `scripts/packaged <archive>` | Uses a source archive from an application outside the repository |
