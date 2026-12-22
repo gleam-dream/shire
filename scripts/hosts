@@ -55,7 +55,7 @@ export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
 export HOSTS_DATABASE_HOST=127.0.0.1 HOSTS_DATABASE_PORT="$port"
 HOSTS_PASSWORD=$(cat "$tmp/password")
 export HOSTS_PASSWORD
-export HOSTS_SCENARIOS="${*:-shared killed}"
+export HOSTS_SCENARIOS="${*:-shared killed release}"
 # Not `exec`: the cluster is to be removed after it.
 if ! (beam hosts); then
   tail -n 40 "$tmp/nodes.log" >&2

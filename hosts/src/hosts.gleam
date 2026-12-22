@@ -11,6 +11,7 @@ import gleam/io
 import gleam/list
 import gleam/string
 import hosts/database.{env}
+import hosts/desk
 import hosts/host
 import hosts/install
 import hosts/verdict
@@ -22,7 +23,10 @@ pub fn main() -> Nil {
   list.each(asked, fn(name) {
     let from = host.millis()
     let assert Ok(scenario) =
-      list.key_find([#("shared", shared), #("killed", killed)], name)
+      list.key_find(
+        [#("shared", shared), #("killed", killed), #("release", release)],
+        name,
+      )
       as name
     scenario(admin)
     io.println(name <> ": " <> int.to_string(host.millis() - from) <> " ms")
@@ -196,6 +200,121 @@ fn under_load(admin) -> Nil {
       verdict.settled(db, many, 1),
       verdict.agree(before, after),
       verdict.serial(after, "n", 5),
+    ]),
+  )
+}
+
+// --- Old and new code beside each other -------------------------------------
+
+fn release(admin: pog.Connection) -> Nil {
+  raising(admin)
+  unfenced(admin)
+  adding(admin)
+}
+
+/// Two old nodes serve, and a new one waits for its release, which commits
+/// while they are at work. The new one then has the same IDs to settle.
+fn raising(admin) -> Nil {
+  let #(db, before, after, late) =
+    rolled(admin, "raised", "second", fn(db) {
+      install.apply(db, ["desk", "2"], [desk.to_hundredths])
+    })
+  let refused = verdict.refused(before)
+  holds(
+    "a release that raises the revision, with "
+      <> int.to_string(dict.size(verdict.answers(before)))
+      <> " IDs settled before it: "
+      <> int.to_string(refused)
+      <> " submissions of the old nodes were refused, and the new one settled every ID once and gave the old answers. Afterwards: "
+      <> late,
+    list.flatten([
+      verdict.settled(db, many, 100),
+      verdict.agree(before, after),
+      verdict.serial(after, "n", 5),
+      verdict.expect(
+        "an old node that was refused in its work",
+        int.min(refused, 1),
+        1,
+      ),
+      case string.ends_with(late, "SchemaChanged") {
+        True -> []
+        False -> [late]
+      },
+    ]),
+  )
+}
+
+fn unfenced(admin) -> Nil {
+  let #(db, _, _, _) =
+    rolled(admin, "unfenced", "unfenced", fn(db) {
+      install.execute(db, desk.to_hundredths)
+    })
+  control(
+    "the same change under the old number",
+    verdict.credited(db, many, 100),
+  )
+}
+
+/// Old nodes at work, then the release, then a new node with the same IDs.
+/// Gives what the old nodes and the new one said, and what an old node answers
+/// to one more ID afterwards.
+fn rolled(admin, name: String, to: String, migrate: fn(pog.Connection) -> Nil) {
+  let db = open(admin, name)
+  let old =
+    list.map(["-a", "-b"], fn(n) { host.ready(name <> n, name, "first") })
+  let assert [first, second] = old
+  let new = host.start(name <> "-c", name, to)
+  let load = "load n " <> int.to_string(many) <> " 5 8 folio"
+  on(old, "work")
+  on(old, load)
+  let early = host.heard(first, "settled n100 ", 60_000)
+  migrate(db)
+  let _ = host.until(new, "ready", 30_000)
+  on([new], "work")
+  on([new], load)
+  let before =
+    list.flatten([
+      early,
+      host.heard(first, "loaded", 120_000),
+      host.heard(second, "loaded", 120_000),
+    ])
+  let after = host.heard(new, "loaded", 120_000)
+  verdict.idle(db, 30_000)
+  host.tell(first, "submit late a0 5000")
+  let late = host.until(first, "answer late", 10_000)
+  over([new, ..old])
+  #(db, before, after, late)
+}
+
+/// A release that only adds: both nodes serve. What only the new code knows
+/// waits until a new node has a worker, and holds nothing else up.
+fn adding(admin) -> Nil {
+  let db = open(admin, "beside")
+  let old = host.ready("beside-a", "beside", "first")
+  install.execute(db, desk.thanks_table)
+  let new = host.ready("beside-b", "beside", "beside")
+  on([old], "work")
+  on([old], "load n 200 5 8 folio")
+  on([new], "load m 200 5 8 folio")
+  list.each([old, new], host.until(_, "loaded", 120_000))
+  let waiting = fn(condition) {
+    "SELECT count(*) FROM desk.folio_pending WHERE machine " <> condition
+  }
+  verdict.waits(db, waiting("<> 'thank'"), 0, 30_000)
+  let left = verdict.number(db, waiting("= 'thank'"))
+  on([new], "work")
+  verdict.idle(db, 30_000)
+  over([old, new])
+  holds(
+    "a release that only adds: old and new code settled 200 IDs each. Work for the new workflow waited for a new node's worker, and then was done once",
+    list.flatten([
+      verdict.expect("waiting for a new worker", left, 200),
+      verdict.settled(db, 400, 1),
+      verdict.expect(
+        "thanks",
+        verdict.number(db, "SELECT sum(count)::bigint FROM desk.thanks"),
+        200,
+      ),
     ]),
   )
 }
