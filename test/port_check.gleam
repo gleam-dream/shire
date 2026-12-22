@@ -53,6 +53,9 @@ pub fn main() -> Nil {
   let on = Pools(connect(pog.pool_size(_, 1)), pog.named_connection(look))
   case scenario() {
     "hidden" -> hidden(on, connect)
+    "lookalikes" -> lookalikes(on)
+    "cut_off" -> cut_off(Pools(..on, turn: connect(pog.pool_size(_, 4))))
+    "retried" -> retried(on, connect(pog.pool_size(_, 4)))
     other -> panic as other
   }
 }
@@ -83,7 +86,13 @@ pub fn run(
   io.println(
     "postgres: a checked store found every write of a load, before and after the save, behind a read that may lock, in a function, a partition, a cascade and a table that its role cannot read, and kept none",
   )
-  retried(on, connect(pog.pool_size(_, 4)))
+  lookalikes(on)
+  io.println(
+    "postgres: a let assert on an error of the application that looks like the driver's reached the caller as it was, once, and counted in the worker",
+  )
+  let spare = connect(pog.pool_size(_, 4))
+  cut_off(Pools(..on, turn: spare))
+  retried(on, spare)
   io.println(
     "postgres: contention and a lost connection inside a port were retried, also behind a let assert",
   )
@@ -1006,6 +1015,93 @@ fn retried(on: Pools, spare: process.Name(pog.Message)) -> Nil {
   })
 }
 
+/// Errors of the application's own. At run time each looks like one of the
+/// driver's.
+type Own {
+  QueryTimeout
+  ConnectionUnavailable
+  PostgresqlError(code: String, name: String, message: String)
+}
+
+/// A `let assert` on such an error is an exception like any other: it reaches
+/// the caller as it was raised, or counts as a failure of the delivery.
+fn lookalikes(on: Pools) -> Nil {
+  let errors = [
+    QueryTimeout,
+    ConnectionUnavailable,
+    ..list.map(
+      ["40001", "40P01", "55P03", "57P01", "25P03", "08006"],
+      PostgresqlError(_, "own", "own"),
+    )
+  ]
+  use error <- list.each(errors)
+  let label = string.inspect(error)
+  let load = fn(_) {
+    count(label)
+    own(error)
+    Ok(0)
+  }
+  let save = fn(db) {
+    let assert Ok(Nil) = port.wrote(db, ported.put("a", 1), rows: 1)
+    count(label)
+    own(error)
+    Ok(Nil)
+  }
+  use port <- list.each([loading(load), saving(save)])
+  let before = count(label)
+  clear(on)
+  let #(app, s) = open(on, port)
+  let raised = raised_in(fn() { submitted(s, app) })
+  let assert True = raised == Ok(#(string.inspect(error), "own"))
+    as { label <> ": " <> string.inspect(raised) }
+  // It ran once.
+  let assert True = count(label) == before + 2 as label
+  unused(on, label)
+  paused_and_repaired(on, "raised", port)
+}
+
+fn own(error: Own) -> Nil {
+  let assert Ok(Nil) = result.replace_error(Error(Nil), error)
+  Nil
+}
+
+/// The error of the failed `let assert` that this raises, and the function that
+/// is on top of its stack.
+@external(erlang, "folio_test_ffi", "raised_in")
+fn raised_in(work: fn() -> a) -> Result(#(String, String), Nil)
+
+/// The server ends the session under the port, which notices nothing. The query
+/// after that meets a closed connection, behind a `let assert`.
+fn cut_off(on: Pools) -> Nil {
+  use <- quietly
+  clear(on)
+  let #(app, s) =
+    open(
+      on,
+      loading(fn(db) {
+        case count("cut off") {
+          1 -> {
+            let ends = fn(raw) {
+              let _ =
+                query(
+                  "SELECT pg_catalog.pg_terminate_backend(pg_catalog.pg_backend_pid())::text",
+                )(raw)
+              let left = query("SELECT 1")(raw)
+              let assert True = left == Error(pog.QueryTimeout)
+              let assert Ok(_) = left
+            }
+            port.rows(db, ends) |> result.replace(0)
+          }
+          _ -> Ok(0)
+        }
+      }),
+    )
+  let assert Ok(#(_, Accepted(5))) = submitted(s, app)
+  let assert 3 = count("cut off")
+  let assert #([#("a", 5)], #(1, 1, 0)) = left(on)
+  Nil
+}
+
 /// Two turns that write the rows a and b, each its own first, and meet between
 /// the two writes. One of them has to end, and runs again. `port.each` takes
 /// the rows in one order, so there is no circle.
@@ -1427,27 +1523,35 @@ fn ended(on: Pools, fault: Fault, escapes: Bool) -> Nil {
 
 // --- the worker ------------------------------------------------------------
 
-fn counted(on: Pools) -> Nil {
+/// A worker that delivers through this port counts three failures and pauses the
+/// item with this reason. A good port takes it afterwards.
+fn paused_and_repaired(
+  on: Pools,
+  reason: String,
+  port: AddPort(Postgres),
+) -> Nil {
   // The worker decides in processes of its own.
   let open = fn(on, port) { under(on, 3, port, fn() { plain }) }
-  let repaired = fn(reason: String, port: AddPort(Postgres)) {
-    clear(on)
-    let #(good, s) = open(on, ported.postgres())
-    let assert Ok(#(_, Accepted(10))) =
-      runtime.submit(s, "ten", good.add, #("a", 10))
-    let #(_, bad) = open(on, port)
-    let assert Ok(worker) = runtime.start(bad, duration.milliseconds(5))
-    let stuck = paused(bad, 200)
-    let assert Ok(Nil) = runtime.stop(worker.data)
-    let assert True = #(stuck.failures, stuck.reason) == #(3, reason)
-      as string.inspect(stuck)
-    let assert Ok(Nil) = runtime.resume(s, stuck.id)
-    let assert [ticket] = timing.ready(s, 1, 2)
-    let assert Ok(#(s, _)) = runtime.deliver(s, ticket)
-    let assert Ok(Some(_)) = runtime.audit_delivery(s, stuck.id)
-    let assert #([#("a", 11)], #(2, 1, 0)) = left(on)
-    Nil
-  }
+  clear(on)
+  let #(good, s) = open(on, ported.postgres())
+  let assert Ok(#(_, Accepted(10))) =
+    runtime.submit(s, "ten", good.add, #("a", 10))
+  let #(_, bad) = open(on, port)
+  let assert Ok(worker) = runtime.start(bad, duration.milliseconds(5))
+  let stuck = paused(bad, 200)
+  let assert Ok(Nil) = runtime.stop(worker.data)
+  let assert True = #(stuck.failures, stuck.reason) == #(3, reason)
+    as string.inspect(stuck)
+  let assert Ok(Nil) = runtime.resume(s, stuck.id)
+  let assert [ticket] = timing.ready(s, 1, 2)
+  let assert Ok(#(s, _)) = runtime.deliver(s, ticket)
+  let assert Ok(Some(_)) = runtime.audit_delivery(s, stuck.id)
+  let assert #([#("a", 11)], #(2, 1, 0)) = left(on)
+  Nil
+}
+
+fn counted(on: Pools) -> Nil {
+  let repaired = fn(reason, port) { paused_and_repaired(on, reason, port) }
   repaired(
     "port wrote 1 rows, expected 2",
     saving(fn(db) { port.wrote(db, ported.put("a", 1), rows: 2) }),

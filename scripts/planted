@@ -6,7 +6,7 @@
 #        scripts/planted listeners    those that keep listeners apart
 #        scripts/planted events       those of events and their subscribers
 #        scripts/planted chains       those of an order, a chain and a refusal
-#        scripts/planted ports        what a checked store asks of a port
+#        scripts/planted ports        what a port writes in `load`, and how it raises
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -188,6 +188,8 @@ ports() {
   without "nor the one after the save" hidden "$engine" 'result.try(loaded(session, data, command))' 'result.try(port.load(over, data, command))'
   without "the load after the save is taken back" hidden "$sql" '"ROLLBACK TO SAVEPOINT folio_trial"' '"RELEASE SAVEPOINT folio_trial"'
   without "it is still the turn's transaction" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(counted: True, rows:, ..)]'
+  without "an error is the driver's if its transaction is over" lookalikes src/folio/internal/port.gleam 'fn() { sql.over(connection) }' 'fn() { True }'
+  without "a failed transaction is over" retried "$sql" 'Ok(Error(_)) | Error(Nil) -> True' 'Ok(Error(_)) | Error(Nil) -> False'
   without "the server counts" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(in_turn: True, rows:, ..)]'
 }
 

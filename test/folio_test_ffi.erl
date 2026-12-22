@@ -1,7 +1,7 @@
 -module(folio_test_ffi).
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
--export([env/1, exists/1, read/1, os_pid/0, child/3, kill/1]).
+-export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1]).
 env(Name) -> list_to_binary(os:getenv(binary_to_list(Name), "")).
 exists(Path) -> filelib:is_file(Path).
 read(Path) -> {ok, Text} = file:read_file(Path), Text.
@@ -43,6 +43,15 @@ micros() -> erlang:monotonic_time(microsecond).
 
 raises(Work) ->
     try Work() of _ -> false catch error:_ -> true end.
+
+%% The error of a failed `let assert` that Work raises, as text, and the function
+%% on top of the stack it is raised with.
+raised_in(Work) ->
+    try Work() of _ -> {error, nil}
+    catch error:#{gleam_error := let_assert, value := {error, Error}}:Stack ->
+        [{_, Name, _, _} | _] = Stack,
+        {ok, {gleam@string:inspect(Error), atom_to_binary(Name)}}
+    end.
 
 %% How many times this process has counted Key, this time included.
 count(Key) ->

@@ -171,6 +171,15 @@ pub fn conclude(ending: Ending) -> Fault {
   }
 }
 
+/// Whether the transaction on this connection can do nothing more: PostgreSQL
+/// refuses every statement after a failed one, and a lost connection takes none.
+pub fn over(connection: pog.Connection) -> Bool {
+  case driver(fn() { pog.query("SELECT 1") |> pog.execute(connection) }) {
+    Ok(Ok(_)) -> False
+    Ok(Error(_)) | Error(Nil) -> True
+  }
+}
+
 fn classify(e: pog.QueryError) -> Fault {
   conclude(ending(e))
 }

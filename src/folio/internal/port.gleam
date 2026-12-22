@@ -117,12 +117,14 @@ pub fn postgres(
 ) -> Port(Postgres, c, s, f, d) {
   Port(
     load: fn(data: Postgres, command) {
-      use call <- watched
+      use call <- watched(data.connection)
       load(Db(data.connection, call, False), command)
     },
     save: fn(data: Postgres, step) {
       result.map(
-        watched(fn(call) { save(Db(data.connection, call, False), step) }),
+        watched(data.connection, fn(call) {
+          save(Db(data.connection, call, False), step)
+        }),
         fn(_) { data },
       )
     },
@@ -161,9 +163,13 @@ fn remember(failure: Failure) -> Failure
 
 /// Gives what the function returned, and how many of its reads locked rows.
 fn watched(
+  connection: pog.Connection,
   work: fn(Reference) -> Result(a, Failure),
 ) -> Result(#(a, Int), Fault) {
-  case watch(work, retry_raised) {
+  let raised = fn(dropped, asserted) {
+    retry_raised(connection, dropped, asserted)
+  }
+  case watch(work, raised) {
     // The first failure that a helper made ends the turn, whatever the port
     // returned after it.
     Returned(_, Some(failure), _) | Returned(Error(failure), None, _) ->
@@ -174,20 +180,35 @@ fn watched(
 }
 
 /// An exception that follows an error worth a retry is that error's.
+///
+/// A helper made `dropped`, so it is the driver's. `asserted` has only the shape
+/// of a driver's error, which an error of the application may have too. A true
+/// one worth a retry has ended the transaction, or its connection.
 fn retry_raised(
+  connection: pog.Connection,
   dropped: Option(Failure),
   asserted: Option(pog.QueryError),
 ) -> Nil {
-  let endings = [
-    option.map(dropped, fn(failure) { failure.ending }),
-    option.map(asserted, sql.ending),
-  ]
-  use ending <- list.each(option.values(endings))
+  case option.map(dropped, fn(failure) { failure.ending }) {
+    Some(ending) -> retry(ending, fn() { True })
+    None -> Nil
+  }
+  case option.map(asserted, sql.ending) {
+    Some(ending) -> retry(ending, fn() { sql.over(connection) })
+    None -> Nil
+  }
+}
+
+fn retry(ending: sql.Ending, believed: fn() -> Bool) -> Nil {
   case ending {
-    sql.Contention(_) | sql.Loss -> {
-      sql.conclude(ending)
-      Nil
-    }
+    sql.Contention(_) | sql.Loss ->
+      case believed() {
+        True -> {
+          sql.conclude(ending)
+          Nil
+        }
+        False -> Nil
+      }
     sql.Refusal(_) -> Nil
   }
 }
@@ -253,7 +274,7 @@ pub fn reading(
   connection: pog.Connection,
   query: fn(Db(Reading)) -> Result(a, Failure),
 ) -> Result(a, Fault) {
-  watched(fn(call) { query(Db(connection, call, False)) })
+  watched(connection, fn(call) { query(Db(connection, call, False)) })
   |> result.map(fn(read) { read.0 })
 }
 

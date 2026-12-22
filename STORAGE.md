@@ -101,7 +101,7 @@ already open.
 
 | What happened | The turn's result |
 | --- | --- |
-| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again until the [limit](DESIGN.md#the-limit-of-a-call), then `Busy`. The same behind a `let assert`: Folio recognises the error. Two turns that lock rows in a circle usually end with 55P03: Folio waits 750 ms for a lock, and the server looks for a deadlock after a second. |
+| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again until the [limit](DESIGN.md#the-limit-of-a-call), then `Busy`. The same behind a `let assert` on the driver's error. Two turns that lock rows in a circle usually end with 55P03: Folio waits 750 ms for a lock, and the server looks for a deadlock after a second. |
 | A lost connection | Tried again until the limit, then `Busy`. While COMMIT is outstanding, `Uncertain`. |
 | One attempt took five seconds | `Storage("57014")`, not tried again. If the call's limit came first, `Busy`. |
 | A constraint, checked at once or at COMMIT | `Constraint(name)` |
@@ -112,7 +112,7 @@ already open.
 | A write in `load` whose rows are not all returned | `Port(reason)` |
 | A row that does not decode | `Corrupt("sql row")` |
 | A row that makes no sense, which `load` or `save` reports with `port.unexpected(reason)` | `Corrupt("port: " <> reason)`. The [quarantine](OPERATIONS.md#quarantine-and-repair) keeps only `corrupt port`. |
-| Any other exception | Rolls back. `submit` raises it to its caller; a delivery ends with `CallbackFailed`. |
+| Any other exception | Rolls back. `submit` raises it to its caller with its stack; a delivery ends with `CallbackFailed`. So does a `let assert` on an error of your own that looks like one of the driver's, such as a variant `QueryTimeout`: Folio takes it for the driver's only if the transaction has failed or its connection is gone. |
 
 None of these records anything: the message ID stays unused, except perhaps
 after `Uncertain`. After the first failure of `rows`, `optional`, `one`, `wrote` or
