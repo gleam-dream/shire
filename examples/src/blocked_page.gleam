@@ -4,7 +4,9 @@
 ////
 //// One reminder is blocked in one of four ways while another item becomes
 //// due every 50 ms. Printed is how late those others were delivered, by the
-//// database's clock.
+//// database's clock. Before calls had a limit, the most was 3.8 s, 0.03 s,
+//// 5.1 s and 20 s. A worker with its own rule keeps within that; the control
+//// delivers as a caller does, until the limit of ten seconds.
 //// Run on a disposable cluster: `scripts/bench blocked_page`.
 
 import adversity_support as s
@@ -19,8 +21,6 @@ import gleam/string
 import installed
 import pog
 import reminders
-
-const items = 240
 
 type Bench {
   Bench(
@@ -38,27 +38,74 @@ type Obstacle {
   Writes(body: String)
 }
 
+/// What delivers.
+type Worker {
+  Folios
+  /// The control: a page at a time as well, by `runtime.deliver`.
+  LikeACaller
+}
+
 pub fn main() -> Nil {
   let pool = check.connect()
   let assert Ok(app) = reminders.new(reminders.postgres())
   let on = Bench(pool, pog.named_connection(check.connect()), app)
-  measure(on, "a held lock", Held)
-  measure(on, "constant conflicts", Writes("RAISE serialization_failure;"))
-  measure(
-    on,
-    "each attempt works for 1 s, then conflicts",
-    Writes("PERFORM pg_sleep(1); RAISE serialization_failure;"),
-  )
-  measure(on, "one turn that takes 4 s", Writes("PERFORM pg_sleep(4);"))
+  let conflicts = Writes("RAISE serialization_failure;")
+  let held = measure(on, "a held lock", Held, Folios, 120)
+  let assert True = held < 4500
+  let conflicting = measure(on, "constant conflicts", conflicts, Folios, 120)
+  let assert True = conflicting < 2000
+  let working =
+    measure(
+      on,
+      "each attempt works for 1 s, then conflicts",
+      Writes("PERFORM pg_sleep(1); RAISE serialization_failure;"),
+      Folios,
+      120,
+    )
+  let assert True = working < 6000
+  // A slow turn may use its own five seconds, and here it loses the first
+  // attempts to conflicts with the others.
+  let slow =
+    measure(
+      on,
+      "one turn that takes 4 s",
+      Writes("PERFORM pg_sleep(4);"),
+      Folios,
+      180,
+    )
+  let assert True = slow < 10_000
+  let control =
+    measure(on, "the control, constant conflicts", conflicts, LikeACaller, 25)
+  let assert True = control > 8000
+  Nil
 }
 
-fn measure(on: Bench, label: String, obstacle: Obstacle) -> Nil {
+/// The most that an unrelated item was late.
+fn measure(
+  on: Bench,
+  label: String,
+  obstacle: Obstacle,
+  worker: Worker,
+  items: Int,
+) -> Int {
   installed.emptied(on.pool, "reminders")
   let store = installed.open(on.app.program, on.pool)
   let assert Ok(_) = runtime.submit(store, "blocked", on.app.start, "blocked")
   let release = block(on, obstacle)
   process.sleep(50)
-  let assert Ok(worker) = runtime.start(store, 20)
+  let stop = case worker {
+    Folios -> {
+      let assert Ok(worker) = runtime.start(store, 20)
+      fn() {
+        let assert Ok(Nil) = runtime.stop(worker.data)
+        Nil
+      }
+    }
+    LikeACaller -> {
+      let worker = process.spawn_unlinked(fn() { pages(store) })
+      fn() { process.kill(worker) }
+    }
+  }
   list.each(s.range(1, items), fn(n) {
     let id = "free" <> int.to_string(n)
     process.spawn(fn() {
@@ -68,8 +115,9 @@ fn measure(on: Bench, label: String, obstacle: Obstacle) -> Nil {
   })
   s.until(fn() { list.length(lateness(on)) == items }, 60_000, label)
   release()
-  let assert Ok(Nil) = runtime.stop(worker.data)
+  stop()
   let late = lateness(on)
+  let most = percentile(late, 100)
   io.println(
     string.pad_end(label, 44, " ")
     <> "unrelated items late by ms: p50 "
@@ -77,8 +125,17 @@ fn measure(on: Bench, label: String, obstacle: Obstacle) -> Nil {
     <> "  p95 "
     <> int.to_string(percentile(late, 95))
     <> "  most "
-    <> int.to_string(percentile(late, 100)),
+    <> int.to_string(most),
   )
+  most
+}
+
+fn pages(store: runtime.Store(Postgres)) -> Nil {
+  let assert Ok(page) = runtime.ready(store, 16)
+  list.map(page, fn(ticket) { fn() { runtime.deliver(store, ticket) } })
+  |> s.concurrent(60_000)
+  process.sleep(20)
+  pages(store)
 }
 
 fn block(on: Bench, obstacle: Obstacle) -> fn() -> Nil {

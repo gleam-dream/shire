@@ -22,7 +22,7 @@ import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
 import gleam/list
-import gleam/option.{Some}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import pog
@@ -59,16 +59,52 @@ type Attempt(a) {
   Lost
 }
 
-/// Where a call's transactions run, and when it gives up: a time of `clock`.
-/// One call has one deadline for everything it waits for, and for every
-/// attempt.
-pub type Call {
-  Call(pool: pog.Connection, schema: p.Schema, until: Int)
+/// How long a call tries.
+pub type Pace {
+  /// A caller's call: whatever it takes, for this many milliseconds.
+  Within(ms: Int)
+  /// A worker's. Its next page waits for this one, and the queue offers the
+  /// item again, so it gives up on contention early: after five attempts, or
+  /// when 5 s have passed before one could begin. An attempt that has begun
+  /// keeps its own 5 s, for a turn that is slow.
+  Worker
 }
 
-/// A call that may take `limit` milliseconds from now.
-pub fn call(pool: pog.Connection, schema: p.Schema, limit: Int) -> Call {
-  Call(pool, schema, clock() + limit)
+/// As many as one item had before calls had a limit. `blocked_page` measures
+/// how long unrelated items wait behind it.
+const worker_attempts = 5
+
+const worker_ms = 5000
+
+/// Where a call's transactions run, and when it gives up, as times of
+/// `clock`: everything has ended by `until`, and nothing is waited for and
+/// no attempt begun after `begin`. One call has one of each, for all it does.
+pub type Call {
+  Call(
+    pool: pog.Connection,
+    schema: p.Schema,
+    until: Int,
+    begin: Int,
+    attempts: Option(Int),
+  )
+}
+
+/// A call that starts now.
+pub fn call(pool: pog.Connection, schema: p.Schema, pace: Pace) -> Call {
+  let now = clock()
+  case pace {
+    Within(ms) -> Call(pool, schema, now + ms, now + ms, None)
+    Worker -> {
+      let begin = now + worker_ms
+      Call(pool, schema, begin + turn_ms, begin, Some(worker_attempts))
+    }
+  }
+}
+
+/// The rest of a call whose receiver has acknowledged. Giving up now would
+/// send the same message again, so an attempt may begin until the end.
+pub fn acknowledged(call: Call) -> Call {
+  Call(..call, begin: call.until)
 }
 
 @external(erlang, "folio_ffi", "driver")
@@ -268,17 +304,18 @@ fn connected(
   }
 }
 
-/// Run attempts until one is done or the call's time is over. `tries` only
-/// spaces them: up to 100 ms apart.
-fn retry(call: Call, tries: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
+/// Run attempts until one is done or the call gives up. `tried` also spaces
+/// them: up to 100 ms apart.
+fn retry(call: Call, tried: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
   case run() {
     Done(result) -> result
+    Contended(_) | Lost if call.attempts == Some(tried) -> Error(error.Busy)
     Contended(_) | Lost -> {
-      let pause = int.random(2 + int.min(tries * tries, 100))
-      process.sleep(int.min(pause, left(call.until)))
-      case left(call.until) {
+      let pause = int.random(2 + int.min(tried * tried, 100))
+      process.sleep(int.min(pause, left(call.begin)))
+      case left(call.begin) {
         0 -> Error(error.Busy)
-        _ -> retry(call, tries + 1, run)
+        _ -> retry(call, tried + 1, run)
       }
     }
   }
@@ -304,12 +341,12 @@ pub fn instance(
   owner: String,
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  queued(#(call.pool, call.schema.name, owner), call.until, work)
+  queued(#(call.pool, call.schema.name, owner), call.begin, work)
 }
 
 fn attempts(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
   use <- retry(call, 1)
-  use <- slot(#(call.pool, call.schema.name), call.until)
+  use <- slot(#(call.pool, call.schema.name), call.begin)
   transaction(call, work)
 }
 
@@ -373,7 +410,7 @@ pub fn snapshot(
   run: fn(Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   use <- retry(call, 1)
-  use <- slot(#(call.pool, call.schema.name), call.until)
+  use <- slot(#(call.pool, call.schema.name), call.begin)
   let ended = {
     use tx <- transaction(call)
     use _ <- result.try(

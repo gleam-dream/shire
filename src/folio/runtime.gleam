@@ -788,7 +788,7 @@ pub fn supervised(
   poll_ms: Int,
   observe: fn(Event) -> Nil,
 ) -> supervision.ChildSpecification(Nil) {
-  let store = engine.unhurried(store)
+  let store = engine.working(store)
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
     start_worker(fresh, observe, fn(poll, emit, halted) {

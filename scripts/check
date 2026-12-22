@@ -78,6 +78,8 @@ part_turns() {
   gleam run
   example check
   example faults
+  # A limit at every stage of a call.
+  example patience
   example deployment
   # Releases: the fence, and changed formats.
   example upgrade_safety
@@ -289,6 +291,8 @@ part_reservations() {
 part_load() {
   examples
   example stress
+  # Unrelated work behind an item that cannot go on.
+  example blocked_page
   copied worker
   twice worker
   FOLIO_ROLE=verify again worker

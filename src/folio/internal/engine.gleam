@@ -554,32 +554,31 @@ pub opaque type Store(mode) {
     lineage: Reference,
     sinks: dict.Dict(String, Sink),
     checked: Bool,
-    /// What one call may take, in milliseconds.
-    limit: Int,
+    pace: sql.Pace,
   )
 }
 
 /// Twice what one attempt may take, so a turn that is too slow by itself is
 /// told apart from one that waited.
-const usual_ms = 10_000
+const usual = sql.Within(10_000)
 
 pub fn within(store: Store(Postgres), ms: Int) -> Store(Postgres) {
-  Store(..store, limit: ms)
+  Store(..store, pace: sql.Within(ms))
 }
 
-/// The limit a worker's deliveries have, whatever its owner's callers accept.
-pub fn unhurried(store: Store(Postgres)) -> Store(Postgres) {
-  within(store, usual_ms)
+/// The same store for a worker, whatever its owner's callers accept.
+pub fn working(store: Store(Postgres)) -> Store(Postgres) {
+  Store(..store, pace: sql.Worker)
 }
 
 fn call(store: Store(mode), pool: pog.Connection) -> sql.Call {
-  sql.call(pool, store.program.schema, store.limit)
+  sql.call(pool, store.program.schema, store.pace)
 }
 
 /// A memory store starts at time 0. Move its clock with `set_time`.
 pub fn memory(program: Program(Memory(db)), db: db) -> Store(Memory(db)) {
   let start = Snapshot(mem.empty(), 0, port.Memory(db))
-  Store(program, start, reference.new(), dict.new(), False, usual_ms)
+  Store(program, start, reference.new(), dict.new(), False, usual)
 }
 
 /// The application's value after the turns so far.
@@ -980,9 +979,9 @@ pub fn open(
   name: process.Name(pog.Message),
 ) -> Result(Store(Postgres), Fault) {
   let pool = pog.named_connection(name)
-  use _ <- result.map(sql.verify(sql.call(pool, program.schema, usual_ms)))
+  use _ <- result.map(sql.verify(sql.call(pool, program.schema, usual)))
   let db = Pool(pool, port.Postgres)
-  Store(program, db, reference.new(), dict.new(), False, usual_ms)
+  Store(program, db, reference.new(), dict.new(), False, usual)
 }
 
 /// What differs between a definition and the database it is asked about.
@@ -1005,7 +1004,7 @@ pub fn compare(
   let pool = pog.named_connection(name)
   let own = program.schema.revision
   use #(installed, receipts) <- result.try(
-    sql.survey(sql.call(pool, program.schema, usual_ms), pg.latest(_, turns)),
+    sql.survey(sql.call(pool, program.schema, usual), pg.latest(_, turns)),
   )
   let unread = fn() {
     use items <- result.map(unreadable(program, name))
@@ -1102,7 +1101,7 @@ fn unreadable_after(
   found: List(#(String, String)),
 ) -> Result(List(#(String, String)), Fault) {
   use page <- result.try(sql.waiting(
-    sql.call(pool, program.schema, usual_ms),
+    sql.call(pool, program.schema, usual),
     after,
   ))
   let found =
@@ -1257,7 +1256,7 @@ fn forward(store: Store(mode), work: p.Work) -> Result(sql.Call, Fault) {
           let id = outward(schema.name, work)
           let ms = int.min(receiver_ms, left(call.until))
           case call_within(fn() { send(id, work.message.body, now) }, ms) {
-            Ok(answer) -> result.replace(answer, call)
+            Ok(answer) -> result.replace(answer, sql.acknowledged(call))
             // The call may have acted: the next attempt uses the same ID.
             Error(Nil) -> Error(error.Uncertain)
           }
