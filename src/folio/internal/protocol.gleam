@@ -32,11 +32,17 @@ pub type Reply {
 /// connection, or the application's value in memory. `now` is the turn's time
 /// as the backend's clock gives it: PostgreSQL stamps it in the transaction;
 /// memory uses the store's explicit clock.
+///
+/// `mark` comes before a save that may break a constraint the decision names,
+/// and `undo` after one that did: nothing is saved then, and the turn goes on.
+/// Where `undo` does not return, the turn runs again from the start.
 pub type Session(mode) {
   Session(
     data: mode,
     receipt: fn() -> Result(Option(Saved), Fault),
     take: fn(Work) -> Result(Nil, Fault),
+    mark: fn() -> Result(Nil, Fault),
+    undo: fn() -> Result(Nil, Fault),
     now: Int,
   )
 }

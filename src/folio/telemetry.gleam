@@ -60,6 +60,9 @@ pub type Ending {
   Accepted
   Owed
   Refused
+  /// Refused because the save broke this constraint, which the decision named
+  /// with `workflow.Unless`. Empty if it does not look like a constraint's name.
+  RefusedBy(constraint: String)
   /// Answered from the receipt of an earlier turn.
   Repeated
   /// A call that records nothing succeeded.
@@ -78,7 +81,8 @@ pub type Ending {
   Failed(fault: String)
 }
 
-/// Why attempts were run again.
+/// Why attempts were run again. One that broke a constraint which the decision
+/// named also runs again, once, and is only in `attempts`.
 pub type Conflicts {
   Conflicts(
     serialization: Int,

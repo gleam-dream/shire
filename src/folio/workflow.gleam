@@ -32,10 +32,43 @@ pub type Outlet(c) =
 
 /// What `decide` chose. `Accept` answers now and records a change, `Owe`
 /// records a change and answers later, `Refuse` changes nothing.
+///
+/// `Unless` names a constraint of the application's tables, and the refusal to
+/// give if the save breaks it:
+///
+///     Accept(total, line)
+///     |> Unless(constraint: "orders_within_limit", refusal: OverLimit)
+///
+/// The turn then runs once more from the start, on a new snapshot. If the save
+/// breaks a named constraint again, it is undone and the refusal is recorded,
+/// like one of `Refuse`: nothing is saved or sent. The refusal is made from
+/// what `load` returned, so it cannot say what `load` did not read.
+///
+/// A constraint that no `Unless` names is the fault `Constraint(name)`, and so
+/// is a deferred one: PostgreSQL checks it at COMMIT, after the receipt.
 pub type Decision(answer, change, refusal) {
   Accept(answer, change)
   Owe(change)
   Refuse(refusal)
+  Unless(
+    decision: Decision(answer, change, refusal),
+    constraint: String,
+    refusal: refusal,
+  )
+}
+
+/// The choice, and the refusal for each constraint named, the first one first.
+fn chosen(
+  decision: Decision(a, d, r),
+  unless: List(#(String, r)),
+) -> #(engine.Choice(a, d, r), List(#(String, r))) {
+  case decision {
+    Accept(answer, change) -> #(engine.Chose(answer, change), unless)
+    Owe(change) -> #(engine.Deferred(change), unless)
+    Refuse(refusal) -> #(engine.Declined(refusal), unless)
+    Unless(decision, constraint:, refusal:) ->
+      chosen(decision, [#(constraint, refusal), ..unless])
+  }
 }
 
 /// An address whose instance is the context's root: `key` finds the root
@@ -100,13 +133,7 @@ pub fn define(
   engine.define(
     address,
     port,
-    fn(s, f, c, now) {
-      case decide(s, f, c, now) {
-        Accept(answer, change) -> engine.Chose(answer, change)
-        Owe(change) -> engine.Deferred(change)
-        Refuse(refusal) -> engine.Declined(refusal)
-      }
-    },
+    fn(s, f, c, now) { chosen(decide(s, f, c, now), []) },
     evolve,
     react,
   )

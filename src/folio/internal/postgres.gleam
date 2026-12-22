@@ -162,7 +162,14 @@ pub fn transact(
     }
   }
   use attempt <- result.try(
-    run(p.Session(data(sql.connection(tx)), claim, take(tx, now, _), now)),
+    run(p.Session(
+      data: data(sql.connection(tx)),
+      receipt: claim,
+      take: take(tx, now, _),
+      mark: fn() { sql.mark(tx) },
+      undo: fn() { sql.undo(tx) },
+      now:,
+    )),
   )
   case attempt {
     p.Replay(e) -> {

@@ -101,6 +101,18 @@ pub fn memory(
   port.memory(load, save)
 }
 
+/// A memory port over a value that keeps a constraint, as a table does. After
+/// each save `check` is given the whole value and answers with the name of the
+/// constraint that it breaks. The turn then ends as it does on PostgreSQL: with
+/// the refusal that `workflow.Unless` gives for that name, or with the fault
+/// `Constraint(name)`.
+pub fn constrained(
+  port: Port(Memory(db), c, s, f, d),
+  by check: fn(db) -> Result(Nil, String),
+) -> Port(Memory(db), c, s, f, d) {
+  port.constrained(port, check)
+}
+
 pub fn postgres(
   load load: fn(Db(Reading), c) -> Result(#(s, f), Failure),
   save save: fn(Db(Writing), Step(c, s, d)) -> Result(Nil, Failure),

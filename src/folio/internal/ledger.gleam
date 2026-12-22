@@ -4,7 +4,9 @@
 //// It names its version with `v` and holds the revision the turn ran at, and
 //// the number of its rules unless that is 0. A recorded port adds the state and
 //// facts it loaded, a digest of the formats that wrote them, a digest of the
-//// state after (null for a refusal) and the outgoing work. A trace without `v`
+//// state after (null for a refusal) and the outgoing work. If the save broke a
+//// constraint that the decision named, `broken` is its name, and what was
+//// loaded is what the accepted change was decided from. A trace without `v`
 //// is of a release before ports. It holds rows of tables that Folio knew then,
 //// and replay compares nothing with it.
 
@@ -25,7 +27,14 @@ pub type Evidence {
 
 /// What a trace keeps for replay.
 pub type Kept {
-  Kept(revision: Int, rules: Int, formats: String, state: String, facts: String)
+  Kept(
+    revision: Int,
+    rules: Int,
+    formats: String,
+    state: String,
+    facts: String,
+    broken: Option(String),
+  )
 }
 
 pub fn trace(
@@ -33,6 +42,7 @@ pub fn trace(
   rules: Int,
   evidence: Option(Evidence),
   actions: List(p.Action),
+  broken: Option(String),
 ) -> String {
   let kept = case evidence {
     None -> []
@@ -46,6 +56,10 @@ pub fn trace(
       ),
       #("effects", j.array(actions, action)),
     ]
+  }
+  let kept = case broken {
+    None -> kept
+    Some(name) -> [#("broken", j.string(name)), ..kept]
   }
   let kept = case rules {
     0 -> kept
@@ -84,7 +98,8 @@ pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
       Some(formats) -> {
         use state <- d.field("state", d.string)
         use facts <- d.field("facts", d.string)
-        d.success(Some(Kept(revision, rules, formats, state, facts)))
+        use broken <- d.optional_field("broken", None, d.map(d.string, Some))
+        d.success(Some(Kept(revision, rules, formats, state, facts, broken)))
       }
     }
   }
@@ -96,4 +111,11 @@ pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
     }
   }
   j.parse(trace, decoder) |> result.replace_error(error.Corrupt("journal"))
+}
+
+/// The constraint whose violation became this turn's refusal.
+pub fn broken(trace: String) -> Option(String) {
+  d.optional_field("broken", None, d.map(d.string, Some), d.success)
+  |> j.parse(trace, _)
+  |> result.unwrap(None)
 }

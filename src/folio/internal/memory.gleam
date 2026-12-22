@@ -53,6 +53,9 @@ pub fn transact(
           False -> Error(error.Obsolete)
         }
       },
+      // A save returns a new value, so one that is refused left nothing.
+      mark: fn() { Ok(Nil) },
+      undo: fn() { Ok(Nil) },
       now:,
     )
   use attempt <- result.map(run(session))

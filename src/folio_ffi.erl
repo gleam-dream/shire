@@ -1,5 +1,5 @@
 -module(folio_ffi).
--export([child_id/2, with_connection/3, contend/1, lose/0, attempt/1, driver/1,
+-export([child_id/2, with_connection/3, contend/1, lose/0, broke/0, attempt/1, driver/1,
          digest/1, clock/0, left/1, watch/2, remember/1, standing/0]).
 
 %% Constant-size keys even for a chain of thousands of deliveries.
@@ -71,12 +71,17 @@ contend(Conflict) -> throw({folio_contention, Conflict}).
 %% The connection failed before COMMIT was sent: nothing was committed.
 lose() -> throw(folio_lost).
 
+%% The save broke a constraint that the decision named, in an attempt that
+%% cannot undo it.
+broke() -> throw(folio_broken).
+
 attempt(Work) ->
     try Work() of
         Result -> {done, Result}
     catch
         throw:{folio_contention, Conflict} -> {contended, Conflict};
-        throw:folio_lost -> lost
+        throw:folio_lost -> lost;
+        throw:folio_broken -> broken
     end.
 
 %% Run one transaction through the driver: {ok, Result}, or {error, nil}

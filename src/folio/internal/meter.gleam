@@ -118,6 +118,15 @@ fn failed(fault: Fault) -> telemetry.Ending {
   }
 }
 
+/// A constraint's name is in the event only if it looks like one: a trigger can
+/// raise any text as such a name, and a decision can name that text.
+pub fn refused_by(constraint: String) -> telemetry.Ending {
+  telemetry.RefusedBy(case identifier(constraint) {
+    True -> constraint
+    False -> ""
+  })
+}
+
 /// A fault's name, without the text that a port, a codec or a receiver put
 /// in it. Every fault is written out, so that a new one with a text needs a
 /// decision here.

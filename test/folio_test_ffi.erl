@@ -1,5 +1,5 @@
 -module(folio_test_ffi).
--export([socket/0, micros/0, raises/1, count/1, quietly/1, raised/1]).
+-export([socket/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0]).
 socket() -> list_to_binary(os:getenv("FOLIO_SOCKET","")).
 micros() -> erlang:monotonic_time(microsecond).
@@ -43,3 +43,34 @@ connection_shape(Other, _) -> erlang:error({pog_writes_a_connection_as, Other}).
 
 other_pool() -> {pool_of_another_version, folio}.
 unknown_pool() -> {folio_unknown_driver, {pool, other_pool()}}.
+
+%% How many attempts run beside each other in a context, after one that ended
+%% as First says. One holds its place all the time, so the lane is not a new one.
+granted_after(First) ->
+    Scope = {test_scope, make_ref()},
+    Until = erlang:monotonic_time(millisecond) + 5000,
+    Self = self(),
+    Hold = fun() ->
+        spawn_link(fun() ->
+            folio_admission:with_slot(Scope, Until, fun() ->
+                Self ! {Scope, self()},
+                receive go -> {done, {ok, nil}} end
+            end)
+        end)
+    end,
+    Held = Hold(),
+    receive {Scope, Held} -> ok end,
+    Ended = case First of
+        <<"broken">> -> broken;
+        <<"contended">> -> {contended, lock}
+    end,
+    Ended = folio_admission:with_slot(Scope, Until, fun() -> Ended end),
+    Others = [Hold() || _ <- lists:seq(1, 12)],
+    N = granted(Scope, 1),
+    [begin unlink(P), exit(P, kill) end || P <- [Held | Others]],
+    N.
+
+granted(Scope, N) ->
+    receive {Scope, _} -> granted(Scope, N + 1)
+    after 200 -> N
+    end.

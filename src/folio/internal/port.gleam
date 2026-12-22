@@ -93,6 +93,20 @@ pub fn memory(
   )
 }
 
+/// `check` names the constraint that a saved value breaks.
+pub fn constrained(
+  port: Port(Memory(db), c, s, f, d),
+  check: fn(db) -> Result(Nil, String),
+) -> Port(Memory(db), c, s, f, d) {
+  let save = fn(data, step) {
+    use saved: Memory(db) <- result.try(port.save(data, step))
+    check(saved.db)
+    |> result.map_error(error.Constraint)
+    |> result.replace(saved)
+  }
+  Port(..port, save:)
+}
+
 pub fn postgres(
   load: fn(Db(Reading), c) -> Result(#(s, f), Failure),
   save: fn(Db(Writing), Step(c, s, d)) -> Result(Nil, Failure),

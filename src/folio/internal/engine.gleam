@@ -242,7 +242,7 @@ pub opaque type Member(mode) {
   Member(
     id: Identity,
     owner: fn(String) -> Result(String, Fault),
-    run: fn(mode, Input, Bool) -> Result(#(Turn, mode), Fault),
+    run: fn(p.Session(mode), Input, Bool) -> Result(#(Turn, mode), Fault),
     rerun: fn(Input, ledger.Kept) -> Result(Option(Turn), Fault),
     describe: fn(p.Saved) -> #(String, String),
   )
@@ -344,8 +344,16 @@ fn compile_effects(
 
 /// What a decision came to: the reply, and unless it was refused, the step to
 /// save and the outgoing work.
-type Plan(c, s, d) {
-  Plan(reply: p.Reply, step: Option(Step(c, s, d)), actions: List(p.Action))
+type Plan(c, s, d, r) {
+  Plan(
+    reply: p.Reply,
+    step: Option(Step(c, s, d)),
+    actions: List(p.Action),
+    /// The refusal for each constraint that the decision named.
+    unless: List(#(String, r)),
+    /// The one of them that the save broke.
+    broken: Option(String),
+  )
 }
 
 /// Bind pure decide, evolve and react functions to a port. A refusal never
@@ -353,11 +361,16 @@ type Plan(c, s, d) {
 pub fn define(
   ep: Endpoint(c, a, r),
   over: Port(mode, c, s, f, d),
-  decide: fn(s, f, c, Int) -> Choice(a, d, r),
+  decide: fn(s, f, c, Int) -> #(Choice(a, d, r), List(#(String, r))),
   evolve: fn(s, d) -> s,
   react: fn(Step(c, s, d), Int) -> List(Effect),
 ) -> Member(mode) {
+  let refusal = fn(reason, broken) {
+    use body <- result.map(checked(ep.reason, reason))
+    Plan(p.No(body), None, [], [], broken)
+  }
   let plan = fn(state, facts, command, input: Input) {
+    let #(choice, unless) = decide(state, facts, command, input.now)
     let apply = fn(answer, change) {
       use reply <- result.try(case answer {
         Some(a) -> result.map(checked(ep.answer, a), p.Yes)
@@ -366,19 +379,21 @@ pub fn define(
       let step = Step(command, state, change, evolve(state, change))
       let effects = react(step, input.now)
       use actions <- result.map(compile_effects(input, effects))
-      Plan(reply, Some(step), actions)
+      Plan(reply, Some(step), actions, unless, None)
     }
-    case decide(state, facts, command, input.now) {
-      Declined(reason) -> {
-        use body <- result.map(checked(ep.reason, reason))
-        Plan(p.No(body), None, [])
-      }
+    case choice {
+      Declined(reason) -> refusal(reason, None)
       Chose(answer, change) -> apply(Some(answer), change)
       Deferred(change) -> apply(None, change)
     }
   }
+  // The plan in place of one whose save broke this constraint.
+  let instead = fn(plan: Plan(c, s, d, r), constraint) {
+    use reason <- result.map(list.key_find(plan.unless, constraint))
+    refusal(reason, Some(constraint))
+  }
   let recorded = port.codecs(over)
-  let turn = fn(state, facts, plan: Plan(c, s, d), input: Input) {
+  let turn = fn(state, facts, plan: Plan(c, s, d, r), input: Input) {
     use evidence <- result.map(case recorded {
       None -> Ok(None)
       Some(codecs) -> {
@@ -387,29 +402,57 @@ pub fn define(
       }
     })
     let trace =
-      ledger.trace(input.revision, input.rules, evidence, plan.actions)
+      ledger.trace(
+        input.revision,
+        input.rules,
+        evidence,
+        plan.actions,
+        plan.broken,
+      )
     Turn(plan.reply, trace, plan.actions)
   }
-  let run = fn(data, input: Input, check) {
-    use command <- result.try(decode(ep.command, input.body))
-    use #(state, facts) <- result.try(port.load(over, data, command))
-    use plan <- result.try(plan(state, facts, command, input))
-    use turn <- result.try(turn(state, facts, plan, input))
-    use data <- result.map(case plan.step {
-      None -> Ok(data)
+  // Carry the plan out. What was done is the plan, or the refusal of a
+  // constraint that its save broke.
+  let save = fn(session: p.Session(mode), plan: Plan(c, s, d, r)) {
+    case plan.step {
+      None -> Ok(#(plan, session.data))
       Some(step) -> {
-        use data <- result.try(port.save(over, data, step))
-        use <- bool.guard(!check, Ok(data))
+        use _ <- result.try(case plan.unless {
+          [] -> Ok(Nil)
+          _ -> session.mark()
+        })
+        case port.save(over, session.data, step) {
+          Ok(data) -> Ok(#(plan, data))
+          Error(error.Constraint(name) as fault) -> {
+            let refused = instead(plan, name) |> result.unwrap(Error(fault))
+            use plan <- result.try(refused)
+            use _ <- result.map(session.undo())
+            #(plan, session.data)
+          }
+          Error(fault) -> Error(fault)
+        }
+      }
+    }
+  }
+  let run = fn(session: p.Session(mode), input: Input, check) {
+    use command <- result.try(decode(ep.command, input.body))
+    use #(state, facts) <- result.try(port.load(over, session.data, command))
+    use plan <- result.try(plan(state, facts, command, input))
+    use #(plan, data) <- result.try(save(session, plan))
+    use _ <- result.try(case plan.step {
+      Some(step) if check -> {
         use #(again, _) <- result.try(port.load(over, data, command))
         case again == step.after {
-          True -> Ok(data)
+          True -> Ok(Nil)
           False ->
             Error(error.Port(
               "the state loaded after the save is not the evolved state",
             ))
         }
       }
+      _ -> Ok(Nil)
     })
+    use turn <- result.map(turn(state, facts, plan, input))
     #(turn, data)
   }
   let rerun = fn(input: Input, kept: ledger.Kept) {
@@ -420,6 +463,13 @@ pub fn define(
         use state <- result.try(decode(codecs.0, kept.state))
         use facts <- result.try(decode(codecs.1, kept.facts))
         use plan <- result.try(plan(state, facts, command, input))
+        // Nothing is saved here, so the record says what broke. Rules that do
+        // not name it any more accept the change, which differs from the record.
+        use plan <- result.try(
+          option.to_result(kept.broken, Nil)
+          |> result.try(instead(plan, _))
+          |> result.unwrap(Ok(plan)),
+        )
         result.map(turn(state, facts, plan, input), Some)
       }
       None -> Ok(None)
@@ -639,7 +689,11 @@ fn ended(turned: #(Store(mode), p.Saved)) -> telemetry.Ending {
   case p.reply({ turned.1 }) {
     Ok(p.Yes(_)) -> telemetry.Accepted
     Ok(p.Later) -> telemetry.Owed
-    Ok(p.No(_)) -> telemetry.Refused
+    Ok(p.No(_)) ->
+      case ledger.broken({ turned.1 }.trace) {
+        None -> telemetry.Refused
+        Some(constraint) -> meter.refused_by(constraint)
+      }
     Error(_) -> telemetry.Failed("corrupt")
   }
 }
@@ -797,7 +851,7 @@ fn attempt(
           session.now,
           dispatch.command,
         )
-      use #(turn, data) <- result.map(member.run(session.data, input, check))
+      use #(turn, data) <- result.map(member.run(session, input, check))
       p.Commit(
         p.receipt(
           dispatch.id,
@@ -1253,7 +1307,7 @@ fn route(outlet: Outlet(c)) -> Member(mode) {
   define(
     outlet.ep,
     port.none() |> port.recorded(coding.unit, coding.unit),
-    fn(_, _, _, _) { Chose(Nil, Nil) },
+    fn(_, _, _, _) { #(Chose(Nil, Nil), []) },
     fn(_, _) { Nil },
     fn(_, _) { [] },
   )

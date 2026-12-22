@@ -44,6 +44,9 @@ pub fn contend(conflict: Conflict) -> a
 @external(erlang, "folio_ffi", "lose")
 fn lose() -> a
 
+@external(erlang, "folio_ffi", "broke")
+fn broke() -> a
+
 /// What an attempt met that another one may not.
 pub type Conflict {
   Serialization
@@ -58,6 +61,8 @@ type Attempt(a) {
   Done(Result(a, Fault))
   Contended(Conflict)
   Lost
+  /// The save broke a constraint that the decision named.
+  Broken
 }
 
 /// How long a call tries.
@@ -95,6 +100,8 @@ pub type Call {
     begin: Int,
     attempts: Option(Int),
     spent: Meter,
+    /// An attempt ended as `Broken`, so the next ones can undo a save.
+    marked: Bool,
   )
 }
 
@@ -106,7 +113,7 @@ pub fn call(
   spent: Meter,
 ) -> Call {
   let begin = clock() + pace.begin
-  Call(pool, schema, begin + pace.finish, begin, pace.attempts, spent)
+  Call(pool, schema, begin + pace.finish, begin, pace.attempts, spent, False)
 }
 
 /// The rest of a call whose receiver has acknowledged. Giving up now would
@@ -122,7 +129,7 @@ fn driver(work: fn() -> a) -> Result(a, Nil)
 fn attempt(work: fn() -> Result(a, Fault)) -> Attempt(a)
 
 pub opaque type Tx {
-  Tx(conn: pog.Connection, until: Int)
+  Tx(conn: pog.Connection, until: Int, marked: Bool)
 }
 
 /// The turn's own connection, for a port's handle.
@@ -311,7 +318,7 @@ fn connected(
       use tx <- pog.transaction(conn)
       meter.count(spent, meter.Attempt)
       meter.stage(spent, meter.Running)
-      use value <- result.map(work(Tx(tx, until)))
+      use value <- result.map(work(Tx(tx, until, call.marked)))
       process.send(marker, Nil)
       meter.stage(spent, meter.Commit)
       value
@@ -341,17 +348,27 @@ fn connected(
 
 /// Run attempts until one is done or the call gives up. `tried` also spaces
 /// them: up to 100 ms apart.
-fn retry(call: Call, tried: Int, run: fn() -> Attempt(a)) -> Result(a, Fault) {
+///
+/// After a broken constraint the next attempt runs at once and loses nothing of
+/// `attempts`: nobody was in the way. It happens once in a call, because a
+/// marked attempt does not end so. If the call is over by then, the attempt
+/// gets no place and the answer is `Busy`: nothing was committed.
+fn retry(
+  call: Call,
+  tried: Int,
+  run: fn(Call) -> Attempt(a),
+) -> Result(a, Fault) {
   meter.stage(call.spent, meter.Place)
-  let ended = run()
+  let ended = run(call)
   meter.stage(call.spent, meter.Rest)
   case ended {
     Contended(conflict) -> meter.count(call.spent, counted(conflict))
     Lost -> meter.count(call.spent, meter.Lost)
-    Done(_) -> Nil
+    Done(_) | Broken -> Nil
   }
   case ended {
     Done(result) -> result
+    Broken -> retry(Call(..call, marked: True), tried, run)
     Contended(_) | Lost if call.attempts == Some(tried) -> Error(error.Busy)
     Contended(_) | Lost -> {
       let pause = int.random(2 + int.min(tried * tried, 100))
@@ -398,7 +415,7 @@ pub fn instance(
 }
 
 fn attempts(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
-  use <- retry(call, 1)
+  use call <- retry(call, 1)
   use <- slot(#(call.pool, call.schema.name), call.begin)
   transaction(call, work)
 }
@@ -463,7 +480,7 @@ pub fn snapshot(
   call: Call,
   run: fn(Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use <- retry(call, 1)
+  use call <- retry(call, 1)
   use <- slot(#(call.pool, call.schema.name), call.begin)
   let ended = {
     use tx <- transaction(call)
@@ -534,6 +551,28 @@ fn fence(
   case rows {
     [#(now, Some(True), value)] -> #(now, value)
     _ -> contend(Overtaken)
+  }
+}
+
+/// Before a save whose broken constraint the decision may answer.
+///
+/// Most saves break nothing, so an unmarked attempt pays nothing here and ends
+/// in `undo`. That one also decided on a snapshot that may be older than the
+/// row it ran into. The marked attempt has a new snapshot, decides again, and
+/// can take its save back and go on.
+pub fn mark(tx: Tx) -> Result(Nil, Fault) {
+  case tx.marked {
+    True -> exec(tx, "SAVEPOINT folio_save", []) |> result.replace(Nil)
+    False -> Ok(Nil)
+  }
+}
+
+/// After a save that broke such a constraint.
+pub fn undo(tx: Tx) -> Result(Nil, Fault) {
+  case tx.marked {
+    True ->
+      exec(tx, "ROLLBACK TO SAVEPOINT folio_save", []) |> result.replace(Nil)
+    False -> broke()
   }
 }
 
@@ -800,7 +839,7 @@ pub fn survey(
   read: fn(Tx) -> Result(List(a), Fault),
 ) -> Result(#(Installed, List(a)), Fault) {
   let schema = call.schema
-  use <- retry(call, 1)
+  use call <- retry(call, 1)
   use tx <- transaction(call)
   use _ <- result.try(
     exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", []),
@@ -845,7 +884,7 @@ pub fn waiting(
   call: Call,
   after: String,
 ) -> Result(List(#(String, String, String)), Fault) {
-  use <- retry(call, 1)
+  use call <- retry(call, 1)
   use tx <- transaction(call)
   use _ <- result.try(prelude(tx, call.schema))
   query(
