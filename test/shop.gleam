@@ -152,6 +152,10 @@ pub fn heard_by(shop: Shop(m), name: String, listener: Listener(n)) -> Link {
 pub type Book =
   Dict(String, Int)
 
+pub fn none() -> Book {
+  dict.new()
+}
+
 pub fn orders_memory() -> Port(Memory(Book), Order, Option(Int), Nil, Order) {
   port.memory(
     load: fn(book, order: Order) {

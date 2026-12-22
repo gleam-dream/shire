@@ -41,7 +41,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
   let works = list.index_map(slots, work)
   let assert Ok(_) = turn(pool, "queue", list.map(works, p.Queue), None)
   // Each comes back as it was given, and one of them has no slot.
-  let assert Ok(found) = sql.serial(call(), pg.due(_, ["w"], 0, 100, -1, ""))
+  let assert Ok(found) = sql.serial(call(), pg.due(_, ["w"], 0, 100, False))
   let assert True =
     list.sort(found, fn(a, b) { string.compare(a.id, b.id) }) == works
   let assert 1 = without_slot(name)
@@ -60,7 +60,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
     })
     let assert Ok(_) = turn(pool, "take " <> item.id, [], Some(item))
   })
-  let assert Ok([]) = sql.serial(call(), pg.due(_, ["w"], 0, 100, -1, ""))
+  let assert Ok([]) = sql.serial(call(), pg.due(_, ["w"], 0, 100, False))
   // Items without a slot do not replace each other. Items of one slot do, and
   // cancelling the empty text leaves those without a slot.
   let queue = fn(n, slot) { p.Queue(work(slot, n)) }
@@ -77,7 +77,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
       None,
     )
   let assert Ok([_, _, p.Work(id: "work-23", ..)]) =
-    sql.serial(call(), pg.due(_, ["w"], 0, 100, -1, ""))
+    sql.serial(call(), pg.due(_, ["w"], 0, 100, False))
   let assert Ok(_) = turn(pool, "cancel", [p.Cancel("")], None)
   let assert 2 = without_slot(name)
   io.println(
@@ -96,7 +96,7 @@ fn without_slot(name: process.Name(pog.Message)) -> Int {
 
 fn work(slot: Option(String), n: Int) -> p.Work {
   let id = "work-" <> string.pad_start(int.to_string(n), 2, "0")
-  p.Work(id, 0, p.Envelope("w", "command"), slot)
+  p.Work(id, 0, p.Envelope("w", "command"), slot, None, 0)
 }
 
 /// One turn as the engine runs it: claim, take, record and queue.
@@ -107,7 +107,11 @@ fn turn(
   source: Option(p.Work),
 ) -> Result(p.Saved, error.Fault) {
   let message = p.Envelope("w", "command")
-  let dispatch = p.Dispatch(id, "one", message, source, False, None)
+  let cause = case source {
+    Some(work) -> p.Item(work, p.Taken)
+    None -> p.Asked(0, None)
+  }
+  let dispatch = p.Dispatch(id, "one", message, cause)
   use session <- pg.transact(
     sql.call(pool, schema, sql.within(10_000), meter.new(False)),
     dispatch,

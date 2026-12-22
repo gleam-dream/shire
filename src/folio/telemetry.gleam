@@ -64,6 +64,7 @@ pub type Ending {
   /// Committed now.
   Accepted
   Owed
+  /// For a delivery over a link: the other context refused it.
   Refused
   /// Refused because the save broke this constraint, which the decision named
   /// with `workflow.Unless`. Empty if it does not look like a constraint's name.

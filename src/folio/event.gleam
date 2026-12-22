@@ -73,7 +73,8 @@ pub fn announce(event: Event(c), command: c) -> Effect(by) {
 }
 
 /// A subscription, for `runtime.link` and `simulation.new`. A refusal by the
-/// listener is recorded there and ends the delivery.
+/// listener is recorded there and ends the delivery, whose receipt here says
+/// that it was refused, and not why.
 ///
 /// The name is the subscription's for ever, so it needs no change when the
 /// address gets another one. A new name for a listener that hears the event
@@ -137,7 +138,7 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
   })
   let of = fn(queue) {
     list.find(queues, fn(queued: Queued) { queued.queue == queue })
-    |> result.unwrap(Queued(queue, 0, 0, 0, None, "", None))
+    |> result.unwrap(Queued(queue, 0, 0, 0, 0, None, "", None))
   }
   use event <- list.map(events)
   let subscribers = {

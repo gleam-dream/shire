@@ -294,6 +294,7 @@ fn queued(admin: Pool) -> Nil {
       pending: 1,
       late: 0,
       paused: 0,
+      following: 0,
       oldest: None,
       reason: "",
       untaken: None,

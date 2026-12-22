@@ -39,7 +39,8 @@ pub type Fault {
   /// rows or a value the driver cannot read, an integer does not fit its
   /// column, or a statement was no query. Under `runtime.checked` also: what it
   /// saved does not load as the evolved state, or a rule gave something else
-  /// the second time. The turn recorded nothing and its message ID is unused. The reason is diagnostic text, not a contract.
+  /// the second time. The turn recorded nothing and its message ID is unused.
+  /// The reason is diagnostic text, not a contract.
   ///
   /// "the port ended the turn's transaction" says that a query function did
   /// that with the connection it was given. What the function wrote afterwards
@@ -57,7 +58,14 @@ pub type Fault {
   /// same or what it came to. Sending it again changes nothing.
   Erased
   Obsolete
+  /// The item is not due yet, or a message that `workflow.in_order` put before
+  /// it is still in the queue.
   TooEarly
+  /// More than 100 turns led to this item, each at once by a message, a reply
+  /// or an event of the one before: most likely a chain without an end. The
+  /// worker pauses the item, and `runtime.resume` lets the chain go on for
+  /// another 100.
+  LongChain
   SchemaChanged
   /// An outlet's receiver did not acknowledge the delivery. Only a
   /// delivery returns it, carrying the receiver's own answer.

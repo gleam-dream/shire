@@ -148,13 +148,19 @@ fn outcomes(w: World) -> Nil {
   // The asker may refuse a reply. That is its recorded answer, and the
   // request is done.
   check("yes unwanted", Accepted("12"), Refused("unwanted"))
-  // Whatever the helper records of a forwarded command ends the delivery.
+  // Whatever the helper records of a forwarded command ends the delivery. The
+  // receipt here says that it was refused, and not why.
   list.each(
-    [#("yes news", Accepted("8")), #("no news", Refused("no")), #("owe", Owed)],
+    [
+      #("yes news", Accepted("8"), Accepted("")),
+      #("no news", Refused("no"), Refused("")),
+      #("owe", Owed, Accepted("")),
+    ],
     fn(news) {
       let ticket = published(w, "tell " <> news.0, w.asker.tell, news.0)
-      let assert Ok(#(_, Recorded("news", Accepted("")))) =
+      let assert Ok(#(_, Recorded("news", outcome))) =
         runtime.deliver(w.asking, ticket)
+      let assert True = outcome == news.2
       let assert True = both(w, ticket) == #(Some(news.1), None)
     },
   )

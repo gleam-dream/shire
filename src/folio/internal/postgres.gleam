@@ -20,25 +20,48 @@ fn slot(held: Option(String)) -> List(String) {
 
 /// Only work addressed to a workflow this definition declares. A database
 /// migrated by a newer definition can hold work an older handle must leave
-/// for a handle that knows its destination.
+/// for a handle that knows its destination. With `following` also what waits for
+/// another item.
 pub fn due(
   tx: Tx,
   machines: List(String),
   now: Int,
   limit: Int,
-  after: Int,
-  id: String,
+  following: Bool,
 ) -> Result(List(p.Work), Fault) {
   use rows <- result.map(
-    sql.rows(tx, queries.due(_, now, limit, after, id, machines)),
+    sql.rows(tx, queries.due(_, now, limit, machines, following)),
   )
   use row <- list.map(rows)
-  p.Work(row.id, row.due, p.Envelope(row.machine, row.command), row.slot)
+  p.Work(
+    row.id,
+    row.due,
+    p.Envelope(row.machine, row.command),
+    row.slot,
+    line(row.line, row.place),
+    row.depth,
+  )
+}
+
+fn line(id: Option(String), place: Int) -> Option(p.Line) {
+  use id <- option.map(id)
+  p.Line(id, place)
+}
+
+/// Whether something that this item follows is in the queue.
+pub fn waits(tx: Tx, work: p.Work) -> Result(Bool, Fault) {
+  case work.line {
+    None -> Ok(False)
+    Some(p.Line(id:, place:)) -> {
+      use rows <- result.map(sql.rows(tx, queries.before(_, id, place)))
+      rows != []
+    }
+  }
 }
 
 fn take(tx: Tx, now: Int, w: p.Work) -> Result(Nil, Fault) {
   use <- bool.guard(w.due > now, Error(error.TooEarly))
-  let p.Work(id, due, p.Envelope(target, body), held) = w
+  let p.Work(id:, due:, message: p.Envelope(target, body), slot: held, ..) = w
   use count <- result.try(
     sql.count(tx, queries.take(_, id, due, target, body, slot(held), now)),
   )
@@ -54,9 +77,10 @@ fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
     p.Settle(_) -> Ok(0)
     // Done by `copy`, all in one statement.
     p.Copy(_) -> Ok(0)
-    p.Announce(p.Work(id, due, p.Envelope(target, body), _)) -> {
+    p.Announce(p.Work(id:, due:, message:, depth:, ..)) -> {
+      let p.Envelope(target, body) = message
       use count <- result.try(
-        sql.count(tx, queries.announce(_, id, due, target, body)),
+        sql.count(tx, queries.announce(_, id, due, target, body, depth)),
       )
       case count {
         1 -> Ok(1)
@@ -65,8 +89,23 @@ fn pending(tx: Tx, action: p.Action) -> Result(Nil, Fault) {
       }
     }
     p.Cancel(slot) -> sql.count(tx, queries.cancel(_, slot))
-    p.Queue(p.Work(id, due, p.Envelope(target, body), held)) ->
-      sql.count(tx, queries.queue(_, id, due, target, body, slot(held)))
+    p.Queue(p.Work(id, due, p.Envelope(target, body), held, line, depth)) -> {
+      let #(line, place) = case line {
+        None -> #([], 0)
+        Some(p.Line(id:, place:)) -> #([id], place)
+      }
+      sql.count(tx, queries.queue(
+        _,
+        id,
+        due,
+        target,
+        body,
+        slot(held),
+        line,
+        place,
+        depth,
+      ))
+    }
   }
   |> result.replace(Nil)
 }
@@ -86,6 +125,7 @@ pub fn copy(
     list.map(copies, fn(copy) { copy.1 }),
     of(fn(w: p.Work) { w.message.target }),
     of(fn(w: p.Work) { w.message.body }),
+    list.map(copies, fn(copy) { { copy.0 }.depth }),
     due,
   ))
 }
@@ -247,6 +287,7 @@ pub fn transact(
   data: fn(pog.Connection) -> mode,
   run: p.Run(mode),
 ) -> Result(p.Saved, Fault) {
+  let asker = p.asker_of(dispatch.cause)
   use <- sql.instance(call, dispatch.owner)
   use tx, now, #(origin, recorded) <- with_receipt(call, dispatch.id)
   let claim = fn() {
@@ -263,7 +304,7 @@ pub fn transact(
   // What may have written in a turn that saves nothing: the claim, the item, and
   // the reads that lock.
   let allowed = fn(locked) {
-    list.length(option.values([dispatch.source])) + 1 + locked
+    list.length(option.values([p.source(dispatch.cause)])) + 1 + locked
   }
   let still = fn(locked) {
     // Once a port has ended the transaction, this one finds no table, or is a
@@ -299,12 +340,17 @@ pub fn transact(
   case attempt {
     p.Replay(e) -> {
       meter.repeated(call.spent)
-      ask_again(tx, e, dispatch.asker)
+      ask_again(tx, e, asker)
     }
     p.Commit(receipt, actions, _, locked) -> {
       use _ <- result.try(record(tx, receipt, option.map(locked, allowed)))
-      use _ <- result.try(owe(tx, receipt, dispatch.asker))
-      use replies <- result.try(settle(tx, receipt, actions))
+      use _ <- result.try(owe(tx, receipt, asker))
+      use replies <- result.try(settle(
+        tx,
+        receipt,
+        p.depth(dispatch.cause),
+        actions,
+      ))
       use _ <- result.try(
         list.append(actions, list.map(replies, p.Queue))
         |> list.try_each(pending(tx, _)),
@@ -369,6 +415,7 @@ fn settlement(
 fn settle(
   tx: Tx,
   receipt: p.Saved,
+  depth: Int,
   actions: List(p.Action),
 ) -> Result(List(p.Work), Fault) {
   case actions {
@@ -387,7 +434,7 @@ fn settle(
         [] -> Error(error.Invalid(p.unsettled(receipt)))
         _ ->
           list.map(rows, fn(row) { #(row.id, row.asker) })
-          |> p.late(receipt, list.length(actions) - 1, reply, _)
+          |> p.late(receipt, list.length(actions) - 1, reply, depth, _)
           |> replied(tx, _)
       }
     }
@@ -468,7 +515,8 @@ pub fn outgoing(
   call: sql.Call,
   work: p.Work,
 ) -> Result(#(Int, Outgoing), Fault) {
-  let p.Work(id, due, p.Envelope(target, body), held) = work
+  let p.Work(id:, due:, message: p.Envelope(target, body), slot: held, ..) =
+    work
   use tx, now, #(_, found) <- with_receipt(call, id)
   case found {
     Some(_) -> Ok(#(now, Delivered))
@@ -498,5 +546,6 @@ pub fn poll(
   )
   use row <- list.map(rows)
   let message = p.Envelope(row.machine, row.command)
-  #(row.tick, p.Work(row.id, row.due, message, row.slot))
+  let line = line(row.line, row.place)
+  #(row.tick, p.Work(row.id, row.due, message, row.slot, line, row.depth))
 }

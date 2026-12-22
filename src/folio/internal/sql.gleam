@@ -698,7 +698,7 @@ const system_tables = [
   #("folio_instances", "owner:text/C,revision:bigint,turn:text?/C", ["owner"]),
   #(
     "folio_pending",
-    "id:text/C,due:bigint,machine:text/C,command:text/C,slot:text?/C,available:bigint=0,failures:integer=0,paused:boolean=false,reason:text/default=''::text",
+    "id:text/C,due:bigint,machine:text/C,command:text/C,slot:text?/C,available:bigint=0,failures:integer=0,paused:boolean=false,reason:text/default=''::text,line:text?/C,place:integer=0,depth:integer=0",
     ["id"],
   ),
   #(
@@ -729,6 +729,7 @@ const system_tables = [
 const system_indexes = [
   #("folio_pending", "u|slot/C|btree"),
   #("folio_pending", "i|due,id/C|btree"),
+  #("folio_pending", "i|line/C,place|btree|partial"),
   #("folio_journal", "i|recorded_at,id/C|btree|partial"),
   #("folio_obligations", "i|owner/C|btree|partial"),
 ]

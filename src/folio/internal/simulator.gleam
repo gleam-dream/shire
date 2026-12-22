@@ -37,11 +37,12 @@ pub opaque type Context(w) {
     departs: fn(Link) -> Bool,
     arrives: fn(Link) -> Bool,
     unlinked: fn(List(Link)) -> List(String),
-    accept: fn(String, engine.Message, Option(String)) -> Result(Turn(w), Fault),
+    accept: fn(String, engine.Message, p.Cause) -> Result(Turn(w), Fault),
     asked: fn(String) -> Result(Option(String), Fault),
     hears: fn(Link) -> Result(String, Nil),
     hear: fn(Link, String) -> Result(Context(w), Fault),
-    deliver: fn(engine.Ticket) -> Result(Turn(w), Fault),
+    may_go: fn(engine.Ticket) -> Result(Nil, Fault),
+    deliver: fn(engine.Ticket, p.Handed) -> Result(Turn(w), Fault),
   )
 }
 
@@ -77,15 +78,18 @@ pub fn context(
     departs: engine.departs(store, _),
     arrives: engine.arrives(store, _),
     unlinked: engine.unlinked(store, _),
-    accept: fn(id, message, asker) {
-      turned(engine.accept(store, id, message, asker))
+    accept: fn(id, message, cause) {
+      turned(engine.accept(store, id, message, cause))
     },
     asked: engine.command_of(store, _),
     hears: engine.hears(store, _),
     hear: fn(link, listener) {
       engine.hear(store, link, listener) |> result.map(context(_, see))
     },
-    deliver: fn(ticket) { turned(engine.consume(store, ticket)) },
+    may_go: engine.may_go(store, _),
+    deliver: fn(ticket, handed) {
+      turned(engine.consume(store, ticket, handed))
+    },
   )
 }
 
@@ -347,6 +351,7 @@ fn due(state: State(w)) -> List(Item) {
   use item <- list.filter(items(state))
   let assert Ok(c) = find(state, fn(c) { c.name == item.context })
   engine.due(item.ticket) <= c.now
+  && c.may_go(item.ticket) != Error(error.TooEarly)
 }
 
 /// The link whose request a queued reply answers, and the context that asked.
@@ -388,6 +393,10 @@ fn deliver(
   budget: Int,
 ) -> Step(w) {
   let assert Ok(source) = find(state, fn(c) { c.name == item.context })
+  use <- bool.lazy_guard(source.may_go(item.ticket) != Ok(Nil), fn() {
+    Error(Stop(Faulted(error.LongChain), []))
+  })
+  let depth = engine.work(item.ticket).depth
   case link_of(sim, state, item), reply_to(sim, state, item) {
     _, Some(#(link, asking)) -> {
       let body = engine.work(item.ticket).message.body
@@ -407,23 +416,30 @@ fn deliver(
           // A store that was given with a past may have delivered the request
           // before. The reply then has only its own name.
           let name = dict.get(state.names, answered) |> result.unwrap(item.name)
-          use state, _, commits <- commit(
+          use state, saved, commits <- commit(
             sim,
             state,
             name <> ":reply",
             [],
-            asking.accept(id, message, None),
+            asking.accept(id, message, p.Asked(depth, None)),
           )
           use <- bool.guard(budget <= 1, Ok(#(state, commits)))
           // The reply's turn may have changed this context too.
           let assert Ok(source) = find(state, fn(c) { c.name == item.context })
-          let done = source.deliver(item.ticket)
+          let done = source.deliver(item.ticket, engine.handed(saved))
           commit(sim, state, item.name, commits, done, finish)
         }
       }
     }
     None, None ->
-      commit(sim, state, item.name, [], source.deliver(item.ticket), finish)
+      commit(
+        sim,
+        state,
+        item.name,
+        [],
+        source.deliver(item.ticket, p.Taken),
+        finish,
+      )
     Some(link), None -> {
       let work = engine.work(item.ticket)
       let id = engine.outward(source.name, work.id)
@@ -436,6 +452,7 @@ fn deliver(
         id,
         body,
         engine.first_leg(link, id, body),
+        p.Taken,
         budget,
         [],
       )
@@ -452,32 +469,38 @@ fn travel(
   id: String,
   body: String,
   leg: Result(engine.Leg, Fault),
+  handed: p.Handed,
   budget: Int,
   commits: List(Entry),
 ) -> Step(w) {
   use <- bool.guard(budget <= 0, Ok(#(state, commits)))
   let assert Ok(source) = find(state, fn(c) { c.name == item.context })
-  let on = fn(turn, leg, done) {
+  let depth = engine.work(item.ticket).depth
+  let on = fn(turn, leg, done, handed: fn(p.Saved) -> p.Handed) {
     use state, saved, commits <- commit(sim, state, turn, commits, done)
     let next = engine.next_leg(link, id, body, leg, saved)
-    travel(sim, state, item, link, id, body, next, budget - 1, commits)
+    let handed = handed(saved)
+    travel(sim, state, item, link, id, body, next, handed, budget - 1, commits)
   }
   case leg {
     Error(fault) -> Error(Stop(Faulted(fault), commits))
     Ok(engine.There(id, message) as leg) -> {
       let assert Ok(target) = find(state, fn(c) { c.declares(message) })
       let asker = engine.asker(link, source.name, "")
-      on(item.name, leg, target.accept(id, message, asker))
+      let done = target.accept(id, message, p.Asked(depth, asker))
+      on(item.name, leg, done, engine.handed)
     }
-    Ok(engine.Back(id, message) as leg) ->
-      on(item.name <> ":reply", leg, source.accept(id, message, None))
+    Ok(engine.Back(id, message) as leg) -> {
+      let done = source.accept(id, message, p.Asked(depth + 1, None))
+      on(item.name <> ":reply", leg, done, fn(_) { handed })
+    }
     Ok(engine.Consume) ->
       commit(
         sim,
         state,
         item.name,
         commits,
-        source.deliver(item.ticket),
+        source.deliver(item.ticket, handed),
         finish,
       )
   }
@@ -492,7 +515,14 @@ fn act(sim: Simulation(w), state: State(w), action: Action) -> Step(w) {
         Error(Nil) -> nothing
         Ok(call) -> {
           let assert Ok(c) = find(state, fn(c) { c.name == call.context })
-          commit(sim, state, id, [], c.accept(id, call.message, None), finish)
+          commit(
+            sim,
+            state,
+            id,
+            [],
+            c.accept(id, call.message, p.Asked(0, None)),
+            finish,
+          )
         }
       }
     Deliver(name) ->

@@ -95,14 +95,22 @@ pub fn client(c:context.Builder(r,m),order:workflow.Address(Int,Nil,Nil),pay:wor
 accept 'deadline of its own workflow' "$(over_deadline Int 'workflow.arm(approval,"x",due:now)')"
 reject 'a deadline by its name' "$(over_deadline Int 'workflow.disarm("aproval")')" 'Type mismatch' 'workflow.Deadline(Int, a)' 'String'
 reject 'a misspelt deadline' "$(over_deadline Int 'workflow.disarm(aproval)')" 'Unknown variable'
-reject 'the deadline of another workflow armed' "$(over_deadline Bool 'workflow.arm(approval,"x",due:now)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Int))'
-reject 'the deadline of another workflow cancelled' "$(over_deadline Bool 'workflow.disarm(approval)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Bool))' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(workflow.Effect(Int))'
+reject 'the deadline of another workflow armed' "$(over_deadline Bool 'workflow.arm(approval,"x",due:now)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(engine.Effect(Bool, engine.AnyEffect))' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(engine.Effect(Int, engine.AnyEffect))'
+reject 'the deadline of another workflow cancelled' "$(over_deadline Bool 'workflow.disarm(approval)')" 'Type mismatch' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(engine.Effect(Bool, engine.AnyEffect))' 'fn(port.Step(Bool, Nil, Nil), timestamp.Timestamp) -> List(engine.Effect(Int, engine.AnyEffect))'
 reject 'a deadline with the command of another target' "$(over_deadline Int 'workflow.arm(approval,1,due:now)')" 'Type mismatch' 'String' 'Int'
 # A time is not a number: neither one that is given, nor one that is reckoned.
 accept 'a deadline in ten minutes' "$(over_deadline Int 'workflow.arm(approval,"x",due:timestamp.add(now,duration.minutes(10)))')"
 reject 'a deadline as a number' "$(over_deadline Int 'workflow.arm(approval,"x",due:600_000)')" 'Type mismatch' 'timestamp.Timestamp' 'Int'
 reject 'a number added to the time of a turn' "$(over_deadline Int 'workflow.arm(approval,"x",due:now+600_000)')" 'Type mismatch' 'timestamp.Timestamp' 'Int'
 reject 'a duration as a time' "$(over_deadline Int 'workflow.arm(approval,"x",due:duration.minutes(10))')" 'Type mismatch' 'timestamp.Timestamp' 'duration.Duration'
+# Only messages can keep an order.
+accept 'messages in order' "$(over_deadline Int 'workflow.in_order([workflow.send(pay,"x"),workflow.send(pay,"y")])')"
+reject 'a deadline in an order' "$(over_deadline Int 'workflow.in_order([workflow.send(pay,"x"),workflow.arm(approval,"x",due:now)])')" 'Type mismatch' 'List(engine.Effect(Int, engine.OnlyMessages))' 'List(engine.Effect(Int, engine.AnyEffect))'
+reject 'a cancelled deadline in an order' "$(over_deadline Int 'workflow.in_order([workflow.disarm(approval)])')" 'Type mismatch'
+reject 'an order in an order' "$(over_deadline Int 'workflow.in_order([workflow.in_order([workflow.send(pay,"x")])])')" 'Type mismatch'
+reject 'an event in an order' 'import folio/event
+import folio/workflow
+pub fn bad(placed:event.Event(Int)){workflow.in_order([event.announce(placed,1)])}' 'Type mismatch'
 reject 'writes in a refusal' 'import folio/workflow
 pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
 reject 'a live database in simulation' 'import folio/port

@@ -49,7 +49,9 @@ pub type Outcome(answer, refusal) {
 /// What a turn recorded: the workflow that took it and its outcome. Each
 /// workflow has its own answer and refusal types, so they are its encoded
 /// text. An outlet's delivery is `Accepted("")` once its receiver
-/// acknowledged it.
+/// acknowledged it, and `Refused("")` if the workflow at the end of its link
+/// refused it. So is that of a subscriber's copy. Why it did is in the receipt
+/// there.
 pub type Recorded {
   Recorded(workflow: String, outcome: Outcome(String, String))
 }
@@ -465,7 +467,8 @@ pub type Quarantined {
 
 /// Operational counts exclude message payloads. Pending includes paused
 /// and future work. Due counts only items eligible for delivery now, so not
-/// those that wait after a passing fault. `queues` counts by receiver.
+/// those that wait after a passing fault or for a message before them. `queues`
+/// counts by receiver.
 pub fn backlog(store: Store(Postgres)) -> Result(Backlog, Fault) {
   use tx <- engine.database(store)
   use rows <- result.try(sql.rows(tx, queries.backlog))
@@ -527,12 +530,18 @@ pub type Queue {
 /// nothing can be taken now. A worker takes the next one within a few polls. So
 /// if that was minutes ago, no running process serves this queue, or the one
 /// that does is that far behind, and then `pending` falls.
+///
+/// `following` counts what `workflow.in_order` keeps back: it goes once the
+/// message before it is gone, which may wait in another queue. If the oldest is
+/// one of those, `reason` is `waits for ` and the ID of that message. Look for it
+/// in `quarantined`.
 pub type Queued {
   Queued(
     queue: Queue,
     pending: Int,
     late: Int,
     paused: Int,
+    following: Int,
     oldest: Option(Timestamp),
     reason: String,
     untaken: Option(Timestamp),
@@ -599,13 +608,15 @@ fn queued(
     pending: sum(fn(row) { row.pending }),
     late: sum(fn(row) { row.late }),
     paused: sum(fn(row) { row.paused }),
+    following: sum(fn(row) { row.following }),
     oldest: time(oldest),
     reason: option.map(oldest, fn(found) { found.1 }) |> option.unwrap(""),
     untaken: time(first(fn(row) { row.untaken })),
   )
 }
 
-/// Repair the underlying problem before resuming the original ID.
+/// Repair the underlying problem before resuming the original ID. An item that
+/// was paused because of the chain that led to it begins a new one.
 pub fn resume(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
   use tx <- engine.database(store)
   use count <- result.try(sql.count(tx, queries.resume(_, id)))
@@ -698,7 +709,13 @@ fn failed(
   // the first to record it moves availability past the poll's time.
   // Renewing a deadline changes its ID and cannot inherit this failure.
   use rows <- result.map(
-    sql.rows(tx, queries.fail(_, engine.work_id(ticket), fetched, reason)),
+    sql.rows(tx, queries.fail(
+      _,
+      engine.work_id(ticket),
+      fetched,
+      reason,
+      p.longest_chain,
+    )),
   )
   rows == [queries.FailRow(paused: True)]
 }
@@ -737,12 +754,12 @@ fn step(
   store: Store(Postgres),
   poll: Poll,
   idle: Int,
-  halted: fn() -> Bool,
+  signs: Signs,
 ) -> Result(#(Poll, Int), Fault) {
-  use <- bool.guard(halted(), Ok(#(poll, idle)))
+  use <- bool.guard(signs.halted(), Ok(#(poll, idle)))
   case poll.batch {
     [_, ..] as page -> {
-      use delay <- result.map(deliver_page(store, page, idle, halted))
+      use delay <- result.map(deliver_page(store, page, idle, signs))
       #(Poll(..poll, batch: [], pass: poll.pass + list.length(page)), delay)
     }
     [] -> {
@@ -780,12 +797,12 @@ fn deliver_page(
   store: Store(Postgres),
   page: List(#(Int, Ticket)),
   idle: Int,
-  halted: fn() -> Bool,
+  signs: Signs,
 ) -> Result(Int, Fault) {
   lanes(store, page)
   |> list.map(fn(lane) {
     fn() {
-      case protect(fn() { run_lane(store, lane, idle, halted) }) {
+      case protect(fn() { run_lane(store, lane, idle, signs) }) {
         Ok(outcome) -> outcome
         Error(Nil) -> Error(page_lost)
       }
@@ -809,16 +826,16 @@ fn run_lane(
   store: Store(Postgres),
   lane: List(#(Int, Ticket)),
   idle: Int,
-  halted: fn() -> Bool,
+  signs: Signs,
 ) -> Result(Int, Fault) {
-  case lane, halted() {
+  case lane, signs.halted() {
     [], _ -> Ok(0)
     // A stopping worker starts no further item; the rest stays pending.
     _, True -> Ok(0)
     [#(t, ticket), ..rest], False -> {
-      use next <- result.try(attempt(store, ticket, t, idle))
+      use next <- result.try(attempt(store, ticket, t, idle, signs.woken))
       case next {
-        Continue -> run_lane(store, rest, idle, halted)
+        Continue -> run_lane(store, rest, idle, signs)
         Stop(delay) -> Ok(delay)
       }
     }
@@ -908,7 +925,8 @@ fn handling(fault: Fault) -> Handling {
     | error.Invalid(_)
     | error.DuplicateDeadline(_)
     | error.ReusedId
-    | error.TooEarly -> Count(reason)
+    | error.TooEarly
+    | error.LongChain -> Count(reason)
   }
 }
 
@@ -921,6 +939,7 @@ fn attempt(
   ticket: Ticket,
   t: Int,
   idle: Int,
+  woken: fn() -> Nil,
 ) -> Result(Next, Fault) {
   let delivery =
     safe_delivery(fn() {
@@ -928,7 +947,14 @@ fn attempt(
       recorded(saved)
     })
   case delivery {
-    Ok(_) -> Ok(Continue)
+    Ok(_) -> {
+      // What follows it may be in the queue of a loop that has found nothing.
+      case engine.work(ticket).line {
+        Some(_) -> woken()
+        None -> Nil
+      }
+      Ok(Continue)
+    }
     Error(fault) ->
       case handling(fault) {
         Skip -> Ok(Continue)
@@ -990,9 +1016,9 @@ fn turn(
   lost: fn() -> Nil,
   poll: Poll,
   poll_ms: Int,
-  halted: fn() -> Bool,
+  signs: Signs,
 ) -> #(Poll, Int) {
-  let outcome = case protect(fn() { step(store, poll, poll_ms, halted) }) {
+  let outcome = case protect(fn() { step(store, poll, poll_ms, signs) }) {
     Ok(outcome) -> outcome
     Error(Nil) -> Error(page_lost)
   }
@@ -1014,11 +1040,21 @@ fn turn(
   }
 }
 
+/// What a page and its worker tell each other: whether the worker stops, and
+/// that the loops of the first list should look again now.
+type Signs {
+  Signs(halted: fn() -> Bool, woken: fn() -> Nil)
+}
+
+type Tick =
+  fn(Poll, fn() -> Bool, fn() -> Nil) -> #(Poll, Int)
+
 @external(erlang, "folio_poller", "start")
 fn start_worker(
   initial: Poll,
   lost: fn() -> Nil,
-  ticks: List(fn(Poll, fn() -> Bool) -> #(Poll, Int)),
+  own: List(Tick),
+  others: List(Tick),
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
@@ -1029,7 +1065,8 @@ fn start_worker(
 ///
 /// Work of one instance is not always done in due order. While an item is
 /// postponed or quarantined, later items of its instance are delivered and
-/// overtake it. `decide` must expect either order.
+/// overtake it. `decide` must expect either order, but for messages that
+/// `workflow.in_order` sent.
 ///
 /// Each outlet and each subscriber has a loop of its own beside that of the
 /// context's own work, which also copies events. So has each other context that
@@ -1059,11 +1096,18 @@ pub fn supervised(
     let lost = fn() { engine.report(store, telemetry.PageLost) }
     // A page waits for its slowest item. So each receiver has a loop of its
     // own, and one that is away or slow holds nothing else back.
-    let loops = {
-      use queue <- list.map(engine.loops(store))
-      fn(poll, halted) { turn(queue, lost, poll, poll_ms, halted) }
+    let ticking = fn(queue) {
+      fn(poll, halted, woken) {
+        turn(queue, lost, poll, poll_ms, Signs(halted, woken))
+      }
     }
-    use started <- result.map(start_worker(fresh, lost, loops))
+    let #(own, others) = engine.loops(store)
+    use started <- result.map(start_worker(
+      fresh,
+      lost,
+      list.map(own, ticking),
+      list.map(others, ticking),
+    ))
     engine.report(store, telemetry.WorkerStarted)
     started
   })

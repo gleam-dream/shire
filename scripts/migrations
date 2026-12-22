@@ -168,11 +168,14 @@ sed s/folio_revision_1/folio_revision_0/ <(shape loans) > "$tmp/again"
 same "an upgraded installation" "$tmp/new" "$tmp/again"
 sql -c "INSERT INTO loans.folio_subscriptions VALUES ('e', 's', '{s}', 'c.a', 0)"
 refuses "the schema holds subscriptions to its events" cigogne down
-sql -c "DELETE FROM loans.folio_subscriptions"
+sql -c "DELETE FROM loans.folio_subscriptions" \
+  -c "UPDATE loans.folio_pending SET line = 'first', place = 1, depth = 7"
+refuses "the queue holds messages that keep their order" cigogne down
+sql -c "UPDATE loans.folio_pending SET line = NULL, place = 0"
 does cigogne down
 expect t "SELECT to_regclass('loans.folio_engine_4') IS NOT NULL AND to_regclass('loans.folio_subscriptions') IS NULL"
 does cigogne up
-echo "Upgrade: an installation of engine 4 became a new one behind a turn in flight and kept its rows, and its down refused subscriptions"
+echo "Upgrade: an installation of engine 4 became a new one behind a turn in flight and kept its rows, and its down refused subscriptions and messages that keep their order"
 
 # Behind another migration of the same batch the snapshot is already taken.
 fresh batches

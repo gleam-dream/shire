@@ -236,8 +236,20 @@ fn called(timer: Timer) -> String {
   "deadline " <> timer.name <> " of " <> timer.by.name
 }
 
-/// What a workflow whose command is `by` asks for.
-pub opaque type Effect(by) {
+/// What a workflow whose command is `by` asks for. `kind` says where it may
+/// stand: a message is of any kind.
+pub opaque type Effect(by, kind) {
+  One(Deed)
+  InOrder(List(Deed))
+}
+
+/// The kind of what `react` returns.
+pub type AnyEffect
+
+/// The kind of what `in_order` takes.
+pub type OnlyMessages
+
+type Deed {
   Post(target: Identity, encoded: Result(String, Fault))
   /// With the event's key beside its text.
   Tell(event: Identity, encoded: Result(#(String, String), Fault))
@@ -251,20 +263,33 @@ fn outgoing(to: Endpoint(c, a, r), command: c) -> Result(String, Fault) {
   encoded
 }
 
-pub fn send(to: Endpoint(c, a, r), command: c) -> Effect(by) {
-  Post(to.id, outgoing(to, command))
+pub fn send(to: Endpoint(c, a, r), command: c) -> Effect(by, kind) {
+  One(Post(to.id, outgoing(to, command)))
+}
+
+pub fn in_order(
+  messages: List(Effect(by, OnlyMessages)),
+) -> Effect(by, AnyEffect) {
+  InOrder(list.flat_map(messages, deeds))
+}
+
+fn deeds(effect: Effect(by, kind)) -> List(Deed) {
+  case effect {
+    One(deed) -> [deed]
+    InOrder(deeds) -> deeds
+  }
 }
 
 pub fn arm(
   deadline: Deadline(by, c),
   command: c,
   due: Timestamp,
-) -> Effect(by) {
-  Arm(deadline.timer, deadline.encode(command), due)
+) -> Effect(by, AnyEffect) {
+  One(Arm(deadline.timer, deadline.encode(command), due))
 }
 
-pub fn disarm(deadline: Deadline(by, c)) -> Effect(by) {
-  Disarm(deadline.timer)
+pub fn disarm(deadline: Deadline(by, c)) -> Effect(by, AnyEffect) {
+  One(Disarm(deadline.timer))
 }
 
 /// `known` are the addresses effects may name and `timers` the deadlines, and
@@ -280,6 +305,9 @@ type Input {
     revision: Int,
     rules: Int,
     origin: String,
+    /// Of an item whose receiver is at the end of a link: whether it refused.
+    refused: Bool,
+    depth: Int,
   )
 }
 
@@ -380,13 +408,17 @@ fn sender(input: Input, actions: List(p.Action)) -> String {
 fn compile_effects(
   by: Identity,
   input: Input,
-  effects: List(Effect(c)),
+  effects: List(Effect(c, AnyEffect)),
 ) -> Result(List(p.Action), Fault) {
   let slot = fn(timer: Timer) { coding.pack(input.owner, timer.name) }
-  let queue = fn(target: Identity, encoded, i, due, slot) {
+  let id = fn(target: Identity, i) {
+    p.child_id(origin(input, target), input.id, i)
+  }
+  let next = input.depth + 1
+  let queue = fn(target: Identity, encoded, i, due, slot, line, depth) {
     use body <- result.map(encoded)
-    let id = p.child_id(origin(input, target), input.id, i)
-    p.Queue(p.Work(id, due, p.Envelope(target.name, body), slot))
+    let message = p.Envelope(target.name, body)
+    p.Queue(p.Work(id(target, i), due, message, slot, line, depth))
   }
   let known = fn(target: Identity, next) {
     case list.contains(input.known, target) {
@@ -403,8 +435,8 @@ fn compile_effects(
     }
   }
   let timers =
-    list.filter_map(effects, fn(effect) {
-      case effect {
+    list.filter_map(list.flat_map(effects, deeds), fn(deed) {
+      case deed {
         Arm(timer:, ..) | Disarm(timer:) -> Ok(timer.name)
         Post(..) | Tell(..) -> Error(Nil)
       }
@@ -417,19 +449,37 @@ fn compile_effects(
       }
     }),
   )
-  list.index_map(effects, fn(e, i) { #(e, i) })
-  |> list.try_map(fn(pair) {
-    let #(effect, i) = pair
-    case effect {
+  // Each keeps the place that it has in one list of all.
+  let #(all, _) =
+    list.fold(effects, #([], 0), fn(seen, effect) {
+      let #(all, first) = seen
+      let deeds = deeds(effect)
+      // The first gives the line its name. One alone needs none.
+      let line = case effect, deeds {
+        InOrder(_), [Post(target:, ..), _, ..] -> Some(id(target, first))
+        _, _ -> None
+      }
+      let placed = {
+        use deed, place <- list.index_map(deeds)
+        #(deed, first + place, option.map(line, p.Line(_, place)))
+      }
+      #([placed, ..all], first + list.length(deeds))
+    })
+  list.reverse(all)
+  |> list.flatten
+  |> list.try_map(fn(placed) {
+    let #(deed, i, line) = placed
+    case deed {
       Post(target, encoded) -> {
         use <- known(target)
-        queue(target, encoded, i, input.now, None)
+        queue(target, encoded, i, input.now, None, line, next)
       }
       Tell(event, told) -> {
         use <- known(event)
         use #(body, key) <- result.map(told)
         let id = p.announced(input.origin, event.name, key)
-        p.Announce(p.Work(id, input.now, p.Envelope(event.name, body), None))
+        let message = p.Envelope(event.name, body)
+        p.Announce(p.Work(id, input.now, message, None, None, next))
       }
       Arm(timer, encoded, due) -> {
         use <- owned(timer)
@@ -438,7 +488,12 @@ fn compile_effects(
           !p.time_ok(due),
           Error(error.Invalid("due time of " <> called(timer))),
         )
-        queue(timer.to, encoded, i, due, Some(slot(timer)))
+        // One that waits for the clock ends the chain that led here.
+        let depth = case due > input.now {
+          True -> 0
+          False -> next
+        }
+        queue(timer.to, encoded, i, due, Some(slot(timer)), None, depth)
       }
       Disarm(timer) -> {
         use <- owned(timer)
@@ -488,7 +543,7 @@ pub fn define(
   over: Port(mode, c, s, f, d),
   decide: fn(s, f, c, Timestamp) -> #(Choice(a, d, r), List(#(String, r))),
   evolve: fn(s, d) -> s,
-  react: fn(Step(c, s, d), Timestamp) -> List(Effect(c)),
+  react: fn(Step(c, s, d), Timestamp) -> List(Effect(c, AnyEffect)),
 ) -> Member(mode) {
   let refusal = fn(reason, broken) {
     use body <- result.map(checked(ep.reason, reason, "refusal", ep.id))
@@ -1027,11 +1082,11 @@ pub fn ready(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
     False -> Error(error.Invalid("ready"))
     True -> {
       use rows <- result.map(case store.db {
-        Snapshot(state, clock, _) -> Ok(mem.due(state, clock, limit, -1, ""))
+        Snapshot(state, clock, _) -> Ok(mem.due(state, clock, limit))
         Pool(pool, _) -> {
           use call <- upkeep(store, pool)
           use tx, now <- sql.stamped(call)
-          pg.due(tx, machines(store), now, limit, -1, "")
+          pg.due(tx, machines(store), now, limit, False)
         }
       })
       list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
@@ -1041,15 +1096,15 @@ pub fn ready(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
 
 /// Pending work due at any time, oldest first: what a schedule can reach by
 /// advancing a memory store's clock, or what a test can try to deliver
-/// early. Paused PostgreSQL work is left out.
+/// early, also what follows another item. Paused PostgreSQL work is left out.
 pub fn upcoming(store: Store(mode), limit: Int) -> Result(List(Ticket), Fault) {
   let end = 9_223_372_036_854_775_807
   use rows <- result.map(case store.db {
-    Snapshot(state, _, _) -> Ok(mem.due(state, end, limit, -1, ""))
+    Snapshot(state, _, _) -> Ok(list.take(mem.pending(state), limit))
     Pool(pool, _) -> {
       use call <- upkeep(store, pool)
       use tx <- sql.serial(call)
-      pg.due(tx, machines(store), end, limit, -1, "")
+      pg.due(tx, machines(store), end, limit, True)
     }
   })
   list.map(rows, Ticket(store.program.schema.name, store.lineage, _))
@@ -1140,28 +1195,33 @@ fn attempt(
     // An item can be queued again after its turn: its sender was forgotten and
     // ran again. The turn that is known stands for it, so the item goes.
     Some(e) ->
-      case option.map(dispatch.source, session.take) {
+      case option.map(p.source(dispatch.cause), session.take) {
         None
         | Some(Ok(Nil))
         | Some(Error(error.Obsolete))
         | Some(Error(error.TooEarly)) -> Ok(p.Replay(e))
         Some(Error(fault)) -> Error(fault)
       }
-    // The receipt was erased and forgotten since. The next delivery calls.
-    None if dispatch.known -> Error(error.Busy)
     None -> {
-      use _ <- result.try(case dispatch.source {
-        None -> Ok(Nil)
-        Some(w) -> session.take(w)
+      use refused <- result.try(case dispatch.cause {
+        p.Asked(..) -> Ok(False)
+        // The receipt was erased and forgotten since. The next delivery calls.
+        p.Item(_, p.Known) -> Error(error.Busy)
+        p.Item(work, handed) ->
+          session.take(work) |> result.replace(handed == p.Refused)
       })
       let input =
-        input(
-          program,
-          dispatch.id,
-          dispatch.owner,
-          session.now,
-          dispatch.command,
-          session.origin,
+        Input(
+          ..input(
+            program,
+            dispatch.id,
+            dispatch.owner,
+            session.now,
+            dispatch.command,
+            session.origin,
+          ),
+          refused:,
+          depth: p.depth(dispatch.cause),
         )
       use #(turn, data) <- result.map(member.run(session, input, check))
       p.Commit(
@@ -1200,6 +1260,8 @@ fn input(
     program.schema.revision,
     program.rules,
     origin,
+    False,
+    0,
   )
 }
 
@@ -1209,12 +1271,10 @@ fn execute(
   member: Member(mode),
   id: String,
   message: p.Envelope,
-  source: Option(p.Work),
-  known: Bool,
-  asker: Option(String),
+  cause: p.Cause,
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   use owner <- result.try(member.owner(message.body))
-  let dispatch = p.Dispatch(id, owner, message, source, known, asker)
+  let dispatch = p.Dispatch(id, owner, message, cause)
   let run = attempt(store.program, member, store.checked, dispatch, _)
   case on {
     On(call, data) -> {
@@ -1252,18 +1312,19 @@ pub fn submit(
     True, True -> {
       use body <- result.try(checked(ep.command, command, "command", ep.id))
       let message = p.Envelope(ep.id.name, body)
-      execute(store, on, m, "input:" <> id, message, None, False, None)
+      execute(store, on, m, "input:" <> id, message, p.Asked(0, None))
     }
   }
 }
 
-/// `submit` for a command that is text already, with who is to hear of the
-/// settlement if the answer is owed.
+/// `submit` for a command that is text already, with what it comes from: how
+/// many turns led to it, and who is to hear of the settlement if the answer is
+/// owed.
 pub fn accept(
   store: Store(mode),
   id: String,
   message: Message,
-  asker: Option(String),
+  cause: p.Cause,
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   let name = message.to.name
   use on <- turn(store, fn(_) { telemetry.Submit(name) })
@@ -1273,7 +1334,7 @@ pub fn accept(
     _, False -> Error(error.Invalid("message id"))
     True, True -> {
       let message = p.Envelope(name, message.body)
-      execute(store, on, m, "input:" <> id, message, None, False, asker)
+      execute(store, on, m, "input:" <> id, message, cause)
     }
   }
 }
@@ -1302,12 +1363,13 @@ pub fn deliver(
     False, _ -> Error(error.Mismatch(ticket.context))
     _, True -> Error(error.TooEarly)
     True, False -> {
+      use _ <- result.try(its_turn(on, work))
       use m <- result.try(resolve(store.program, work.message.target))
-      use #(on, known) <- result.try(case m.id.kind, on {
-        Decides, _ | Copies, _ -> Ok(#(on, False))
+      use #(on, handed) <- result.try(case m.id.kind, on {
+        Decides, _ | Copies, _ -> Ok(#(on, p.Taken))
         Forwards, On(call, data) -> {
-          use #(call, known) <- result.map(forward(store, call, work))
-          #(On(call, data), known)
+          use #(call, handed) <- result.map(forward(store, call, work))
+          #(On(call, data), handed)
         }
         // A memory store has no receivers.
         Forwards, InMemory(..) -> Error(error.Unbound(m.id.name))
@@ -1318,9 +1380,7 @@ pub fn deliver(
         m,
         work.id,
         work.message,
-        Some(work),
-        known,
-        None,
+        p.Item(work, handed),
       ))
       case m.id.kind == Copies && saved.detail == unheard {
         True ->
@@ -1329,6 +1389,26 @@ pub fn deliver(
       }
       #(store, saved)
     }
+  }
+}
+
+/// Whether an item may go: no chain without a wait led to it that is too long,
+/// and nothing that it follows is in the queue.
+///
+/// PostgreSQL is asked in a transaction before the turn's. What was gone then
+/// stays gone, because all of a line is queued by one turn. And a turn that
+/// asked for itself would have a tracked read of a part of the queue that other
+/// turns write.
+fn its_turn(on: Place(mode), work: p.Work) -> Result(Nil, Fault) {
+  use <- bool.guard(work.depth > p.longest_chain, Error(error.LongChain))
+  use <- bool.guard(!p.follows(work), Ok(Nil))
+  use waits <- result.try(case on {
+    InMemory(state, ..) -> Ok(mem.waits(state, work))
+    On(call, _) -> sql.aside(call, pg.waits(_, work))
+  })
+  case waits {
+    True -> Error(error.TooEarly)
+    False -> Ok(Nil)
   }
 }
 
@@ -1822,11 +1902,16 @@ pub opaque type Outlet(c) {
   Outlet(ep: Endpoint(c, Nil, Nil))
 }
 
+/// A message for a receiver under its ID. The call is ended at `end`.
+type Offer {
+  Offer(id: String, body: String, now: Int, end: Int, depth: Int)
+}
+
 type Sink(mode) {
   Sink(
-    /// Offer a message under its ID: from the store that delivers, with its
-    /// body and the time of the offer. It is ended at the time given last.
-    send: fn(Store(mode), String, String, Int, Int) -> Result(Nil, Fault),
+    /// Make an offer from the store that delivers, and say whether the receiver
+    /// took the message or refused it.
+    send: fn(Store(mode), Offer) -> Result(p.Handed, Fault),
     /// What an item's delivery may wait for.
     lane: fn(p.Work) -> Result(String, Fault),
   )
@@ -1870,21 +1955,39 @@ pub fn outlet(
   #(register(builder, route(outlet)), outlet)
 }
 
-pub fn publish(outlet: Outlet(c), command: c) -> Effect(by) {
+pub fn publish(outlet: Outlet(c), command: c) -> Effect(by, kind) {
   send(outlet.ep, command)
 }
 
 /// A forwarded item's turn keeps no data. Its receipt says that the receiver
-/// acknowledged it.
+/// acknowledged it, or that the workflow at the end of the link refused it, and
+/// not why: that is the other context's to keep. The trace says which it was, so
+/// a replay gives the same.
 fn route(outlet: Outlet(c)) -> Member(mode) {
-  define(
-    outlet.ep,
-    port.none() |> port.recorded(coding.unit, coding.unit),
-    fn(_, _, _, _) { #(Chose(Nil, Nil), []) },
-    fn(_, _) { Nil },
-    fn(_, _) { [] },
-  )
+  let ep = outlet.ep
+  let formats = formats(#(coding.unit, coding.unit))
+  let turn = fn(input: Input) {
+    let #(reply, evidence) = case input.refused {
+      True -> #(p.No(""), ledger.Evidence(formats, "", refused, None))
+      False -> #(p.Yes(""), ledger.Evidence(formats, "", "", Some("")))
+    }
+    let Input(revision:, rules:, ..) = input
+    let trace = ledger.trace(revision, rules, "", Some(evidence), [], None)
+    Turn(reply, trace, [], Some(0))
+  }
+  let run = fn(session: p.Session(mode), input: Input, _) {
+    use _ <- result.map(decode(ep.command, input.body, "command", ep.id))
+    #(turn(input), session.data)
+  }
+  let rerun = fn(input: Input, kept: ledger.Kept) {
+    use <- bool.guard(kept.formats != formats, Ok(None))
+    use _ <- result.map(decode(ep.command, input.body, "command", ep.id))
+    Some(turn(Input(..input, refused: kept.facts == refused)))
+  }
+  Member(ep.id, owner(ep, _), run, rerun, describe(ep, _), None)
 }
+
+const refused = "refused"
 
 /// The deployment's identity.
 pub fn deployment(store: Store(Postgres)) -> Result(String, Fault) {
@@ -1942,11 +2045,13 @@ pub fn connect(
   case member.id == ep.id && !dict.has_key(store.sinks, ep.id.name) {
     False -> Error(error.Mismatch(ep.id.name))
     True -> {
-      let forward = fn(_, id, body, time, _) {
+      let forward = fn(_, offer) {
+        let Offer(id:, body:, now:, ..) = offer
         use command <- result.try(decode(ep.command, body, "command", ep.id))
         // The receiver's answer stays its own: the worker never reads it
         // as a fault of this context.
-        receiver(id, command, moment.timestamp(time))
+        receiver(id, command, moment.timestamp(now))
+        |> result.replace(p.Taken)
         |> result.map_error(error.Unacknowledged)
       }
       // Nothing says for whom a receiver acts, so its items wait for each
@@ -1970,9 +2075,9 @@ const receiver_ms = 5000
 
 @external(erlang, "folio_poller", "call_within")
 fn call_within(
-  work: fn() -> Result(Nil, Fault),
+  work: fn() -> Result(a, Fault),
   ms: Int,
-) -> Result(Result(Nil, Fault), Nil)
+) -> Result(Result(a, Fault), Nil)
 
 @external(erlang, "folio_ffi", "clock")
 fn clock() -> Int
@@ -1992,12 +2097,14 @@ fn offer(
   work: String,
   body: String,
   now: Int,
-) -> Result(Nil, Fault) {
+  depth: Int,
+) -> Result(p.Handed, Fault) {
   let id = outward(call.schema.name, work)
   let ms = int.min(receiver_ms, left(call.until))
   let end = clock() + ms
   meter.stage(call.spent, meter.Receiver)
-  let answer = call_within(fn() { sink.send(store, id, body, now, end) }, ms)
+  let offer = Offer(id:, body:, now:, end:, depth:)
+  let answer = call_within(fn() { sink.send(store, offer) }, ms)
   meter.stage(call.spent, meter.Rest)
   // Without an answer the call may have acted: the next attempt uses the same
   // ID.
@@ -2006,22 +2113,32 @@ fn offer(
 
 /// The first half of a delivery to an outlet: offer the message, unless its
 /// receipt is there. Returns what is left of the call for the second half, and
-/// whether that has to find the receipt again.
+/// what became of the message.
 fn forward(
   store: Store(mode),
   call: sql.Call,
   work: p.Work,
-) -> Result(#(sql.Call, Bool), Fault) {
+) -> Result(#(sql.Call, p.Handed), Fault) {
   use sink <- result.try(sink(store, work.message.target))
   use #(now, found) <- result.try(pg.outgoing(call, work))
   case found, now < work.due {
     _, True -> Error(error.TooEarly)
     // Delivered before. The second half gives that receipt, or refuses an item
     // that has its ID and another message.
-    pg.Delivered, False -> Ok(#(call, True))
-    pg.Waiting, False ->
-      offer(store, call, sink, work.id, work.message.body, now)
-      |> result.replace(#(sql.acknowledged(call), False))
+    pg.Delivered, False -> Ok(#(call, p.Known))
+    pg.Waiting, False -> {
+      let body = work.message.body
+      use handed <- result.map(offer(
+        store,
+        call,
+        sink,
+        work.id,
+        body,
+        now,
+        work.depth,
+      ))
+      #(sql.acknowledged(call), handed)
+    }
     _, False -> Error(error.Obsolete)
   }
 }
@@ -2041,7 +2158,8 @@ pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
           use member <- result.try(resolve(store.program, name))
           use <- bool.guard(member.id.kind != Forwards, Error(error.Obsolete))
           use sink <- result.try(sink(store, name))
-          offer(store, call, sink, id, saved.message.body, now)
+          offer(store, call, sink, id, saved.message.body, now, 0)
+          |> result.replace(Nil)
         }
       }
     }
@@ -2348,11 +2466,18 @@ pub fn described(store: Store(mode), saved: p.Saved) -> #(String, String) {
 pub fn consume(
   store: Store(Memory(db)),
   ticket: Ticket,
+  handed: p.Handed,
 ) -> Result(#(Store(Memory(db)), p.Saved), Fault) {
   let work = ticket.work
   use on <- turn(store, fn(_) { telemetry.Upkeep })
   use m <- result.try(resolve(store.program, work.message.target))
-  execute(store, on, m, work.id, work.message, Some(work), False, None)
+  execute(store, on, m, work.id, work.message, p.Item(work, handed))
+}
+
+/// Whether this item of a memory store may go now, as `deliver` asks.
+pub fn may_go(store: Store(Memory(db)), ticket: Ticket) -> Result(Nil, Fault) {
+  let assert Snapshot(state, clock, data) = store.db
+  its_turn(InMemory(state, clock, data), ticket.work)
 }
 
 /// Serve an outlet of `store` by a link to the context in `to`.
@@ -2377,9 +2502,9 @@ pub fn link(
       )
       let asker = asker(link, store.program.schema.name, origin)
       // Runs as a receiver does, outside any transaction of `store`.
-      let forward = fn(from, id, body, _, end) {
-        use leg <- result.try(first_leg(link, id, body))
-        travel(link, from, to, asker, id, body, leg, end)
+      let forward = fn(from, offer: Offer) {
+        use leg <- result.try(first_leg(link, offer.id, offer.body))
+        travel(link, from, to, asker, offer, leg, p.Taken)
       }
       // One lane for each instance that the other context would serve.
       let lane = fn(work: p.Work) {
@@ -2410,20 +2535,20 @@ fn returning(
   to: Store(Postgres),
   asker: String,
 ) -> Store(Postgres) {
-  let send = fn(from: Store(Postgres), _, body, _, end) {
+  let send = fn(from: Store(Postgres), offer: Offer) {
     // Now `store` is the other side, and its faults are answers.
     let within = fn() {
-      Store(..store, pace: rest(from.pace, store.pace.begin, end))
+      Store(..store, pace: rest(from.pace, store.pace.begin, offer.end))
     }
     {
       let context = store.program.schema.name
       use #(id, message) <- result.try(
-        late_leg(link, context, body, command_of(within(), _)),
+        late_leg(link, context, offer.body, command_of(within(), _)),
       )
-      case accept(within(), id, message, None) {
+      case accept(within(), id, message, p.Asked(offer.depth, None)) {
         // Taken before, and erased since.
-        Error(error.Erased) -> Ok(Nil)
-        done -> result.replace(done, Nil)
+        Error(error.Erased) -> Ok(p.Taken)
+        done -> result.map(done, fn(done) { handed(done.1) })
       }
     }
     |> result.map_error(answered)
@@ -2458,9 +2583,11 @@ fn together(
 
 /// The loops of a worker, each as a store that takes only its part of the
 /// pending work: the context's own with the events to copy, that of each outlet
-/// and of each subscriber, and for each other context the replies that it owes
-/// this one.
-pub fn loops(store: Store(Postgres)) -> List(Store(Postgres)) {
+/// and of each subscriber, and beside those, for each other context the replies
+/// that it owes this one.
+pub fn loops(
+  store: Store(Postgres),
+) -> #(List(Store(Postgres)), List(Store(Postgres))) {
   let #(own, others) =
     list.partition(served(store), fn(one) {
       case one {
@@ -2471,12 +2598,10 @@ pub fn loops(store: Store(Postgres)) -> List(Store(Postgres)) {
   let taking = fn(part) {
     Store(..store, only: Some(list.flat_map(part, queues_of)))
   }
-  [
-    [taking(own)],
-    list.map(others, fn(one) { taking([one]) }),
+  #(
+    [taking(own), ..list.map(others, fn(one) { taking([one]) })],
     list.map(store.returns, working),
-  ]
-  |> list.flatten
+  )
 }
 
 fn travel(
@@ -2484,34 +2609,43 @@ fn travel(
   from: Store(Postgres),
   to: Store(Postgres),
   asker: Option(String),
-  id: String,
-  body: String,
+  offer: Offer,
   leg: Leg,
-  end: Int,
-) -> Result(Nil, Fault) {
-  let on = fn(done) {
+  came_to: p.Handed,
+) -> Result(p.Handed, Fault) {
+  let Offer(id: item, body:, end:, depth:, ..) = offer
+  let on = fn(done, came_to: fn(p.Saved) -> p.Handed) {
     use #(_, saved) <- result.try(done)
-    use next <- result.try(next_leg(link, id, body, leg, saved))
-    travel(link, from, to, asker, id, body, next, end)
+    use next <- result.try(next_leg(link, item, body, leg, saved))
+    travel(link, from, to, asker, offer, next, came_to(saved))
   }
   case leg {
     There(id, message) -> {
       let to = Store(..to, pace: rest(from.pace, to.pace.begin, end))
-      case accept(to, id, message, asker), link.route {
+      case accept(to, id, message, p.Asked(depth, asker)), link.route {
         // Taken there, and erased since: there is nothing left to do.
-        Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(Nil)
-        done, _ -> on(result.map_error(done, answered))
+        Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(p.Taken)
+        done, _ -> on(result.map_error(done, answered), handed)
       }
     }
-    // This context's own turn, so its faults are its own.
+    // This context's own turn, so its faults are its own. Its receipt says what
+    // it came to, and the item's what the other context said.
     Back(id, message) -> {
       let from = Store(..from, pace: rest(from.pace, from.pace.begin, end))
-      case accept(from, id, message, None) {
-        Error(error.Erased) -> Ok(Nil)
-        done -> on(done)
+      case accept(from, id, message, p.Asked(depth + 1, None)) {
+        Error(error.Erased) -> Ok(came_to)
+        done -> on(done, fn(_) { came_to })
       }
     }
-    Consume -> Ok(Nil)
+    Consume -> Ok(came_to)
+  }
+}
+
+/// What the turn of a receiver came to, for the one that sent to it.
+pub fn handed(saved: p.Saved) -> p.Handed {
+  case p.reply(saved) {
+    Ok(p.No(_)) -> p.Refused
+    _ -> p.Taken
   }
 }
 
@@ -2589,8 +2723,8 @@ pub fn event(
   #(register(builder, copying(ep)), Event(ep))
 }
 
-pub fn announce(event: Event(c), command: c) -> Effect(by) {
-  Tell(event.ep.id, keyed(event.ep, command))
+pub fn announce(event: Event(c), command: c) -> Effect(by, AnyEffect) {
+  One(Tell(event.ep.id, keyed(event.ep, command)))
 }
 
 /// The text of an event, and its key.
@@ -2620,7 +2754,8 @@ fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
     let actions = {
       use one <- list.map(heard)
       let message = p.Envelope(p.copies(ep.id.name, one.id), input.body)
-      p.Copy(p.Work(p.copied(input.id, one.id), input.now, message, None))
+      let id = p.copied(input.id, one.id)
+      p.Copy(p.Work(id, input.now, message, None, None, input.depth + 1))
     }
     let evidence = Some(ledger.Evidence(coding.format(names), known, "", None))
     let trace =
@@ -2793,7 +2928,8 @@ pub fn import_page(
     use #(body, key) <- result.map(keyed(ep, command))
     let event = p.announced(origin, name, key)
     let message = p.Envelope(subscription.queue(one), body)
-    #(p.Work(p.copied(event, one.subscriber), now, message, None), event)
+    let id = p.copied(event, one.subscriber)
+    #(p.Work(id, now, message, None, None, 0), event)
   })
   use new <- result.map(pg.copy(tx, copies, now))
   #(option.from_result(list.last(past)), found, new)

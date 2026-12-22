@@ -7,7 +7,7 @@
 %% the backlog.
 -module(folio_poller).
 -behaviour(gen_server).
--export([start/3, stop/1, safe_delivery/1, protect/1, join/2, call_within/2]).
+-export([start/4, stop/1, safe_delivery/1, protect/1, join/2, call_within/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
 %% How long a stopping worker waits for its pages. Below the ten-second
@@ -17,11 +17,14 @@
 -define(HALT, 1).
 
 %% Lost is run when a page's process died without an answer. Loops are kept
-%% by number.
--record(loop, {tick, poll, timer, page}).
+%% by number. Those of the worker's own context are woken when a message is gone
+%% that another one follows. A loop that has a page then has looked already, so it
+%% looks again after it.
+-record(loop, {tick, poll, timer, page, own, woken=false}).
 -record(state, {loops, flags, lost}).
 
-start(Initial, Lost, Ticks) ->
+start(Initial, Lost, Own, Others) ->
+    Ticks = [{Tick, true} || Tick <- Own] ++ [{Tick, false} || Tick <- Others],
     case gen_server:start_link(?MODULE, {Initial,Lost,Ticks}, []) of
         {ok,Pid} -> {ok,{started,Pid,nil}};
         _ -> {error,{init_failed,<<"cannot start delivery worker">>}}
@@ -103,20 +106,21 @@ init({Initial,Lost,Ticks}) ->
     process_flag(trap_exit,true),
     Numbered = lists:zip(lists:seq(1, length(Ticks)), Ticks),
     Loops = maps:from_list(
-              [{N, schedule(N, #loop{tick=Tick, poll=Initial}, 0)}
-               || {N, Tick} <- Numbered]),
+              [{N, schedule(N, #loop{tick=Tick, poll=Initial, own=Own}, 0)}
+               || {N, {Tick, Own}} <- Numbered]),
     {ok,#state{loops=Loops, flags=atomics:new(1, []), lost=Lost}}.
 
 schedule(N,Loop,Delay) ->
     Ref = make_ref(),
     erlang:send_after(Delay,self(),{folio_tick,N,Ref}),
-    Loop#loop{timer=Ref, page=undefined}.
+    Loop#loop{timer=Ref, page=undefined, woken=false}.
 
 start_page(Loop=#loop{tick=Tick, poll=Poll}, Flags) ->
     Self = self(),
     Tag = make_ref(),
     Halted = fun() -> atomics:get(Flags, ?HALT) =:= 1 end,
-    {Pid, Ref} = spawn_opt(fun() -> Self ! {folio_page, Tag, Tick(Poll, Halted)} end,
+    Woken = fun() -> Self ! folio_wake, nil end,
+    {Pid, Ref} = spawn_opt(fun() -> Self ! {folio_page, Tag, Tick(Poll, Halted, Woken)} end,
                            [link, monitor]),
     Loop#loop{timer=undefined, page={Pid, Ref, Tag}}.
 
@@ -130,10 +134,17 @@ handle_info({folio_page,Tag,{Next,Delay}},State=#state{loops=Loops}) ->
     case [Found || Found={_,#loop{page={_,_,T}}} <- maps:to_list(Loops), T =:= Tag] of
         [{N, Loop=#loop{page={_,Ref,_}}}] ->
             erlang:demonitor(Ref,[flush]),
-            After = schedule(N, Loop#loop{poll=Next}, Delay),
+            Wait = case Loop#loop.woken of true -> 0; false -> Delay end,
+            After = schedule(N, Loop#loop{poll=Next}, Wait),
             {noreply,State#state{loops=Loops#{N := After}}};
         [] -> {noreply,State}
     end;
+handle_info(folio_wake,State=#state{loops=Loops}) ->
+    Wake = fun(N, Loop=#loop{own=true, page=undefined}) -> schedule(N, Loop, 0);
+              (_, Loop=#loop{own=true}) -> Loop#loop{woken=true};
+              (_, Loop) -> Loop
+           end,
+    {noreply,State#state{loops=maps:map(Wake, Loops)}};
 %% The page died without answering, for instance because a lane was
 %% killed: its unfinished items stay pending. Report and try again later.
 handle_info({'DOWN',Ref,process,_,_},State=#state{loops=Loops,lost=Lost}) ->

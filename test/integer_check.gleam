@@ -233,7 +233,7 @@ fn folios_own(pool: Pool) -> Nil {
   let assert Error(error.Internal("query parameters")) = postponed(most + 1)
   let queued = fn(id, due) {
     use tx <- sql.serial(call())
-    sql.count(tx, queries.queue(_, id, due, "mark", "0", []))
+    sql.count(tx, queries.queue(_, id, due, "mark", "0", [], [], 0, 0))
   }
   let assert Error(error.Internal("query parameters")) =
     queued("past", most + 1)

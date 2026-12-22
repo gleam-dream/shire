@@ -26,7 +26,11 @@ pub type Workflow(mode) =
 /// deadline, a deadline cancelled, or an intent published to an outlet. `by`
 /// is the command of the workflow whose `react` returns it.
 pub type Effect(by) =
-  engine.Effect(by)
+  engine.Effect(by, engine.AnyEffect)
+
+/// What `in_order` takes: a command that is sent, or one that is published.
+pub type Message(by) =
+  engine.Effect(by, engine.OnlyMessages)
 
 /// A deadline of a workflow whose command is `by`, which sends a `c`.
 pub type Deadline(by, c) =
@@ -167,8 +171,33 @@ pub fn define(
 }
 
 /// Send `command` to `to` once the turn commits.
-pub fn send(to: Address(c, a, r), command: c) -> Effect(by) {
+///
+/// The messages of a turn arrive in any order, also two for one instance. If one
+/// has to come after another, say so with `in_order`. This is an `Effect`, and
+/// a `Message` where `in_order` takes it.
+pub fn send(to: Address(c, a, r), command: c) -> engine.Effect(by, kind) {
   engine.send(to, command)
+}
+
+/// Send these one after the other:
+///
+///     workflow.in_order([
+///       workflow.send(ledger, Opened(id)),
+///       workflow.publish(letters, Welcome(id)),
+///       workflow.send(ledger, Closed(id)),
+///     ])
+///
+/// Each is delivered only once the one before it is gone from the queue:
+/// delivered, which it also is if its receiver refused it, or discarded by an
+/// operator. One that is postponed or paused keeps those after it waiting, so
+/// one that nobody repairs holds back the rest of its list. It holds back
+/// nothing else, no other list and no other message of the turn.
+///
+/// The order is that of the turns which take them. What a receiver sends on is
+/// not part of it, nor is a deadline or an event, which the compiler refuses
+/// here.
+pub fn in_order(messages: List(Message(by))) -> Effect(by) {
+  engine.in_order(messages)
 }
 
 /// Declare a deadline of the workflow at `of`, and register it. When it is due,
@@ -219,7 +248,8 @@ pub fn outlet(
   engine.outlet(builder, name, command)
 }
 
-/// Queue `command` for the outlet's receiver once the turn commits.
-pub fn publish(outlet: Outlet(c), command: c) -> Effect(by) {
+/// Queue `command` for the outlet's receiver once the turn commits. Like
+/// `send`, it keeps no order unless it stands in `in_order`.
+pub fn publish(outlet: Outlet(c), command: c) -> engine.Effect(by, kind) {
   engine.publish(outlet, command)
 }

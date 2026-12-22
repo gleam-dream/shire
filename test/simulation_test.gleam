@@ -266,13 +266,18 @@ fn outcomes(what: String, text: String) -> List(#(String, String)) {
 }
 
 pub fn link_outcomes_test() -> Nil {
+  // The delivery ends as the other context's turn did.
   let after = fn(text, there, back) {
     let item = text <> ".0"
+    let taken = case there {
+      "refused" <> _ -> "refused Nil"
+      _ -> "accepted Nil"
+    }
     assert outcomes("ask", text)
       == [
         #(item, there),
         #(item <> ":reply", back),
-        #(item, "accepted Nil"),
+        #(item, taken),
       ]
   }
   after("yes", "accepted 3", "accepted Nil")

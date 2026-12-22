@@ -120,22 +120,31 @@ pub fn transact(
   use attempt <- result.try(run(session))
   case attempt {
     p.Replay(receipt) -> {
-      let #(owed, receipt) = ask_again(state.owed, receipt, request.asker)
+      let #(owed, receipt) =
+        ask_again(state.owed, receipt, p.asker_of(request.cause))
       Ok(#(State(..state, owed:), data, receipt))
     }
     p.Commit(receipt, actions, data, _) -> {
-      let remaining = case request.source {
+      let remaining = case p.source(request.cause) {
         None -> state.pending
         Some(work) -> dict.delete(state.pending, work.id)
       }
       let owed = case p.reply(receipt) {
         Ok(p.Later) -> {
           let owing = p.Obligation(receipt.id, receipt.owner, None)
-          dict.insert(state.owed, receipt.id, #(owing, request.asker))
+          dict.insert(state.owed, receipt.id, #(
+            owing,
+            p.asker_of(request.cause),
+          ))
         }
         _ -> state.owed
       }
-      use #(owed, replies) <- result.try(settle(owed, receipt, actions))
+      use #(owed, replies) <- result.try(settle(
+        owed,
+        receipt,
+        p.depth(request.cause),
+        actions,
+      ))
       use actions <- result.map(
         list.try_fold(actions, [], fn(all, action) {
           use queued <- result.map(queues(state, action))
@@ -180,6 +189,7 @@ fn ask_again(
 fn settle(
   owed: Dict(String, #(p.Obligation, Option(String))),
   receipt: p.Saved,
+  depth: Int,
   actions: List(p.Action),
 ) {
   case actions {
@@ -197,7 +207,8 @@ fn settle(
           #(p.Obligation(..one.0, settled: Some(reply)), one.1)
         })
       let askers = dict.to_list(open) |> list.map(fn(one) { #(one.0, one.1.1) })
-      let replies = p.late(receipt, list.length(actions) - 1, reply, askers)
+      let replies =
+        p.late(receipt, list.length(actions) - 1, reply, depth, askers)
       Ok(#(dict.merge(owed, settled), list.map(replies, fn(r) { r.1 })))
     }
     _ -> Ok(#(owed, []))
@@ -210,22 +221,15 @@ pub fn obligation(state: State, id: String) -> Option(p.Obligation) {
   |> option.from_result
 }
 
-pub fn due(
-  state: State,
-  now: Int,
-  limit: Int,
-  after: Int,
-  id: String,
-) -> List(p.Work) {
+pub fn due(state: State, now: Int, limit: Int) -> List(p.Work) {
   pending(state)
-  |> list.filter(fn(w) {
-    w.due <= now
-    && {
-      w.due > after
-      || { w.due == after && string.compare(w.id, id) == order.Gt }
-    }
-  })
+  |> list.filter(fn(w) { w.due <= now && !waits(state, w) })
   |> list.take(limit)
+}
+
+/// Whether something that this item follows is in the queue.
+pub fn waits(state: State, work: p.Work) -> Bool {
+  p.follows(work) && list.any(dict.values(state.pending), p.waits_for(work, _))
 }
 
 /// All queued work, oldest due time first.

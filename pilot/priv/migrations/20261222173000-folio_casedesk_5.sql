@@ -9,6 +9,10 @@ CREATE TABLE "casedesk".folio_subscriptions (
   names text[] COLLATE "C" NOT NULL, listener text COLLATE "C" NOT NULL,
   since bigint NOT NULL, ended bigint,
   PRIMARY KEY (event, subscriber));
+ALTER TABLE "casedesk".folio_pending
+  ADD COLUMN line text COLLATE "C", ADD COLUMN place integer NOT NULL DEFAULT 0,
+  ADD COLUMN depth integer NOT NULL DEFAULT 0;
+CREATE INDEX folio_line ON "casedesk".folio_pending (line, place) WHERE line IS NOT NULL;
 --- migration:down
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
@@ -19,6 +23,11 @@ DO $folio$ BEGIN
   IF EXISTS (SELECT FROM "casedesk".folio_subscriptions) THEN
     RAISE EXCEPTION 'the schema holds subscriptions to its events';
   END IF;
+  IF EXISTS (SELECT FROM "casedesk".folio_pending WHERE place > 0) THEN
+    RAISE EXCEPTION 'the queue holds messages that keep their order';
+  END IF;
 END $folio$;
 DROP TABLE "casedesk".folio_subscriptions;
+DROP INDEX "casedesk".folio_line;
+ALTER TABLE "casedesk".folio_pending DROP COLUMN line, DROP COLUMN place, DROP COLUMN depth;
 --- migration:end

@@ -13,21 +13,85 @@ pub type Envelope {
 }
 
 pub type Dispatch {
-  Dispatch(
-    id: String,
-    owner: String,
-    command: Envelope,
-    source: Option(Work),
-    /// A receipt was seen for this item of an outlet, so its receiver was not
-    /// called. The turn may repeat that receipt, and may not write one.
-    known: Bool,
-    /// Who is to hear of it if the turn owes its answer.
-    asker: Option(String),
-  )
+  Dispatch(id: String, owner: String, command: Envelope, cause: Cause)
+}
+
+/// What a turn comes from.
+pub type Cause {
+  /// A command from outside, or from another context over a link, with who is
+  /// to hear of it if the turn owes its answer. `depth` is as in `Work`.
+  Asked(depth: Int, asker: Option(String))
+  /// An item of the queue, with what became of it before its turn.
+  Item(Work, Handed)
+}
+
+pub type Handed {
+  /// Its receiver took it, or its turn is what takes it.
+  Taken
+  /// The workflow at the other end of its link refused it.
+  Refused
+  /// A receipt was seen for this item of an outlet, so its receiver was not
+  /// called. The turn may repeat that receipt, and may not write one.
+  Known
+}
+
+pub fn source(cause: Cause) -> Option(Work) {
+  case cause {
+    Asked(..) -> None
+    Item(work, _) -> Some(work)
+  }
+}
+
+pub fn asker_of(cause: Cause) -> Option(String) {
+  case cause {
+    Asked(asker:, ..) -> asker
+    Item(..) -> None
+  }
+}
+
+pub fn depth(cause: Cause) -> Int {
+  case cause {
+    Asked(depth:, ..) -> depth
+    Item(work, _) -> work.depth
+  }
 }
 
 pub type Work {
-  Work(id: String, due: Int, message: Envelope, slot: Option(String))
+  Work(
+    id: String,
+    due: Int,
+    message: Envelope,
+    slot: Option(String),
+    line: Option(Line),
+    /// How many turns led to it without a wait.
+    depth: Int,
+  )
+}
+
+/// Messages that keep their order: `id` is that of the first, and an item is
+/// taken once no other of the line with a lower place is in the queue.
+pub type Line {
+  Line(id: String, place: Int)
+}
+
+/// An item that more turns than this led to is not delivered.
+pub const longest_chain = 100
+
+/// Whether an item goes only after others that may still wait.
+pub fn follows(work: Work) -> Bool {
+  case work.line {
+    Some(Line(place:, ..)) -> place > 0
+    None -> False
+  }
+}
+
+/// Whether `work` waits as long as `other` is in the queue.
+pub fn waits_for(work: Work, other: Work) -> Bool {
+  case work.line, other.line {
+    Some(line), Some(before) ->
+      before.id == line.id && before.place < line.place
+    _, _ -> False
+  }
 }
 
 pub type Action {
@@ -109,10 +173,12 @@ pub fn child_id(origin: String, parent: String, index: Int) -> String
 
 /// The replies to queue in the turn that settles: one for each asker, after
 /// the turn's own effects. Each comes with the obligation that it answers.
+/// `depth` is the turn's.
 pub fn late(
   receipt: Saved,
   effects: Int,
   reply: Reply,
+  depth: Int,
   settled: List(#(String, Option(String))),
 ) -> List(#(String, Work)) {
   let #(result, detail) = written(reply)
@@ -125,7 +191,10 @@ pub fn late(
     let #(owed, asker) = one
     let body = coding.pack(owed, coding.pack(result, detail))
     let id = child_id("", receipt.id, effects + i)
-    #(owed, Work(id, receipt.time, Envelope(asker, body), None))
+    #(
+      owed,
+      Work(id, receipt.time, Envelope(asker, body), None, None, depth + 1),
+    )
   })
 }
 

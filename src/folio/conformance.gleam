@@ -36,7 +36,7 @@ pub fn call(id: String, address: Address(c, a, r), command: c) -> Step {
 }
 
 /// Deliver the queued work that is due next, except work for an outlet or a
-/// subscriber. An event is copied for the subscribers that the database has at
+/// subscriber, and what follows such work. An event is copied for the subscribers that the database has at
 /// the start. The test waits until it is due, for at most `within`.
 pub fn deliver(within limit: Duration) -> Step {
   Step(Deliver(moment.milliseconds(limit)), None)
@@ -216,7 +216,7 @@ fn submit(
   message: Result(engine.Message, Fault),
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   use message <- result.try(message)
-  engine.accept(store, id, message, None)
+  engine.accept(store, id, message, p.Asked(0, None))
 }
 
 /// The memory store at the time of PostgreSQL's turn. A fault records no time,
@@ -252,13 +252,20 @@ fn next(
     engine.upcoming(postgres, most) |> result.map_error(unread),
   )
   let own =
-    list.find(queued, fn(t) {
+    list.filter(queued, fn(t) {
       case p.target(engine.destination(t)) {
         p.Declared(name) -> !list.contains(outlets, name)
         p.Copies(..) | p.Replies -> False
       }
     })
-  case own {
+  let first =
+    list.find(own, fn(t) {
+      let work = engine.work(t)
+      !list.any(queued, fn(other) { p.waits_for(work, engine.work(other)) })
+    })
+  case first {
+    Error(Nil) if own != [] ->
+      Error(Stopped("the queued work follows a message to an outlet"))
     Error(Nil) -> Error(Stopped("no work is queued"))
     Ok(ticket) -> wait(postgres, ticket, within)
   }

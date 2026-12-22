@@ -1,6 +1,7 @@
 //// Long effect chains and a large read, with memory measured.
 ////
 //// A chain of 1000 self-addressed hops runs through the poller: each hop
+//// waits a millisecond, because a chain without a wait ends after 100. Each
 //// must apply once, child IDs stay constant-size, at most one hop is
 //// pending at a time, and neither the worker nor the VM retains memory per
 //// hop. A 50,000-row read is measured for time, trace size and memory, and
@@ -25,6 +26,7 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import gleam/time/duration
+import gleam/time/timestamp
 import installed
 import pog
 
@@ -114,6 +116,7 @@ fn app() -> App {
       answer: codec.integer,
       refusal: codec.unit,
     )
+  let #(ctx, next) = workflow.deadline(ctx, "next", of: hop, to: hop)
   let #(ctx, total) =
     workflow.at(
       ctx,
@@ -138,10 +141,11 @@ fn app() -> App {
       hopping(),
       decide: fn(n, _, _, _) { workflow.Accept(n + 1, Nil) },
       evolve: fn(n, _) { n + 1 },
-      react: fn(s, _) {
+      react: fn(s, now) {
         let c: #(String, Int) = s.command
+        let due = timestamp.add(now, duration.milliseconds(1))
         case c.1 < hops {
-          True -> [workflow.send(hop, #(c.0, c.1 + 1))]
+          True -> [workflow.arm(next, #(c.0, c.1 + 1), due:)]
           False -> []
         }
       },

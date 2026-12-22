@@ -530,7 +530,7 @@ fn over_links(pool: Pool) -> Nil {
     let assert Error(error.Unacknowledged(error.Rejected(_))) =
       runtime.deliver(bare, ticket)
     let assert Ok([ticket]) = runtime.ready(here, 10)
-    let assert Ok(#(_, Recorded(_, Accepted("")))) =
+    let assert Ok(#(_, Recorded(_, Refused("")))) =
       runtime.deliver(here, ticket)
     let assert Ok([]) = runtime.ready(here, 10)
     let id = "folio:asker:" <> runtime.id(ticket)

@@ -84,14 +84,23 @@ fn action(a: p.Action) -> j.Json {
       let #(result, detail) = p.written(reply)
       j.object([#("settle", j.string(result)), #("body", j.string(detail))])
     }
-    p.Queue(w) | p.Announce(w) | p.Copy(w) ->
+    p.Queue(w) | p.Announce(w) | p.Copy(w) -> {
+      let line = case w.line {
+        None -> []
+        Some(p.Line(id:, place:)) -> [
+          #("line", j.string(id)),
+          #("place", j.int(place)),
+        ]
+      }
       j.object([
         #("id", j.string(w.id)),
         #("target", j.string(w.message.target)),
         #("body", j.string(w.message.body)),
         #("due", j.int(w.due)),
         #("slot", j.nullable(w.slot, j.string)),
+        ..line
       ])
+    }
   }
 }
 

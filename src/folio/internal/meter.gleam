@@ -1,9 +1,11 @@
 //// Measures one call and hands the event to the store's observer.
 
 import folio/error.{type Fault}
+import folio/internal/protocol as p
 import folio/telemetry.{type Conflicts, type Event, type Spent}
 import gleam/bit_array
 import gleam/erlang/process.{type Name}
+import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/string
 
@@ -153,6 +155,7 @@ pub fn label(fault: Fault) -> String {
     error.Erased -> "erased"
     error.Obsolete -> "obsolete"
     error.TooEarly -> "too early"
+    error.LongChain -> "long chain"
     error.Unacknowledged(error.RetryLater(_)) -> "retry later"
     error.Unacknowledged(error.Rejected(_)) -> "rejected"
   }
@@ -177,6 +180,8 @@ pub fn reason(fault: Fault) -> String {
     | error.Port(what) -> label(fault) <> " " <> what
     error.Unacknowledged(error.RetryLater(text)) -> legible(text)
     error.Unacknowledged(error.Rejected(text)) -> "rejected " <> legible(text)
+    error.LongChain ->
+      "chain of more than " <> int.to_string(p.longest_chain) <> " turns"
     error.Busy
     | error.Uncertain
     | error.Standby

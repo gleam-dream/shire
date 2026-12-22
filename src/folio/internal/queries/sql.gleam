@@ -20,12 +20,14 @@ pub fn announce(
   arg_2: Int,
   arg_3: String,
   arg_4: String,
+  arg_5: Int,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Queue an event under the ID that its key gives. The same event may wait there
 -- already; with another text no row is written.
-INSERT INTO folio_pending (id, due, machine, command) VALUES ($1, $2, $3, $4)
+INSERT INTO folio_pending (id, due, machine, command, depth)
+VALUES ($1, $2, $3, $4, $5)
 ON CONFLICT (id) DO UPDATE SET command = excluded.command
   WHERE folio_pending.machine = excluded.machine AND folio_pending.command = excluded.command
 "
@@ -34,6 +36,7 @@ ON CONFLICT (id) DO UPDATE SET command = excluded.command
   |> pog.parameter(pog.int(arg_2))
   |> pog.parameter(pog.text(arg_3))
   |> pog.parameter(pog.text(arg_4))
+  |> pog.parameter(pog.int(arg_5))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -154,10 +157,47 @@ pub fn backlog(
   min(due) FILTER (WHERE eligible) AS \"oldest?\"
 FROM (
   SELECT paused, due, NOT paused AND greatest(available, due)
-    <= floor(extract(epoch FROM statement_timestamp()) * 1000::numeric)::bigint AS eligible
-  FROM folio_pending) p
+    <= floor(extract(epoch FROM statement_timestamp()) * 1000::numeric)::bigint
+    AND (place = 0 OR NOT EXISTS (SELECT FROM folio_pending b
+      WHERE b.line = q.line AND b.place < q.place)) AS eligible
+  FROM folio_pending q) p
 "
   |> pog.query
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `before` query
+/// defined in `./src/folio/internal/queries/sql/before.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type BeforeRow {
+  BeforeRow(id: String)
+}
+
+/// An item of the line `$1` that comes before the place `$2` in it.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn before(
+  db: pog.Connection,
+  line: String,
+  arg_2: Int,
+) -> Result(pog.Returned(BeforeRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(BeforeRow(id:))
+  }
+
+  "-- An item of the line `$1` that comes before the place `$2` in it.
+SELECT id FROM folio_pending WHERE line = $1 AND place < $2 ORDER BY place LIMIT 1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(line))
+  |> pog.parameter(pog.int(arg_2))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -213,7 +253,7 @@ ON CONFLICT (owner) DO UPDATE
 }
 
 /// Queue those copies that never were: neither waiting nor delivered, and
-/// neither they nor their event (`$2`) erased since. All fall due at `$5`.
+/// neither they nor their event (`$2`) erased since. All fall due at `$6`.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -224,15 +264,17 @@ pub fn copy(
   arg_2: List(String),
   arg_3: List(String),
   arg_4: List(String),
-  arg_5: Int,
+  arg_5: List(Int),
+  arg_6: Int,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Queue those copies that never were: neither waiting nor delivered, and
--- neither they nor their event (`$2`) erased since. All fall due at `$5`.
-INSERT INTO folio_pending (id, due, machine, command)
-SELECT n.id, $5, n.machine, n.command
-FROM unnest($1::text[], $2::text[], $3::text[], $4::text[]) AS n (id, event, machine, command)
+-- neither they nor their event (`$2`) erased since. All fall due at `$6`.
+INSERT INTO folio_pending (id, due, machine, command, depth)
+SELECT n.id, $6, n.machine, n.command, n.depth
+FROM unnest($1::text[], $2::text[], $3::text[], $4::text[], $5::integer[])
+  AS n (id, event, machine, command, depth)
 WHERE NOT EXISTS (SELECT FROM folio_pending p WHERE p.id = n.id)
   AND NOT EXISTS (SELECT FROM folio_journal j
     WHERE j.shard = get_byte(sha256(decode(replace(n.id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
@@ -247,7 +289,8 @@ ON CONFLICT (id) DO NOTHING
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_2))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_4))
-  |> pog.parameter(pog.int(arg_5))
+  |> pog.parameter(pog.array(fn(value) { pog.int(value) }, arg_5))
+  |> pog.parameter(pog.int(arg_6))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -328,10 +371,14 @@ pub type DueRow {
     machine: String,
     command: String,
     slot: Option(String),
+    line: Option(String),
+    place: Int,
+    depth: Int,
   )
 }
 
-/// Items due by `$1`, after the item with due time `$3` and ID `$4`.
+/// Items due by `$1`. Those that follow an item in the queue are left out, unless
+/// `$4`.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -340,9 +387,8 @@ pub fn due(
   db: pog.Connection,
   arg_1: Int,
   arg_2: Int,
-  arg_3: Int,
-  arg_4: String,
-  arg_5: List(String),
+  arg_3: List(String),
+  arg_4: Bool,
 ) -> Result(pog.Returned(DueRow), pog.QueryError) {
   let decoder = {
     use id <- decode.field(0, decode.string)
@@ -350,22 +396,35 @@ pub fn due(
     use machine <- decode.field(2, decode.string)
     use command <- decode.field(3, decode.string)
     use slot <- decode.field(4, decode.optional(decode.string))
-    decode.success(DueRow(id:, due:, machine:, command:, slot:))
+    use line <- decode.field(5, decode.optional(decode.string))
+    use place <- decode.field(6, decode.int)
+    use depth <- decode.field(7, decode.int)
+    decode.success(DueRow(
+      id:,
+      due:,
+      machine:,
+      command:,
+      slot:,
+      line:,
+      place:,
+      depth:,
+    ))
   }
 
-  "-- Items due by `$1`, after the item with due time `$3` and ID `$4`.
-SELECT id, due, machine, command, slot
-FROM folio_pending
-WHERE NOT paused AND available <= $1 AND due <= $1 AND (due, id) > ($3, $4)
-  AND machine = ANY ($5::text[])
+  "-- Items due by `$1`. Those that follow an item in the queue are left out, unless
+-- `$4`.
+SELECT id, due, machine, command, slot, line, place, depth
+FROM folio_pending p
+WHERE NOT paused AND available <= $1 AND due <= $1 AND machine = ANY ($3::text[])
+  AND ($4 OR place = 0 OR NOT EXISTS (SELECT FROM folio_pending b
+    WHERE b.line = p.line AND b.place < p.place))
 ORDER BY due, id LIMIT $2
 "
   |> pog.query
   |> pog.parameter(pog.int(arg_1))
   |> pog.parameter(pog.int(arg_2))
-  |> pog.parameter(pog.int(arg_3))
-  |> pog.parameter(pog.text(arg_4))
-  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
+  |> pog.parameter(pog.bool(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -484,7 +543,8 @@ pub type FailRow {
 }
 
 /// Count a failure of an item that the poll at `$2` read. The third pauses it,
-/// and the row returned says so.
+/// and the row returned says so. After more than `$4` turns in a chain the first
+/// does.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -494,6 +554,7 @@ pub fn fail(
   id: String,
   arg_2: Int,
   reason: String,
+  arg_4: Int,
 ) -> Result(pog.Returned(FailRow), pog.QueryError) {
   let decoder = {
     use paused <- decode.field(0, decode.bool)
@@ -501,9 +562,10 @@ pub fn fail(
   }
 
   "-- Count a failure of an item that the poll at `$2` read. The third pauses it,
--- and the row returned says so.
+-- and the row returned says so. After more than `$4` turns in a chain the first
+-- does.
 UPDATE folio_pending
-SET failures = failures + 1, paused = failures >= 2,
+SET failures = failures + 1, paused = failures >= 2 OR depth > $4,
   available = tick + 100 * (1 << least(failures, 6)), reason = $3
 FROM (SELECT floor(extract(epoch FROM clock_timestamp()) * 1000::numeric)::bigint AS tick) clock
 WHERE id = $1 AND NOT paused AND available <= $2
@@ -513,6 +575,7 @@ RETURNING paused
   |> pog.parameter(pog.text(id))
   |> pog.parameter(pog.int(arg_2))
   |> pog.parameter(pog.text(reason))
+  |> pog.parameter(pog.int(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -727,12 +790,15 @@ pub type PollRow {
     machine: String,
     command: String,
     slot: Option(String),
+    line: Option(String),
+    place: Int,
+    depth: Int,
     tick: Int,
   )
 }
 
 /// Items due now, after the item with due time `$1` and ID `$2`, each with the
-/// time of this statement.
+/// time of this statement. One that follows an item in the queue waits for it.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -750,17 +816,32 @@ pub fn poll(
     use machine <- decode.field(2, decode.string)
     use command <- decode.field(3, decode.string)
     use slot <- decode.field(4, decode.optional(decode.string))
-    use tick <- decode.field(5, decode.int)
-    decode.success(PollRow(id:, due:, machine:, command:, slot:, tick:))
+    use line <- decode.field(5, decode.optional(decode.string))
+    use place <- decode.field(6, decode.int)
+    use depth <- decode.field(7, decode.int)
+    use tick <- decode.field(8, decode.int)
+    decode.success(PollRow(
+      id:,
+      due:,
+      machine:,
+      command:,
+      slot:,
+      line:,
+      place:,
+      depth:,
+      tick:,
+    ))
   }
 
   "-- Items due now, after the item with due time `$1` and ID `$2`, each with the
--- time of this statement.
-SELECT id, due, machine, command, slot, tick AS \"tick!\"
-FROM folio_pending CROSS JOIN
+-- time of this statement. One that follows an item in the queue waits for it.
+SELECT id, due, machine, command, slot, line, place, depth, tick AS \"tick!\"
+FROM folio_pending p CROSS JOIN
   (SELECT floor(extract(epoch FROM statement_timestamp()) * 1000::numeric)::bigint AS tick) clock
 WHERE NOT paused AND available <= tick AND due <= tick AND (due, id) > ($1, $2)
   AND machine = ANY ($4::text[])
+  AND (place = 0 OR NOT EXISTS (SELECT FROM folio_pending b
+    WHERE b.line = p.line AND b.place < p.place))
 ORDER BY due, id LIMIT $3
 "
   |> pog.query
@@ -874,7 +955,7 @@ FROM folio_pending WHERE paused ORDER BY due, id LIMIT $1
   |> pog.execute(db)
 }
 
-/// Queue work. `$5` holds the slot, or nothing: see `slot` in
+/// Queue work. `$5` holds the slot and `$6` the line, or nothing: see `slot` in
 /// `internal/postgres`. A slot's new deadline replaces its old one.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -887,17 +968,20 @@ pub fn queue(
   arg_3: String,
   arg_4: String,
   arg_5: List(String),
+  arg_6: List(String),
+  arg_7: Int,
+  arg_8: Int,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Queue work. `$5` holds the slot, or nothing: see `slot` in
+  "-- Queue work. `$5` holds the slot and `$6` the line, or nothing: see `slot` in
 -- `internal/postgres`. A slot's new deadline replaces its old one.
-INSERT INTO folio_pending (id, due, machine, command, slot)
-VALUES ($1, $2, $3, $4, ($5::text[])[1])
+INSERT INTO folio_pending (id, due, machine, command, slot, line, place, depth)
+VALUES ($1, $2, $3, $4, ($5::text[])[1], ($6::text[])[1], $7, $8)
 ON CONFLICT (slot) DO UPDATE
   SET id = excluded.id, due = excluded.due, machine = excluded.machine,
-    command = excluded.command, available = 0, paused = false, failures = 0,
-    reason = ''
+    command = excluded.command, depth = excluded.depth, available = 0,
+    paused = false, failures = 0, reason = ''
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
@@ -905,6 +989,9 @@ ON CONFLICT (slot) DO UPDATE
   |> pog.parameter(pog.text(arg_3))
   |> pog.parameter(pog.text(arg_4))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_6))
+  |> pog.parameter(pog.int(arg_7))
+  |> pog.parameter(pog.int(arg_8))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -921,6 +1008,7 @@ pub type QueuesRow {
     pending: Int,
     late: Int,
     paused: Int,
+    following: Int,
     oldest: Option(Int),
     reason: String,
     untaken: Option(Int),
@@ -928,9 +1016,10 @@ pub type QueuesRow {
 }
 
 /// What is queued under each name. An item is late from its due time on, also
-/// while it is postponed. The reason is the one that the oldest of them was last
-/// postponed for. `untaken` says since when the first item that a worker would
-/// take now has been there to take.
+/// while it is postponed, or follows another item in the queue. The reason is the
+/// one that the oldest of them was last postponed for, or names the item that it
+/// waits for. `untaken` says since when the first item that a worker would take
+/// now has been there to take.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -943,14 +1032,16 @@ pub fn queues(
     use pending <- decode.field(1, decode.int)
     use late <- decode.field(2, decode.int)
     use paused <- decode.field(3, decode.int)
-    use oldest <- decode.field(4, decode.optional(decode.int))
-    use reason <- decode.field(5, decode.string)
-    use untaken <- decode.field(6, decode.optional(decode.int))
+    use following <- decode.field(4, decode.int)
+    use oldest <- decode.field(5, decode.optional(decode.int))
+    use reason <- decode.field(6, decode.string)
+    use untaken <- decode.field(7, decode.optional(decode.int))
     decode.success(QueuesRow(
       machine:,
       pending:,
       late:,
       paused:,
+      following:,
       oldest:,
       reason:,
       untaken:,
@@ -958,20 +1049,28 @@ pub fn queues(
   }
 
   "-- What is queued under each name. An item is late from its due time on, also
--- while it is postponed. The reason is the one that the oldest of them was last
--- postponed for. `untaken` says since when the first item that a worker would
--- take now has been there to take.
-SELECT machine, pending AS \"pending!\", late AS \"late!\", paused AS \"paused!\", oldest AS \"oldest?\",
-  coalesce((SELECT o.reason FROM folio_pending o
+-- while it is postponed, or follows another item in the queue. The reason is the
+-- one that the oldest of them was last postponed for, or names the item that it
+-- waits for. `untaken` says since when the first item that a worker would take
+-- now has been there to take.
+SELECT machine, pending AS \"pending!\", late AS \"late!\", paused AS \"paused!\",
+  following AS \"following!\", oldest AS \"oldest?\",
+  coalesce((SELECT coalesce((SELECT 'waits for '::text || b.id FROM folio_pending b
+      WHERE b.line = o.line AND b.place < o.place ORDER BY b.place LIMIT 1), o.reason)
+    FROM folio_pending o
     WHERE o.machine = q.machine AND NOT o.paused AND o.due <= q.tick
     ORDER BY o.due, o.id LIMIT 1), ''::text) AS \"reason!\",
   (SELECT greatest(o.available, o.due) FROM folio_pending o
     WHERE o.machine = q.machine AND NOT o.paused AND greatest(o.available, o.due) <= q.tick
+      AND (o.place = 0 OR NOT EXISTS (SELECT FROM folio_pending b
+        WHERE b.line = o.line AND b.place < o.place))
     ORDER BY o.due, o.id LIMIT 1) AS \"untaken?\"
 FROM (
   SELECT machine, tick, count(*) AS pending,
     count(*) FILTER (WHERE NOT p.paused AND due <= tick) AS late,
     count(*) FILTER (WHERE p.paused) AS paused,
+    count(*) FILTER (WHERE NOT p.paused AND place > 0 AND EXISTS (SELECT FROM folio_pending b
+      WHERE b.line = p.line AND b.place < p.place)) AS following,
     min(due) FILTER (WHERE NOT p.paused AND due <= tick) AS oldest
   FROM folio_pending p CROSS JOIN
     (SELECT floor(extract(epoch FROM statement_timestamp()) * 1000::numeric)::bigint AS tick) clock
@@ -1166,7 +1265,8 @@ pub fn resume(
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "UPDATE folio_pending SET paused = false, available = 0, failures = 0, reason = ''
+  "UPDATE folio_pending SET paused = false, available = 0, failures = 0, depth = 0,
+  reason = ''
 WHERE id = $1 AND paused
 "
   |> pog.query
@@ -1205,7 +1305,8 @@ pub fn resume_all(
   "-- Resume a page of the items that are paused for the reason `$1`, after the ID
 -- `$2`: how many, and the last of them.
 WITH resumed AS (
-  UPDATE folio_pending SET paused = false, available = 0, failures = 0, reason = ''
+  UPDATE folio_pending SET paused = false, available = 0, failures = 0, depth = 0,
+    reason = ''
   WHERE id IN (SELECT id FROM folio_pending
     WHERE paused AND reason = $1 AND id > $2 ORDER BY id LIMIT 500)
   RETURNING id)
