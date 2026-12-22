@@ -325,7 +325,26 @@ fn slow(w: World) -> Nil {
 
 // --- settlement, cancellation and expiry race ------------------------------
 
-const cases = 90
+const cases = 110
+
+/// How a case of the race is to end. Each end is sure to occur, however late
+/// the deadlines are: three cases in ten are not raced. One hears nobody before
+/// its time has passed, and two have a time that never comes.
+type Fate {
+  Raced
+  Expires
+  Approved
+  Withdrawn
+}
+
+fn fate(n: Int) -> Fate {
+  case n % 10 {
+    0 -> Expires
+    1 -> Approved
+    2 -> Withdrawn
+    _ -> Raced
+  }
+}
 
 @external(erlang, "file", "write_file")
 fn write_file(path: String, text: String) -> Dynamic
@@ -349,28 +368,40 @@ fn race(w: World, prefix: String, meanwhile: fn(Nil) -> Nil) -> Nil {
   let start = now(w) + 1000
   working(w, fn() {
     list.each(ids, fn(n) {
-      let command = #(id(n), start + n * 15)
+      let due = case fate(n) {
+        Raced | Expires -> start + n * 15
+        Approved | Withdrawn -> start + 3_600_000
+      }
+      let command = #(id(n), due)
       let assert Accepted(Nil) = insist(w.asking, id(n), w.desk.ask, command)
     })
     until("the cases", 500, fn() {
-      list.length(rows(w.pool, "SELECT id, status FROM office.cases")) >= cases
+      list.length(obligations(w, prefix)) == cases
     })
+    let owed = obligations(w, prefix)
     list.each(ids, fn(n) {
-      use #(name, command) <- list.each([
-        #(" approve", Approve(id(n))),
-        #(" cancel", Cancel(id(n))),
-      ])
-      process.spawn(fn() {
-        // On a busy machine deadlines come late and lose every close race, so
-        // for one case in six the commands are later still.
-        let late = case n % 6 {
-          0 -> 300
-          _ -> int.random(30) - 12
-        }
-        let wait = start + n * 15 - now(w) + late
-        process.sleep(int.max(0, wait))
+      let send = fn(name, command) {
         let outcome = insist(w.cases, id(n) <> name, w.office.cases, command)
         process.send(done, #(id(n) <> name, command, outcome))
+      }
+      let approve = fn() { send(" approve", Approve(id(n))) }
+      let cancel = fn() { send(" cancel", Cancel(id(n))) }
+      let end = fn() {
+        use <- until("the end of " <> id(n), 3000)
+        settled(w, obligation(owed, id(n))) != Unsettled
+      }
+      // Each list is what one caller does, in this order.
+      let callers = case fate(n) {
+        Raced -> [[approve], [cancel]]
+        Expires -> [[end, approve, cancel]]
+        Approved -> [[approve, cancel]]
+        Withdrawn -> [[cancel, approve]]
+      }
+      use steps <- list.each(callers)
+      process.spawn(fn() {
+        let wait = start + n * 15 - now(w) + int.random(30) - 12
+        process.sleep(int.max(0, wait))
+        list.each(steps, fn(step) { step() })
       })
     })
     process.sleep(int.max(0, start + 700 - now(w)))
@@ -420,39 +451,64 @@ fn race(w: World, prefix: String, meanwhile: fn(Nil) -> Nil) -> Nil {
   })
   let pool = installed.connect("postgres", pog.pool_size(_, 2))
   let ended = consistent(World(..w, pool:), prefix)
-  let count = fn(end) { list.count(ended, fn(c) { c.1 == end }) }
+  let assert True = list.length(ended) == cases
+  let raced = {
+    use n <- list.filter_map(ids)
+    let assert Ok(end) = list.key_find(ended, id(n))
+    let sure = fn(expected) {
+      let assert True = end == expected
+        as { id(n) <> " was to be " <> expected <> ", and is " <> end }
+      Error(Nil)
+    }
+    case fate(n) {
+      Raced -> Ok(end)
+      Expires -> sure("expired")
+      Approved -> sure("approved")
+      Withdrawn -> sure("cancelled")
+    }
+  }
+  let count = fn(end) { list.count(raced, fn(other) { other == end }) }
   let #(a, c, e) = #(count("approved"), count("cancelled"), count("expired"))
   io.println(
     "postgres: "
     <> prefix
     <> "race of "
-    <> int.to_string(cases)
+    <> int.to_string(list.length(raced))
     <> " cases: "
     <> int.to_string(a)
     <> " approved, "
     <> int.to_string(c)
     <> " cancelled, "
     <> int.to_string(e)
-    <> " expired; one result each, and the desk was told it once",
+    <> " expired. Beside it "
+    <> int.to_string(cases - list.length(raced))
+    <> " ended as they had to, a third each way; one result each, and the desk was told it once",
   )
-  let assert True = a + c + e == cases
-  let assert True = a > 0 && c > 0 && e > 0 as "no race took place"
+  // Whoever came first: a machine may be so busy that it is always the same.
+  let assert True = a + c + e == list.length(raced)
   Nil
 }
 
 fn settlements(w: World, ids, prefix) {
-  let owed =
-    rows(
-      w.pool,
-      "SELECT owner, substr(id, 7) FROM office.folio_obligations WHERE starts_with(owner, 'cases:"
-        <> prefix
-        <> "')",
-    )
-  list.map(ids, fn(n) {
-    let assert Ok(id) =
-      list.key_find(owed, "cases:" <> prefix <> int.to_string(n))
-    settled(w, id)
-  })
+  let owed = obligations(w, prefix)
+  use n <- list.map(ids)
+  settled(w, obligation(owed, prefix <> int.to_string(n)))
+}
+
+/// What is owed for each case: the case's instance, and the message ID that
+/// `runtime.settlement` asks for.
+fn obligations(w: World, prefix: String) -> List(#(String, String)) {
+  rows(
+    w.pool,
+    "SELECT owner, substr(id, 7) FROM office.folio_obligations WHERE starts_with(owner, 'cases:"
+      <> prefix
+      <> "')",
+  )
+}
+
+fn obligation(owed: List(#(String, String)), id: String) -> String {
+  let assert Ok(id) = list.key_find(owed, "cases:" <> id)
+  id
 }
 
 pub fn settled(w: World, id: String) {
