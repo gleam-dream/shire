@@ -90,6 +90,7 @@ outside a turn and answers with a `Fault`.
 | --- | --- |
 | `memory`, `at`, `data` | Make a memory store, move its clock, read its value |
 | `open`, `connect`, `link` | Open a PostgreSQL store; connect an outlet's receiver, or serve it by a link |
+| `unopened` | A store that is opened by its first call: the other side of a link |
 | `checked` | Check every `save`, in tests |
 | `within`, `observed` | The same store with another limit for each call, or with an observer |
 | `submit` → `Outcome` (`Accepted`, `Owed`, `Refused`) | Run one command |
@@ -100,11 +101,12 @@ outside a turn and answers with a `Fault`.
 | `audit`, `audit_delivery` → `Audit` | What a turn recorded |
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
 | `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
-| `backlog`, `quarantined`, `resume`, `send_again`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
+| `backlog`, `quarantined`, `resume`, `resume_all`, `send_again`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
+| `queues` → `Queued`; `Queue` (`Own`, `Outlet`, `Reply`, `Unserved`) | What waits for whom, and why |
 | `erase` → `Erasure`; `forget` | Remove what Folio keeps of a person; let erased IDs go |
 | `Store(mode)` | Type for annotations |
 
-`read`, `open`, `connect`, `link`, `within`, `observed`, the workers and the operations except `now` take
+`read`, `open`, `unopened`, `connect`, `link`, `within`, `observed`, the workers and the operations except `now` take
 only a PostgreSQL store or definition. `at` and `data` take only a memory store.
 The rest takes both.
 
@@ -115,6 +117,7 @@ The rest takes both.
 | Variants | |
 | --- | --- |
 | `Busy`, `Uncertain` | Nothing was committed within the limit, or COMMIT got no answer: send the same ID again |
+| `Standby` | The server takes no writes: send the same ID again |
 | `Storage(sqlstate)`, `Constraint(name)` | PostgreSQL refused a statement |
 | `Port(reason)` | A port broke its contract |
 | `Corrupt(resource)` | Stored text or a stored row cannot be read |

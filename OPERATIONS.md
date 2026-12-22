@@ -51,7 +51,8 @@ A missing migration is not found by `open` but by the first turn that needs
 the table: `Storage("42P01")`. Work for a workflow that only the new release
 knows waits in the queue, counted by `backlog`, until a new node takes it. To
 go back, deploy the older release; it opens as before. Before you remove a
-workflow, let its pending work run out, because nothing takes it afterwards.
+workflow or an outlet, let its pending work run out, because nothing takes it
+afterwards. `runtime.queues` shows what is left as `Unserved(name)`.
 `examples/src/deployment.gleam` runs these cases.
 
 ### A release that raises the revision
@@ -338,6 +339,12 @@ supervisor.new(supervisor.RestForOne)
 
 - `poll_ms` is how often an idle worker looks for work, 1 to 60,000. Every
   outlet must be connected, or the worker does not start.
+- **A sender need not wait for its listeners.** `runtime.open` needs the
+  database, and a program that opens the stores of its [links](#links) so does
+  not start while one of them is away or a release ahead. Give the other side
+  of a link as `runtime.unopened(definition, pool)`. It is checked by the first
+  call that needs it. Until that succeeds its items wait, and
+  [`runtime.queues`](#monitoring) says why.
 - Run one worker per context and VM. Several workers on one schema race safely.
 - On shutdown a worker finishes the page in flight, for at most 8 seconds.
   Everything else stays pending.
@@ -376,11 +383,13 @@ On one VM Folio runs at most 16 transactions at a time per context and pool.
 It starts at eight, halves after a conflict and grows again. A pool larger than
 16 helps only if several contexts share it.
 
-A delivery worker takes a page of up to 16 items and delivers them side by
-side, one per workflow instance. It competes with callers for the same 16
-places and for the pool. On a filled database that costs callers little: while
-6,000 items were due at once, another caller's p95 was 4.2 ms.
-[A pool of its own](#a-pool-for-the-worker-or-an-import) takes most of that away
+A delivery worker takes pages of up to 16 items and delivers them side by side,
+one per workflow instance. It has [a loop with its own
+pages](DESIGN.md#the-worker) for the context's own work, for each outlet, and
+for each context that may owe it a reply. All of them compete with callers for
+the same 16 places and for the pool. On a filled database that costs callers
+little: while 6,000 items were due at once, another caller's p95 was 4.2 ms. [A
+pool of its own](#a-pool-for-the-worker-or-an-import) takes most of that away
 too.
 
 A call answers within 10 seconds, whatever it waits for: other turns, a place, a
@@ -398,14 +407,35 @@ Only a port that computes without a query is not interrupted.
   command again to learn the outcome. If the first COMMIT is still at work, the
   answer is `Busy`; ask again.
 
+**Connections to plan for.** For each node:
+
+| Pool | Connections in use at most |
+| --- | --- |
+| The sender's own | 16 for each context that uses it, whatever the number of outlets. A delivery holds none while its receiver is at work. |
+| A listener's | 16 for each context on it: deliveries over the link and the listener's own turns together |
+
+So a sender with five listeners on pools of their own can use 6 × 16. Smaller
+pools work too: calls then wait for a connection. A pool opens all its
+connections when it starts, so `max_connections` must hold the sizes of all
+pools of all nodes.
+
+**Give each listener a pool of its own.** Otherwise a slow one takes the
+connections of the others: its turns hold up to 16 of them for as long as they
+take. If several must share a pool, make it 16 for each.
+
+With many outlets behind at once, a caller of the sender waits behind more
+deliveries for a place. Give the worker [a pool of its
+own](#a-pool-for-the-worker-or-an-import) then. More than 256 waiting calls of
+one context and pool are `Busy`, and 16 outlets with full pages come near that.
+
 Before calls had a limit, one was measured at 28 seconds until its `Busy`.
 A shorter limit makes `Busy` more frequent under load, and `Uncertain` if COMMIT
 is slow.
 
 A worker does not use this limit. It postpones an item after five attempts that
-met contention, or when none could begin within 5 seconds. Other items wait
-meanwhile, because the next page waits. With one item in the way, the most that
-unrelated items came late was:
+met contention, or when none could begin within 5 seconds. Other items of the
+same loop wait meanwhile, because its next page waits. With one item in the way,
+the most that unrelated items of that loop came late was:
 
 | In the way | Before the limit | Now | With a caller's rule |
 | --- | ---: | ---: | ---: |
@@ -555,6 +585,7 @@ IDs may sort as they like: the journal's key
 | Signal | Source | Watch for |
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all, including future and paused), `due` (can be delivered now), `paused`, `oldest_due` | `now - oldest_due` growing: delivery falls behind. `paused > 0`: see [quarantine](#quarantine-and-repair). |
+| The listener that is behind | `runtime.queues(store)`: for the context's own work, each outlet, each reply not fetched, and each outlet or workflow that this release does not have (`Unserved`): `pending`, `late`, `paused`, `oldest`, and the `reason` that the oldest waits for | `now - oldest` or `late` of one queue growing. The reason `SchemaChanged` or `Standby` for longer than a release or a failover takes. Any `Unserved` that no newer node serves. |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failures and reason, no payload | Any entry. |
 | Calls | `Called` [events](#events): how each call ended, its attempts and conflicts, and where its time went | A steady rate of `Busy`, `Uncertain` or `Failed`. `Upkeep` that does not end with `Done`: the worker cannot poll. `Deliver` that fails again for one `work`. |
 | Lateness | `late_ms` of a `Deliver`: from the due time to the start of its last transaction. For an outlet that includes the receiver's call. | A steady rise. |
@@ -606,8 +637,9 @@ telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
 - **No event holds a command, an answer, a message ID, an instance key, or text
   of a port or a receiver.** `Failed("port")` and `Failed("retry later")` say
   only that much. A caller has the whole `Fault`; for a worker's item the text
-  is in `runtime.quarantined` once it was counted. A receiver that answers
-  `RetryLater` should log its own reason, because nothing keeps it.
+  is in `runtime.quarantined` once it was counted. While an item waits, its
+  latest reason is in the column `reason` of `folio_pending`, and `queues` gives
+  that of the oldest.
 - **`RefusedBy(constraint)` asks for a look at the code.** The caller was refused,
   and correctly. But the constraint saw what the port had not loaded, so the
   refusal may give wrong numbers.
@@ -619,26 +651,28 @@ telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
 
 ## Running a repair
 
-`quarantined`, `resume`, `send_again`, `erase`, `forget`, `prune_traces`,
-`settlement` and `detach` are functions, and need the application's definition.
-Give each one that you use a command in the application's own program. Such a
-command opens a pool and a store, makes the call, prints what it returned and
-ends. It may run beside the workers, on any host that reaches the database; a
-worker finds what it changed at its next poll.
+`queues`, `quarantined`, `resume`, `resume_all`, `send_again`, `erase`,
+`forget`, `prune_traces`, `settlement` and `detach` are functions, and need the
+application's definition. Give each one that you use a command in the
+application's own program. Such a command opens a pool and a store, makes the
+call, prints what it returned and ends. It may run beside the workers, on any
+host that reaches the database; a worker finds what it changed at its next poll.
 
-The [pilot](pilot/README.md) has `inspect`, `resume` and `erase` to copy, each a
-few lines in `pilot/src/pilot.gleam`. Only `detach` has to run before the
-workers. `send_again` needs a store with the outlet's `link` or `connect`, and
-some calls need [more rights](#database-roles) than the application's role has.
+The [pilot](pilot/README.md) has `inspect`, `resume`, `resume-all` and `erase`
+to copy, each a few lines in `pilot/src/pilot.gleam`. Only `detach` has to run
+before the workers. `send_again` needs a store with the outlet's `link` or
+`connect`, and some calls need [more rights](#database-roles) than the
+application's role has.
 
 ## Quarantine and repair
 
 A worker postpones an item that met a passing problem and does not count it:
-`Busy`, `Uncertain`, a database short of resources (SQLSTATE class 53), or a
-receiver that answered `RetryLater`. A [link](#links) answers so while the
-other context is busy or being released. The pause is a quarter of the item's
-lateness, between 100 ms and 10 seconds. While an item waits, later items of
-the same workflow instance can overtake it; in loaded runs 20 to 39 did.
+`Busy`, `Uncertain`, `Standby`, a database short of resources (SQLSTATE class
+53), or a receiver that answered `RetryLater`. A [link](#links) answers so while
+the other context is busy, on a standby or being released. The pause is a
+quarter of the item's lateness, between 100 ms and 10 seconds. While an item
+waits, later items of the same workflow instance can overtake it; in loaded runs
+20 to 39 did.
 
 Every other failure is counted. The item is tried again after 100 ms and after
 200 ms, and the third failure pauses it with a reason:
@@ -663,6 +697,12 @@ A paused item blocks nothing else. To repair it:
 3. Repair the data, deploy a corrected release, or connect the outlet.
 4. `runtime.resume(store, id)`. The item is due at once, with its failures
    cleared. It returns `Obsolete` if the item is not paused any more.
+5. If one cause has paused many, `runtime.resume_all(store, reason)` resumes all
+   that have exactly this reason, as `quarantined` gives it, and returns how
+   many. It goes once through the queue, 500 items in a transaction, beside
+   workers and callers. It may be stopped and run again. An item whose cause is
+   still there is paused again at its third failure. Do not use it for `copied`:
+   the original [sends those](#a-copy-beside-the-original).
 
 A turn that arms the same deadline slot again replaces a paused item, and
 `disarm` deletes it. There is no call to discard an item that can never be
@@ -706,15 +746,24 @@ What the worker does with a fault of the other context:
 | Fault there | The item | Because |
 | --- | --- | --- |
 | `Busy`, `Uncertain`, a lost connection, a database short of resources or shutting down | waits | a later try can succeed |
+| `Standby`: the address leads to a server that takes no writes | waits | in a failover this lasts for seconds, until the standby is promoted or the address leads to the new server |
 | `SchemaChanged` | waits | that context is being released, or this node has the old code for it. The new code clears it. |
 | Any other, such as `Storage("42501")` or `ReusedId` | is paused at the third try | somebody has to repair it |
 
-**A receiver that stays at another release is not in the quarantine.** The
-sender's work waits for as long as it lasts, with pauses of up to 10 seconds.
-It shows as deliveries that end with `Failed("retry later")` again and again for
-the same `work`, as calls of the other context's store that end with
-`SchemaChanged` if you observe that store, and in the backlog, where
-`now - oldest_due` grows. Alert on both. Replace the node when the other context has been released.
+`Standby` is told by where a fault comes from, not only by its code. SQLSTATE
+`0A000` or `25006` when a turn begins, or `25006` at its first write, is a
+standby. The same codes from a query of a port are not: that server had already
+taken a write. They are counted.
+
+**What waits is not in the quarantine**, however long it lasts. That is so for a
+receiver that stays at another release, a database that is missing or was changed
+by hand (`SchemaChanged` too), and an address that stays on a standby. The
+sender's work waits, with pauses of up to 10 seconds, and nothing else waits
+with it. `runtime.queues` shows it: `late` and `now - oldest` of that outlet
+grow, and `reason` names the fault. In events it is deliveries that end with
+`Failed("retry later")` again and again for the same `work`. Alert on the age.
+`backlog` counts such an item as `due` only between its pauses, so do not take
+that number for it. If the other context has been released, replace the node.
 
 #### Replies that were owed
 

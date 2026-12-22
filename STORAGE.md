@@ -361,6 +361,94 @@ instance owes; the others are those of `Accept`, for the command that ends it.
 - **A constraint can refuse a settlement.** With `Unless` around `Settle`, a
   broken constraint settles nothing, and the instance owes as before.
 
+### A listener more, and one less
+
+An outlet has one receiver. So each listener gets an outlet of its own, and the
+worker serves each apart: one that is stopped, slow or new holds up no other. The
+examples are from [`past_check.gleam`](test/past_check.gleam), where a shop tells
+other contexts of its sales.
+
+**To add one:**
+
+1. Release the listener first, with its tables. Its rule must take what it
+   already knows as a repeat and refuse it, by a key of the domain: it can hear
+   of one sale as it happens and again as part of the past.
+2. Declare the outlet, publish to it from `react`, and link it to
+   `runtime.unopened(definition, pool)`. That
+   [only adds](OPERATIONS.md#a-release-that-only-adds), but `react` has another
+   result, so raise [`context.rules`](#when-only-a-rule-changes).
+3. Wait until the last old node has stopped. An old node does not know the
+   outlet, so what it decides goes past the new listener.
+4. Send the past. It includes what the old nodes did.
+
+**To send it the past**, take the rows of your own table, not the messages of
+that time. Folio keeps no log to read again, and the rows say what holds now. A
+workflow loads one row and publishes it to the outlet that the command names:
+
+```gleam
+decide: fn(sold, _, command: #(String, String), _) {
+  case sold, list.key_find(outlets, command.0) {
+    Some(total), Ok(_) -> workflow.Accept(Nil, total)
+    _, _ -> workflow.Refuse(Nil)
+  }
+},
+```
+
+A command of the application goes through the table and submits one for each
+row. The message ID is made of the listener and the row, so it may be stopped
+and run again:
+
+```gleam
+fn send_past(shop: Shop, store: Store(Postgres), to: String, after: String) {
+  let assert Ok(page) =
+    runtime.read(store, fn(db) {
+      use conn <- port.rows(db)
+      pog.query("SELECT id FROM sales WHERE id > $1 ORDER BY id LIMIT 100")
+      |> pog.parameter(pog.text(after))
+      |> pog.returning(d.at([0], d.string))
+      |> pog.execute(conn)
+    })
+  list.each(page, fn(sale) {
+    insist(store, "past " <> to <> " " <> sale, shop.tell, #(to, sale))
+  })
+  case list.last(page) {
+    Ok(last) -> send_past(shop, store, to, last)
+    Error(Nil) -> Nil
+  }
+}
+```
+
+- The past and the present mix. **There is no order**: a row can arrive after a
+  later message about the same thing. If rows change, send their version too, and
+  let the listener refuse an older one.
+- The past waits in the same outlet as the present, and delays it for this
+  listener only. `runtime.queues` shows how much is left.
+- Sending it a second time under the same IDs sends nothing. For a listener that
+  lost its data use other IDs, such as `past 2 …`.
+
+**To remove one**, take two releases:
+
+1. Stop publishing to it, and keep the outlet and its link. Raise
+   `context.rules`.
+2. When the last old node has stopped and nothing waits in the outlet, paused
+   items included, remove the outlet:
+
+```gleam
+fn drained(store: Store(Postgres), name: String) -> Bool {
+  let assert Ok(queues) = runtime.queues(store)
+  list.all(queues, fn(queued) {
+    queued.pending == 0
+    || { queued.queue != Outlet(name) && queued.queue != Unserved(name) }
+  })
+}
+```
+
+What is left when an outlet is removed too early is not lost, but no worker of
+that release delivers it. `runtime.queues` shows it as `Unserved(name)`. Deploy a
+release that has the outlet, or delete the rows as the owner. If the listener is
+gone for good, connect a receiver that answers `Ok(Nil)` in the first release:
+its items are then done without it.
+
 ### Two deployments, one receiver
 
 Several deployments of one context may send to one receiver. An example is one

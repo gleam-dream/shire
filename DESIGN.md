@@ -134,7 +134,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | --- | --- | --- |
 | Compiler | A workflow with no port, or with a port of another backend, command, state, facts or change. A definition opened on the wrong store. A wrong command, key or answer type. A receiver that answers with a `Fault`. A `load` or `runtime.read` that uses `wrote` or `each`, and a transaction opened on a port's handle. | Does not compile. `scripts/rejections` checks invalid programs, each for its message. |
 | `context.build` | A bad or duplicate name, an address with no workflow, a workflow for an address of another builder, an empty context | A `Problem`, and no definition |
-| `runtime.open` | The schema is missing or does not match | `SchemaChanged`; without a connection, `Busy` |
+| `runtime.open`, or the first call of a store from `runtime.unopened` | The schema is missing or does not match | `SchemaChanged`; without a connection, `Busy` |
 | `runtime.open` | The pool started before the application `folio`, or another module took its [integer types](STORAGE.md#integers) | `Internal(reason)`, which says what to do |
 | Every call of a store | A release or another Folio engine was applied | `SchemaChanged` |
 | Input | An empty ID; an ID, key or slot over 512 bytes; a NUL character anywhere in a command; a due time outside 0 to 2^63−1; a value that does not survive its codec | `Invalid` |
@@ -146,6 +146,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Decision | `Refuse(reason)` | `Refused(reason)`, **recorded** |
 | Contention | Serialization failures, deadlocks or lock waits until the [limit](#the-limit-of-a-call) | `Busy` |
 | Connection | None to be had, or lost before COMMIT was sent, until the limit. An exception in the driver counts as a lost connection. | `Busy` |
+| Connection | It leads to a server that takes no writes, seen before the application's code has run | `Standby`. The connection is closed, so that the next one looks the address up again. |
 | Connection | Lost, or the limit reached, while COMMIT was outstanding | `Uncertain`: **perhaps recorded** |
 | Admission | Too many callers, or no place until the limit | `Busy` |
 | Delivery | A ticket of another store; too early; replaced, cancelled or paused; no receiver; not acknowledged | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged` |
@@ -164,6 +165,7 @@ commits.
 | `Ok(#(store, Owed))` | Say that the obligation is recorded. `runtime.settlement` tells what became of it. |
 | `Ok(#(store, Refused(reason)))` | Return the refusal. A new attempt needs a new ID. |
 | `Error(Busy)` | The store has tried for the whole limit. Say that the request was not done, or send the same ID and command again later. |
+| `Error(Standby)` | As after `Busy`. If it lasts, the address of the database is wrong. |
 | `Error(Uncertain)` | Send the identical command under the same ID to learn the outcome. |
 | `Error(ReusedId)` | Find out why two requests share an ID. Never change a command on a retry. |
 | `Error(Erased)` | Stop sending it. It was decided once, and what it came to is gone. |
@@ -348,11 +350,21 @@ back to the oldest item.
 sees its items in due order, but a postponed item can be overtaken by later
 items of the same instance.
 
-Pages do not overlap. For each other context that may owe it a reply the worker
-has a loop of its own, so that one which does not answer holds up nothing else. A page that dies is reported as `PageLost`, and its items
-stay pending. After a failed poll, also for `SchemaChanged`, the worker tries
-again with a pause that doubles up to 30 seconds. Several workers, on one VM or
-many, may serve one schema.
+**One listener holds up no other.** A page waits for its slowest item. So the
+worker has one loop for the context's own work, one for each outlet, and one for
+each other context that may owe it a reply. Each has its own pages, its own way
+back to the oldest item, and its own pauses. What they share is the machine, the
+sender's 16 places and pool, and the 8 seconds in which a worker stops. While a
+receiver is called, its delivery holds no place and no connection of the sender.
+
+Within one outlet an item that keeps failing holds its page for as long as it
+takes, at most about 5 seconds. Then it is postponed, and the pages behind it go
+on.
+
+A page that dies is reported as `PageLost`, and its items stay pending. Its loop
+goes on after a second, and the others do not notice. After a failed poll, also
+for `SchemaChanged`, a loop tries again with a pause that doubles up to 30
+seconds. Several workers, on one VM or many, may serve one schema.
 
 [OPERATIONS.md](OPERATIONS.md#quarantine-and-repair) says which failures are
 postponed, which are counted, and when an item is paused.
@@ -425,6 +437,12 @@ A fault of the other context is its answer, `Unacknowledged`: postponed if a
 later attempt can clear it, and counted otherwise
 ([OPERATIONS.md](OPERATIONS.md#links)). A fault in the reply's turn is the
 sending context's own. A mapping function that raises is `CallbackFailed`.
+
+A link needs no answer from the other context to be made. With
+`runtime.unopened` that context's store makes the checks of `open` in its first
+call, before anything runs there, and again in the next call after a failure. So
+a sender starts and serves its other listeners while one is away or at another
+release. A link between the wrong definitions is refused at once.
 
 PostgreSQL and the simulation take the steps, the mappings and the IDs from the
 same code.
@@ -508,8 +526,12 @@ at `REPEATABLE READ`, and the message runs a second time.
   34 of 500 explored schedules a cancellation overtook its confirmation, and
   every rule held. The sign to build ordered streams is a consumer that reads another
   context's changes one after another.
-- Work for a context that stays at another release waits for as long as that
-  lasts. It is never quarantined.
+- Work for a context that stays at another release, or whose address stays on a
+  standby, waits for as long as that lasts. It is never quarantined.
+  `runtime.queues` shows it with its reason.
+- An outlet has one receiver.
+- A node that cannot reach a listener, or has old code for it, postpones items
+  that another node could have delivered at once.
 - Every new revision interrupts service until the new nodes run.
 - `folio_journal` and `folio_instances` grow without bound, unless the
   application erases by age and then forgets.

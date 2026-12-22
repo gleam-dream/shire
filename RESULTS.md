@@ -34,6 +34,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Events | `test/telemetry_check.gleam`, `observed_cost`, `measures` in `examples/src/` | See [FAILURES.md](FAILURES.md). The parts of a call's time are the whole call. 200 items make fewer than ten series of a metric. |
 | Links | `test/link_check.gleam` | Between two contexts on PostgreSQL: answers, refusals, `Owe`, faults on either side, a release of the other context, one connection for both, and two deployments with one receiver. |
 | Owed answers | `test/owing_test.gleam`; `reply_check`, `named_check`, `owing_check` (part `obligations`), `reply_wait` | One settlement ends all that an instance owes, and each asker hears of it once: two requests of one desk, one of another deployment, and a caller. Also in a race during which the server stops. See [FAILURES.md](FAILURES.md). |
+| Listeners | `test/apart_check.gleam`, `behind_check.gleam`, `past_check.gleam`, `standby_check.gleam` (parts `listeners` and `unguarded`) | One that is stopped, slow, failing, on a standby, away at the start or a release ahead holds up nothing else, pauses nothing that can pass, and is named with its reason. One call resumes 1,200 items paused for one reason and leaves the others. A listener is added, sent the past and removed. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
 | Erasure | `test/erase_check.gleam` (parts `erasure` and `planted`); `ledger_erasure`, `reservations_erasure` in the consumers | A person is in no table after it, and what is not over is listed and kept: pending work, open requests and replies not taken. Rows of an adopted installation go too, and a detached copy has its own. The four rights it needs. One that was ended between two pages is finished by the next call. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
 | Copies | `test/copy_check.gleam` | Two deployments, a restored database and a detached copy each send under the right IDs. A copy that is not detached sends its original's message. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice, also to compare, and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
@@ -181,6 +182,39 @@ with overlapping transfers, each request sent twice.
 third of a second, so it is about the third slowest of them. Before the journal's key
 [began with a number](DESIGN.md#folios-tables), 64 keys with IDs in order took
 33.8 ms (p50), and the other caller's p95 was 34.4.
+
+### One sender and its listeners
+
+A sender and three listeners on one server, two over `link.forward` and one over
+`link.request`. The version before had one loop for everything
+that a worker delivers; now each outlet has its own. Two runs of each, by turns,
+on a machine with other work:
+
+| | One loop | A loop for each outlet |
+| --- | ---: | ---: |
+| 4,000 events to one outlet | 4.9 to 5.4 s | 4.8 to 5.3 s |
+| 4,000 events to three outlets each | 12.1 to 15.6 s | 8.2 to 8.7 s |
+| Connections in use meanwhile, over the sender's pool and three listeners' | 17 | 37 |
+| Another caller of the sender meanwhile, p50 / p95 / p99 ms | 0.6 to 1.1 / 2.1 to 4.2 / 3.5 to 7.0 | 0.9 / 4.1 to 4.9 / 8.3 to 9.9 |
+| Polls a second of an idle worker, with a poll of 50 ms | 19 | 72 to 76 |
+
+Four runs of each, one after another without a worker, found no difference for
+a submit (p50 489 to 636 µs before and 441 to 639 after) or one delivery over a
+link (1.4 to 1.9 ms, and 1.5 to 2.0 ms).
+
+**An idle worker polls once for each loop.** A poll walks past what waits for
+others: beside 20,000 due items of another outlet one took 5 to 9 ms, and beside
+200,000 13 to 23 ms, before as after. With many outlets and a long backlog give
+the worker a longer `poll_ms`.
+
+With one listener in trouble, what the others got of 100 events sent in 5
+seconds (`test/apart_check.gleam`):
+
+| The listener | One loop | A loop for each outlet |
+| --- | --- | --- |
+| stopped, with 2,000 events waiting | none in 15 s | 100, the last after 30 ms |
+| takes 1 s for a turn, with 400 waiting | none in 15 s | 100, the last after 27 ms |
+| fails 20 events each time after 2 s | 38 in 15 s, up to 13 s late | 100, the last after 27 to 68 ms |
 
 ### Beside a flood
 
