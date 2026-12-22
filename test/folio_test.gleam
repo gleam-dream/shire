@@ -474,6 +474,9 @@ pub fn document_timer_test() -> Nil {
     runtime.replay_delivery(done, runtime.id(ticket))
   let assert Ok(runtime.Reproduced) = runtime.replay(done, "one")
   let assert Ok(runtime.Reproduced) = runtime.replay(done, "two")
+  // A receipt of a submission is not one of a delivery, whatever the ID.
+  let assert Ok(runtime.NotRecorded) =
+    runtime.replay_delivery(done, "input:one")
   Nil
 }
 

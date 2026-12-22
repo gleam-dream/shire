@@ -39,7 +39,11 @@ the top of [`folio/port`](src/folio/port.gleam); read them first.
   [names it](#a-rule-that-every-writer-must-keep). Put a `CHECK` or a foreign key
   behind each rule that SQL can state: it catches the writer that forgot.
 - **Pin a fact that another program changes** with `SELECT … FOR SHARE` in
-  `load`, through `port.locking(db)`. A row that is there then cannot change until
+  `load`, through `port.locking(db)`. **A port that locks in `load` without it
+  still accepts, and fails when it refuses**, so look for `FOR SHARE` and
+  `FOR UPDATE` when you upgrade. Call it for that one query, not for the whole of
+  `load`, and lock with one statement in it: a SQL function that locks with two
+  counts as one that wrote. A row that is there then cannot change until
   the turn commits. A row that is missing can still appear: for that the other
   program must write in a serializable transaction, or through a workflow. The application
   role needs `UPDATE` on that table. `examples/src/booking.gleam` pins a room
@@ -100,7 +104,7 @@ Some mistakes the transaction cannot repair:
 | --- | --- |
 | A query function uses its connection for more than one query, and commits or rolls back with a nested `pog.transaction` | The turn ends with `Port(reason)` and leaves no receipt, claim or queued work. **What that function writes afterwards commits by itself and stays**, unless the [pool is read-only by default](OPERATIONS.md#a-pool-that-only-turns-can-write-through). |
 | It changes the session with `SELECT set_config(…, false)` or `SELECT pg_advisory_lock(…)::text` | Not detected. The setting or the lock stays on the pool's connection. |
-| `load` writes in a query that returns every row it wrote | A turn that refuses ends with `Port(reason)`, and nothing stays. One that accepts keeps the write: only `runtime.checked` finds it, in a test. Not detected in a query through `port.locking`. |
+| `load` writes in a query that returns every row it wrote | A turn that refuses ends with `Port(reason)`, and nothing stays. One that accepts keeps the write: only `runtime.checked` finds it, in a test. Each query through `port.locking` hides one write, there or elsewhere in the same `load`. |
 | A port keeps a handle and uses it later | It raises. A handle works only in the call of `load` or `save` that was given it. |
 | It uses another connection | Not prevented. On a pool of one connection the turn is `Busy`, so test on one. |
 | `decide` relies on a fact that `load` did not read | Not detected. Only a [race test](#a-race-test) shows it. |

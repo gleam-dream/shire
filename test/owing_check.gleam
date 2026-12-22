@@ -484,8 +484,10 @@ fn race(w: World, prefix: String, meanwhile: fn(Nil) -> Nil) -> Nil {
     <> int.to_string(cases - list.length(raced))
     <> " ended as they had to, a third each way; one result each, and the desk was told it once",
   )
-  // Whoever came first: a machine may be so busy that it is always the same.
-  let assert True = a + c + e == list.length(raced)
+  // It was a race: no way of ending had all of it.
+  let assert True =
+    int.max(a, int.max(c, e)) < list.length(raced)
+    && a + c + e == list.length(raced)
   Nil
 }
 

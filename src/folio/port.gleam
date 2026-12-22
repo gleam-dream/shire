@@ -147,8 +147,10 @@ pub fn recorded(
 ///
 ///     port.one(port.locking(db), sql.pinned_room(_, name))
 ///
-/// PostgreSQL counts a lock as a write, so without this the turn ends as one
-/// whose `load` wrote. Nothing notices a query that writes through this handle.
+/// PostgreSQL counts a lock as a write, so without this a turn that refuses ends
+/// as one whose `load` wrote. Each query through this handle may count as one
+/// write. So give it to that query alone, which may lock with one statement, and
+/// know that a write in its place, here or elsewhere in `load`, is not noticed.
 pub fn locking(db: Db(Reading)) -> Db(Reading) {
   port.locking(db)
 }
