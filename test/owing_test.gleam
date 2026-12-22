@@ -2,6 +2,7 @@
 //// order of deliveries, losses and clocks that the seeds find.
 
 import folio/error
+import folio/port.{type Memory}
 import folio/runtime.{type Store, Accepted, Owed, Refused, Reproduced, Settled}
 import folio/schedule.{Advance, Cut, Deliver, Settle, Submit}
 import folio/simulation
@@ -17,7 +18,11 @@ type World {
 }
 
 fn office(rule: Rule) {
-  let office = owing.office(owing.case_memory(), rule)
+  office_over(owing.case_memory(), rule)
+}
+
+fn office_over(port: owing.CasePort(Memory(Rows)), rule: Rule) {
+  let office = owing.office(port, rule)
   #(office, runtime.checked(runtime.memory(office.definition, dict.new())))
 }
 
@@ -31,7 +36,11 @@ fn agree(w: World) -> Result(Nil, String) {
 }
 
 fn simulated(rule: Rule) {
-  let #(office, cases) = office(rule)
+  simulated_over(owing.case_memory(), rule)
+}
+
+fn simulated_over(port: owing.CasePort(Memory(Rows)), rule: Rule) {
+  let #(office, cases) = office_over(port, rule)
   let desk = owing.desk(owing.told_memory())
   let told = runtime.memory(desk.definition, dict.new())
   let assert Ok(sim) =
@@ -50,6 +59,7 @@ fn simulated(rule: Rule) {
         simulation.call("approve", office.cases, Approve("a")),
         simulation.call("cancel", office.cases, Cancel("a")),
         simulation.call("cancel b", office.cases, Cancel("b")),
+        simulation.call("approve b", office.cases, Approve("b")),
       ],
       always: agree,
       idle: fn(_) { Ok(Nil) },
@@ -172,4 +182,41 @@ pub fn several_test() {
   assert runtime.settlement(s, "1", app.cases) == ended
   assert runtime.settlement(s, "2", app.cases) == ended
   assert runtime.settlement(s, "3", app.cases) == Ok(Some(runtime.Open))
+}
+
+/// A settlement whose save breaks a constraint that the decision names is a
+/// refusal like any other: the instance owes as before, and its deadline stays.
+pub fn named_constraint_test() {
+  let #(app, s) = office_over(owing.limited_memory(), owing.limited)
+  let assert Ok(#(s, Owed)) = runtime.submit(s, "1", app.cases, Open("a", 10))
+  let assert Ok(#(s, Owed)) = runtime.submit(s, "2", app.cases, Open("b", 10))
+  let assert Ok(#(s, Accepted(_))) =
+    runtime.submit(s, "yes", app.cases, Approve("a"))
+  let assert Ok(#(s, Refused("another"))) =
+    runtime.submit(s, "no", app.cases, Approve("b"))
+  assert runtime.replay(s, "no") == Ok(Reproduced)
+  assert runtime.settlement(s, "2", app.cases) == Ok(Some(runtime.Open))
+  assert dict.get(runtime.data(s), "b") == Ok(["open"])
+  let assert Ok(s) = runtime.at(s, 10)
+  let assert Ok([expiry]) = runtime.ready(s, 10)
+  let assert Ok(#(s, _)) = runtime.deliver(s, expiry)
+  assert runtime.settlement(s, "2", app.cases)
+    == Ok(Some(Settled(Error("expired"))))
+}
+
+/// Over a link, whoever asked hears of the settlement that came, and never of
+/// the one that the table refused.
+pub fn named_constraint_every_order_test() {
+  let sim = simulated_over(owing.limited_memory(), owing.limited)
+  let refused =
+    int.range(0, 300, 0, fn(refused, seed) {
+      let assert Ok(run) = simulation.explore(sim, seed, 30)
+      let both = dict.values(run.world.cases)
+      assert list.count(both, fn(status) { status == ["approved"] }) <= 1
+      refused
+      + list.count(run.trace, fn(frame) {
+        list.any(frame.commits, fn(c) { c.outcome == "refused \"another\"" })
+      })
+    })
+  assert refused > 10
 }

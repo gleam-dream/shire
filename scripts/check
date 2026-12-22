@@ -67,6 +67,7 @@ part_obligations() {
     exit 1
   fi
   grep "^postgres:" "$tmp/reply.log"
+  gleam run -m named_check
   gleam run -m owing_check > "$tmp/owing.log" 2>&1 & race=$!
   while kill -0 "$race" 2> /dev/null; do
     if [[ -f "$tmp/crash.ready" ]]; then

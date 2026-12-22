@@ -70,6 +70,29 @@ pub fn shared(status: Option(String), command: Command) {
   }
 }
 
+/// One case may be approved, and the decision does not look for another. The
+/// table refuses a second one, and then nothing is settled.
+pub fn limited(status: Option(String), command: Command) {
+  case command {
+    Approve(_) ->
+      rule(status, command)
+      |> workflow.Unless(constraint: "one_approval", refusal: "another")
+    _ -> rule(status, command)
+  }
+}
+
+pub const one_approval =
+  "CREATE UNIQUE INDEX one_approval ON office.cases (status) WHERE status = 'approved'"
+
+/// `case_memory` with that rule of the table.
+pub fn limited_memory() -> CasePort(Memory(Rows)) {
+  use rows <- port.constrained(case_memory())
+  case list.count(dict.values(rows), fn(s) { s == ["approved"] }) > 1 {
+    True -> Error("one_approval")
+    False -> Ok(Nil)
+  }
+}
+
 /// WRONG ON PURPOSE: the first to look at the state is not asked for it.
 pub fn blind(status: Option(String), command: Command) {
   case command {
@@ -247,6 +270,11 @@ pub const told_table =
   "CREATE TABLE desk.told (n bigint GENERATED ALWAYS AS IDENTITY, id text NOT NULL, told text NOT NULL)"
 
 pub fn case_postgres() -> CasePort(Postgres) {
+  case_postgres_with(fn(_) { Nil })
+}
+
+/// `loaded` runs in every attempt, after the status is read.
+pub fn case_postgres_with(loaded: fn(Command) -> Nil) -> CasePort(Postgres) {
   port.postgres(
     load: fn(db, c: Command) {
       use status <- result.map(
@@ -256,6 +284,7 @@ pub fn case_postgres() -> CasePort(Postgres) {
           c.id,
         )),
       )
+      loaded(c)
       #(status, Nil)
     },
     save: fn(db, s) {
