@@ -24,7 +24,12 @@ pub fn main() -> Nil {
     let from = host.millis()
     let assert Ok(scenario) =
       list.key_find(
-        [#("shared", shared), #("killed", killed), #("release", release)],
+        [
+          #("shared", shared),
+          #("killed", killed),
+          #("release", release),
+          #("cut", cut),
+        ],
         name,
       )
       as name
@@ -317,4 +322,165 @@ fn adding(admin) -> Nil {
       ),
     ]),
   )
+}
+
+// --- The network between a node and the database is cut ---------------------
+
+/// What one submission may take beyond its limit.
+const slack = 200
+
+fn cut(admin: pog.Connection) -> Nil {
+  let db = open(admin, "cut")
+  let a = host.ready("cut-a", "cut", "first")
+  let b = host.ready("cut-b", "cut", "first")
+  on([b], "work")
+
+  // Before the turn.
+  host.cut(a)
+  let answer = submitted(a, "early", "x", 2000)
+  holds(
+    "cut before the turn: " <> answer.0,
+    list.flatten([
+      ends(answer, "Busy", 2000),
+      verdict.expect(
+        "receipts",
+        verdict.number(db, verdict.receipt("early")),
+        0,
+      ),
+      ends(submitted(b, "beside", "y", 2000), "1", 2000),
+    ]),
+  )
+  host.heal(a)
+  settles(a, "early", "x", "1")
+
+  // In the turn: its row is written, and its receipt is not.
+  let answer = {
+    host.tell(a, "hold turn")
+    host.tell(a, "submit middle x 2000")
+    let _ = host.until(a, "held turn", 5000)
+    host.cut(a)
+    host.tell(a, "hold none")
+    answered(a, "middle")
+  }
+  holds(
+    "cut after the turn had saved: " <> answer.0,
+    list.append(
+      ends(answer, "Busy", 2000),
+      verdict.expect(
+        "receipts",
+        verdict.number(db, verdict.receipt("middle")),
+        0,
+      ),
+    ),
+  )
+  host.heal(a)
+  settles(a, "middle", "x", "2")
+
+  // While PostgreSQL commits. Nothing else runs, or a conflict may end it.
+  verdict.idle(db, 10_000)
+  list.each(desk.slow_commit, install.execute(db, _))
+  let committed = cut_at_commit(db, a, "late", "x")
+  verdict.waits(db, verdict.receipt("late"), 1, 5000)
+  let refused = cut_at_commit(db, a, "never", "z")
+  verdict.waits(db, committing, 0, 5000)
+  holds(
+    "cut during a COMMIT that went through: "
+      <> committed.0
+      <> "; and during one that PostgreSQL refused: "
+      <> refused.0,
+    list.flatten([
+      ends(committed, "Uncertain", 3000),
+      ends(refused, "Uncertain", 3000),
+      verdict.expect("receipts", verdict.number(db, verdict.receipt("late")), 1),
+      verdict.expect(
+        "receipts",
+        verdict.number(db, verdict.receipt("never")),
+        0,
+      ),
+    ]),
+  )
+  install.execute(db, "DROP TRIGGER slow ON desk.accounts")
+  settles(a, "late", "x", "3")
+  settles(a, "never", "z", "1")
+  verdict.idle(db, 10_000)
+  holds("each of the five IDs was settled once", verdict.settled(db, 5, 1))
+  let _ = submitted(a, "late-again", "x", 5000)
+  control(
+    "a caller that takes a new ID after Uncertain",
+    verdict.credited(db, 5, 1),
+  )
+  over([a, b])
+}
+
+/// Submit, lose the network once PostgreSQL is at the COMMIT, and have it back
+/// when the call has answered.
+fn cut_at_commit(db, on: host.Host, id: String, account: String) {
+  host.tell(on, "submit " <> id <> " " <> account <> " 3000")
+  verdict.waits(db, committing, 1, 5000)
+  host.cut(on)
+  let answer = answered(on, id)
+  host.heal(on)
+  answer
+}
+
+const committing =
+  "SELECT count(*) FROM pg_stat_activity
+  WHERE datname = current_database() AND wait_event = 'PgSleep' AND query ILIKE 'commit%'"
+
+/// Submit once, and give the whole line, the answer and how long it took.
+fn submitted(on: host.Host, id: String, account: String, ms: Int) {
+  host.tell(on, "submit " <> id <> " " <> account <> " " <> int.to_string(ms))
+  answered(on, id)
+}
+
+fn answered(on: host.Host, id: String) -> #(String, String, Int) {
+  let line = host.until(on, "answer " <> id <> " ", 30_000)
+  let assert ["answer", _, ms, ..answer] = string.split(line, " ")
+  let assert Ok(ms) = int.parse(ms)
+  let answer = string.join(answer, " ")
+  #(answer <> " after " <> int.to_string(ms) <> " ms", answer, ms)
+}
+
+fn ends(
+  answer: #(String, String, Int),
+  wanted: String,
+  limit: Int,
+) -> List(String) {
+  case answer.1 == wanted && answer.2 <= limit + slack {
+    True -> []
+    False -> [
+      answer.0
+      <> ", not "
+      <> wanted
+      <> " within "
+      <> int.to_string(limit + slack)
+      <> " ms",
+    ]
+  }
+}
+
+/// The same ID again, once the network is whole, until it is settled.
+fn settles(on: host.Host, id: String, account: String, wanted: String) -> Nil {
+  let from = host.millis()
+  let answer = settle(on, id, account, from + 60_000)
+  holds(
+    "sent again, "
+      <> id
+      <> " was settled "
+      <> int.to_string(host.millis() - from)
+      <> " ms after the network was whole",
+    ends(answer, wanted, 10_000),
+  )
+}
+
+fn settle(on: host.Host, id, account, by: Int) {
+  let answer = submitted(on, id, account, 5000)
+  case answer.1 {
+    "Busy" | "Uncertain" ->
+      case host.millis() < by {
+        True -> settle(on, id, account, by)
+        False -> answer
+      }
+    _ -> answer
+  }
 }

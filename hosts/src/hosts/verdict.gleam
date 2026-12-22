@@ -59,6 +59,11 @@ pub fn settled(db: pog.Connection, count: Int, unit: Int) -> List(String) {
   ])
 }
 
+/// Counts the receipt of a message ID.
+pub fn receipt(id: String) -> String {
+  "SELECT count(*) FROM desk.folio_journal WHERE id = 'input:" <> id <> "'"
+}
+
 /// Wait until the workers have done everything, or for `ms`.
 pub fn idle(db: pog.Connection, ms: Int) -> Nil {
   waits(db, "SELECT count(*) FROM desk.folio_pending", 0, ms)

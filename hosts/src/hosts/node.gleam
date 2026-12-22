@@ -8,8 +8,8 @@
 ////                                 settled: `settled <id> <answer>`, and last
 ////                                 `loaded <prefix> <what it met>`
 ////     submit <id> <account> <ms>  submit once: `answer <id> <ms> <answer>`
-////     hold <turn | call | none>   stop where the next turn has saved, or
-////                                 where the receiver was called: `held …`
+////     hold <turn | call | none>   stop where a turn has saved, or where the
+////                                 receiver was called: `held …`
 
 import folio/error
 import folio/port.{type Postgres}
@@ -88,12 +88,22 @@ fn open(desk: Desk, pool, waited: Bool) -> runtime.Store(Postgres) {
   }
 }
 
-/// Stop here for longer than any scenario lasts, if the judge said so.
+/// Stop here until the judge says otherwise, if it said so.
 fn held(where: String, what: String) -> Nil {
   case get("hold", "none") == where {
     True -> {
       io.println("held " <> where <> " " <> what)
-      process.sleep(600_000)
+      released(where)
+    }
+    False -> Nil
+  }
+}
+
+fn released(where: String) -> Nil {
+  case get("hold", "none") == where {
+    True -> {
+      process.sleep(5)
+      released(where)
     }
     False -> Nil
   }

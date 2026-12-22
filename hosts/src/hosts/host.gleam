@@ -54,8 +54,7 @@ pub fn tell(host: Host, line: String) -> Nil {
   tell_program(host.program, line)
 }
 
-/// Do something to the hosts: `scripts/hosts` says what there is.
-pub fn tool(arguments: List(String)) -> Nil {
+fn tool(arguments: List(String)) -> Nil {
   case run(env("HOSTS_TOOL"), arguments) {
     #(0, _) -> Nil
     #(status, said) ->
@@ -73,6 +72,16 @@ pub fn tool(arguments: List(String)) -> Nil {
 pub fn kill(host: Host) -> Nil {
   tool(["kill", host.name])
   gone(host, millis() + 10_000)
+}
+
+/// From now on every packet between the node and the database is lost, and
+/// nobody is told.
+pub fn cut(host: Host) -> Nil {
+  tool(["cut", host.name])
+}
+
+pub fn heal(host: Host) -> Nil {
+  tool(["heal", host.name])
 }
 
 fn gone(host: Host, by: Int) -> Nil {

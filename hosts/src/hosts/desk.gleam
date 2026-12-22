@@ -168,6 +168,19 @@ pub const thanks_table =
 /// What the release `second` does to them.
 pub const to_hundredths = "UPDATE desk.accounts SET balance = balance * 100"
 
+/// From now on COMMIT takes two seconds after a balance was written, and that of
+/// the account `z` then fails, as one that meets a conflict does.
+pub const slow_commit = [
+  "CREATE FUNCTION desk.slow() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      PERFORM pg_sleep(2);
+      IF NEW.id = 'z' THEN RAISE serialization_failure; END IF;
+      RETURN NULL;
+    END $$",
+  "CREATE CONSTRAINT TRIGGER slow AFTER INSERT OR UPDATE ON desk.accounts
+    DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION desk.slow()",
+]
+
 /// The tables of a receiver that no turn writes. It remembers the IDs, and
 /// `calls` holds how often it was called.
 pub const outside = [
