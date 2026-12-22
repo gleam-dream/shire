@@ -40,6 +40,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Owed answers | `test/owing_test.gleam`; `reply_check`, `named_check`, `owing_check` (part `obligations`), `reply_wait` | One settlement ends all that an instance owes, and each asker hears of it once: two requests of one desk, one of another deployment, and a caller. Also in a race during which the server stops. See [FAILURES.md](FAILURES.md). |
 | Listeners | `test/apart_check.gleam`, `behind_check.gleam`, `past_check.gleam`, `standby_check.gleam` (parts `listeners` and `unguarded`) | One that is stopped, slow, failing, on a standby, away at the start or a release ahead holds up nothing else, pauses nothing that can pass, and is named with its reason. One call resumes 1,200 items paused for one reason and leaves the others. A listener is added, sent the past and removed. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
 | Announced events | `test/event_test.gleam`, `event_check.gleam`, `event_crash.gleam`, `scripts/event_race`, `scripts/planted events` (parts `library`, `events`, `newcomer` and `unheard`); `examples/src/announced.gleam` | Each listener has each event once, under 300 simulated schedules and on PostgreSQL, also one that subscribes late, comes back, is renamed or is sent the past. The same event queues the same copies on both stores. The application's role can subscribe and not end. Thirteen guards are taken out one at a time, and the scenario for each fails. See [FAILURES.md](FAILURES.md). |
+| What follows a turn | `test/chains_test.gleam`, `chains_check.gleam`, `chains_crash.gleam`, `scripts/planted chains` (parts `library`, `chains` and `unchained`); `examples/src/ordered.gleam` | Messages that keep their order do so with several workers, behind one that is paused, discarded or held back in a copy, and when programs are killed. A chain without an end is paused, over a link too. A sender's receipt says that its delivery was refused. The simulation finds a rule that relies on an order it did not ask for. Twenty-one guards are taken out one at a time, and the scenario for each fails. See [FAILURES.md](FAILURES.md). |
 | Erasure | `test/erase_check.gleam` (parts `erasure` and `planted`); `ledger_erasure`, `reservations_erasure` in the consumers | A person is in no table after it, and what is not over is listed and kept: pending work, open requests and replies not taken. Rows of an adopted installation go too, and a detached copy has its own. The four rights it needs. One that was ended between two pages is finished by the next call. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
 | Copies | `test/copy_check.gleam` | Two deployments, a restored database and a detached copy each send under the right IDs. A copy that is not detached sends its original's message. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice, also to compare, and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
@@ -77,7 +78,8 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
   and IDs keep their meaning (`test/adoption.gleam`). It prints times, so it
   runs alone at the end;
 - what a worker's look for owed replies costs the other context
-  (`test/return_cost.gleam`);
+  (`test/return_cost.gleam`), and what an event and an order cost
+  (`test/event_cost.gleam`, `test/order_cost.gleam`);
 - 100,000 simulated schedules (`examples/src/qualify.gleam`).
 
 `scripts/release` runs that gate on a clone. Before it, an application outside
@@ -238,6 +240,31 @@ and 903, 1,167 and 1,170, 663 and 665, at a load of 20 to 23.
 
 A poll walks past copies that nobody takes: 0.8 ms beside none, 1.5 ms beside 10,000
 and 10 ms beside 100,000.
+
+### An order
+
+`test/order_cost.gleam`, one run at a load of 30 to 35. One worker took the three
+messages of 500 turns, twice each: 548 and 564 a second without an order, 573 and
+536 with one.
+
+A poll looks up each due message that waits for another one:
+
+| Messages that wait for a paused one | A poll of that queue, median |
+| ---: | ---: |
+| 0 | 0.45 ms |
+| 10,000 | 9.9 ms |
+| 100,000 | 112 ms |
+
+**A turn and a poll that have none of it cost what they did.** The version before and
+this one ran by turns, four times each, at a load of 32 to 59. The first run of the
+version before was disturbed and is left out:
+
+| Median, µs | Before | Now |
+| --- | ---: | ---: |
+| `submit` of a turn that sends one message | 589 to 614 | 522 to 667 |
+| Its delivery | 603 to 688 | 493 to 656 |
+| A poll of an empty queue | 512 to 546 | 505 to 569 |
+| A poll of 16 beside 100,000 that are due | 435 to 601 | 452 to 510 |
 
 ### Beside a flood
 

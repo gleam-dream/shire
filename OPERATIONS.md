@@ -200,14 +200,16 @@ gleam run -m folio/migration -- loans upgrade   # writes folio_loans_5
 
 1. Write it with the new Folio, and check it in as it is.
    `folio/migration -- check` fails as long as it is missing.
-2. Apply it. It adds the empty table `folio_subscriptions` and reads no row, so
-   its time does not depend on what the schema holds.
+2. Apply it. It adds the empty table `folio_subscriptions`, and three columns
+   and an index to `folio_pending`. What waits there goes on, without an order and at
+   the start of its chain. Its time does not depend on what the schema holds, but
+   for one pass over the queue.
 3. Grant the application role `SELECT` and `INSERT` on that table
    ([roles](#database-roles)). The grants on the view stay with it.
 4. Replace the nodes.
 
 Its down is refused while the table holds a subscription, because the older
-Folio would copy no event for it.
+Folio would copy no event for it, and while a message waits that keeps its order.
 
 ## Adopting an older Folio
 
@@ -610,10 +612,10 @@ IDs may sort as they like: the journal's key
 | Signal | Source | Watch for |
 | --- | --- | --- |
 | Backlog | `runtime.backlog(store)`: `pending` (all, including future and paused), `due` (can be delivered now), `paused`, `oldest_due` | `now - oldest_due` growing: delivery falls behind. `paused > 0`: see [quarantine](#quarantine-and-repair). |
-| The listener that is behind | `runtime.queues(store)`: for the context's own work, each outlet, each event to copy, each [subscriber](#subscribers), each reply not fetched, and each queue that this process does not serve (`Unserved`): `pending`, `late`, `paused`, `oldest`, `untaken`, and the `reason` that the oldest waits for | `now - oldest` or `late` of one queue growing. The reason `schema changed` or `standby` for longer than a release or a failover takes. Any `Unserved` that no newer node serves. |
+| The listener that is behind | `runtime.queues(store)`: for the context's own work, each outlet, each event to copy, each [subscriber](#subscribers), each reply not fetched, and each queue that this process does not serve (`Unserved`): `pending`, `late`, `paused`, `following`, `oldest`, `untaken`, and the `reason` that the oldest waits for | `now - oldest` or `late` of one queue growing. The reason `schema changed` or `standby` for longer than a release or a failover takes. Any `Unserved` that no newer node serves. The reason `waits for work:…`: see [below](#an-item-that-waits-for-another). |
 | A subscriber that nobody serves | `event.overview(store)`: `queued.untaken`, since when the next copy has been there to take | `now - untaken` over a time of your choice: see [subscribers](#subscribers). |
 | Quarantine | `runtime.quarantined(store, limit)`: ID, workflow, due time, failures and reason, no payload | Any entry. |
-| Calls | `Called` [events](#events): how each call ended, its attempts and conflicts, and where its time went | A steady rate of `Busy`, `Uncertain` or `Failed`. `Upkeep` that does not end with `Done`: the worker cannot poll. `Deliver` that fails again for one `work`. |
+| Calls | `Called` [events](#events): how each call ended, its attempts and conflicts, and where its time went | A steady rate of `Busy`, `Uncertain` or `Failed`. `Upkeep` that does not end with `Done`: the worker cannot poll. `Deliver` that fails again for one `work`. `Deliver` that ends `Refused` more often than you expect: see [below](#deliveries-that-were-refused). |
 | Lateness | `late` of a `Deliver`: from the due time to the start of its last transaction. For an outlet that includes the receiver's call. | A steady rise. |
 | An event that nobody hears | `Unheard` | Any, if somebody should listen. An import brings such events later. |
 | Worker | `WorkerStarted`, `PageLost`, `Quarantined`, `Dropped(n)` | Starts that repeat. Any `Quarantined`. `Dropped`: the observer was too slow, or not running, and `n` events are lost. |
@@ -700,7 +702,8 @@ A worker postpones an item that met a passing problem and does not count it:
 the other context is busy, on a standby or being released. The pause is a
 quarter of the item's lateness, between 100 ms and 10 seconds. While an item
 waits, later items of the same workflow instance can overtake it; in loaded runs
-20 to 39 did.
+20 to 39 did. Only messages of a rule that [asked for an
+order](STORAGE.md#messages-that-keep-their-order) cannot.
 
 Every other failure is counted. The item is tried again after 100 ms and after
 200 ms, and the third failure pauses it with a reason. The reason begins with
@@ -722,6 +725,7 @@ what Folio knows:
 | `reused id` | Another message has a receipt under this ID. This can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. Over a [link](#links) only the new ID helps, because the other context answers `rejected reused id`. |
 | `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`. Or the other context of a [link](#links) met a lasting fault, whose reason from this table follows: `rejected storage 42501`. `rejected erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
 | `erased` | The item's turn was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
+| `chain of more than 100 turns` | So many turns led to the item, one after the other, without a wait. It was paused before its first try: see [below](#a-chain-without-an-end). |
 | `copied` | The item waited in an outlet, or for a workflow that the definition in use did not have, when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
 
 A reason holds the names of your code and tables, SQLSTATEs and numbers of rows,
@@ -732,7 +736,8 @@ a receiver of your own: write no data of a person into `Rejected` or
 An item that an older Folio paused keeps its reason, such as `invalid`,
 `contract` or `callback`, and `resume_all` takes it.
 
-A paused item blocks nothing else. To repair it:
+A paused item blocks nothing else, except the messages that [follow
+it](#an-item-that-waits-for-another). To repair it:
 
 1. List the items: `runtime.quarantined(store, 100)`.
 2. Find the cause. The command is in the column `command` of
@@ -749,10 +754,79 @@ A paused item blocks nothing else. To repair it:
 
 A turn that arms the same deadline again replaces a paused item, and
 `disarm` deletes it. There is no call to discard an item that can never be
-read; delete its row from `folio_pending` as the owner.
+read; delete its row from `folio_pending` as the owner. What followed it then goes
+at once.
 
 A repair with SQL leaves no receipt. Prefer a workflow for corrections that
 belong to the domain.
+
+### An item that waits for another
+
+A rule can ask that its messages [keep their
+order](STORAGE.md#messages-that-keep-their-order). Then each waits until the one
+before it is gone from the queue. `runtime.queues` counts those that wait as
+`following`. If the oldest of a queue is one, its `reason` is `waits for ` with the
+ID of the item before it, which may be in another queue.
+
+Look for that ID in `runtime.quarantined`. If it is paused, repair and `resume` it,
+or delete its row: that is what holds back the others. If it is not, it is
+postponed, and its own queue says why. This lists what waits, and for what:
+
+```sql
+SELECT p.machine, p.id, b.machine AS before_machine, b.id AS before_id,
+  b.paused, b.failures, b.reason
+FROM folio_pending p CROSS JOIN LATERAL (SELECT * FROM folio_pending b
+  WHERE b.line = p.line AND b.place < p.place ORDER BY b.place LIMIT 1) b
+ORDER BY p.due, p.line, p.place;
+```
+
+Many that wait make each poll of their queue slower: 100,000 took it 0.11 s
+([RESULTS.md](RESULTS.md#an-order)).
+
+### A chain without an end
+
+A workflow that sends to itself, or two that send to each other, would keep the
+database busy for ever. So an item to which more than 100 turns led without a wait
+is paused, with the reason `chain of more than 100 turns`, and with the event
+`Quarantined`, whose fault is `long chain`. Nothing is lost.
+
+1. Look at what led there: `runtime.audit_delivery` of the items in the journal
+   with the latest times, or their `machine` in `folio_journal`. The same few names
+   come again and again.
+2. If the chain has no end, release a rule that has one, and delete the item. A
+   resumed item meets the new rule too.
+3. If it was an honest one, `resume` it, or all with `resume_all` and this reason.
+   It goes on for 100 turns more. Messages in an order are paused one after
+   another, so they may need it more than once. Then
+   [let it wait](STORAGE.md#a-chain-of-many-turns) at each step.
+
+A chain that arms a deadline a moment ahead at each step is never paused. If it
+runs wild, it shows as calls that do not end: a steady rate of `Deliver` for one
+workflow without a `Submit`.
+
+### Deliveries that were refused
+
+A receiver may refuse a message. That is an outcome: the item is done, nothing is
+paused, and for a late deadline it is quite normal. **The sender's receipt says
+so**, for a message of the same context, over a link, and for the copy of an event.
+This counts them, by workflow, outlet and subscriber:
+
+```sql
+SELECT machine, count(*), max(moment) FROM folio_journal
+WHERE result = 'no' AND id LIKE 'work:%' GROUP BY machine ORDER BY machine;
+```
+
+It reads the whole journal. In events it is a `Called` with the call `Deliver` and
+the ending `Refused`, or `RefusedBy` for a constraint that the decision named.
+
+- **For a message of the same context** the receipt is the receiver's own, with the
+  refusal: `runtime.audit_delivery(store, id)`.
+- **Over a link** it says only that it was refused. The refusal is in the journal of
+  the other context, under `input:folio:<schema>:<work item>`. The answer to a
+  `request` has a receipt of its own here, under the same ID with `:reply`.
+- **A receiver written by hand** cannot say it. Its `Ok(Nil)` is a delivery.
+- **Receipts of deliveries from before `folio_engine_5`** say `ok` whatever the
+  other context decided. They stay so, and replay as they did.
 
 ## Outlets
 
@@ -1159,7 +1233,8 @@ start. A copy made anew from the original is detached anew under the same name.
 Give each other copy a name of its own, also a copy of a copy.
 
 A paused item of a copy is a message that its original sends. Leave it, delete
-it, or `resume` it if the copy has receivers of its own. That holds for every
+it, or `resume` it if the copy has receivers of its own. A message of the
+definition's own that [follows it](#an-item-that-waits-for-another) waits until then. That holds for every
 item in an outlet, also for one that was paused before the copy was made and
 keeps its first reason.
 

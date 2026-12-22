@@ -59,6 +59,7 @@ at any depth.
 | `Decision` (`Accept`, `Owe`, `Settle`, `Refuse`, `Unless`) | What `decide` returns. `Unless` gives the refusal for a constraint that the save breaks |
 | `deadline` | Declare a deadline of a workflow |
 | `send`, `arm`, `disarm`, `publish` | What `react` returns: `Effect(by)`, `by` being the command of its workflow |
+| `in_order` | An `Effect` of messages that keep their order. It takes `Message(by)`, which `send` and `publish` give, so a deadline or an event does not compile there |
 | `outlet` | Declare a destination outside the context |
 | `Address(c, a, r)`, `Workflow(mode)`, `Outlet(c)`, `Deadline(by, c)` | Types for annotations |
 
@@ -129,7 +130,8 @@ The rest takes both.
 | `CallbackFailed` | The application's code raised in a delivery |
 | `SchemaChanged` | The database is at another release than the definition |
 | `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written (`"answer of order"`), an address or ticket of another definition or store, an outlet without a receiver |
-| `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet, or its trace was pruned |
+| `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet or follows other work, or its trace was pruned |
+| `LongChain` | More than 100 turns led to the work without a wait |
 | `Erased` | The ID was decided before, and its receipt was erased |
 | `DuplicateDeadline(name)` | One turn armed or cancelled a deadline twice |
 | `Unacknowledged(declined)` | An outlet's receiver, or the other context of a link, answered `Declined` |
@@ -244,6 +246,6 @@ word of the command, so it writes no files for a context of that name.
     `checked` does, so one call can have its own without an argument on every
     function.
 12. **The application owns its tables.** Folio describes no table, writes none
-    but its own seven, and has no way to declare a rule over several rows. The
+    but its own eight, and has no way to declare a rule over several rows. The
     port, the database's constraints and triggers, and a query that audits the
     rule do that. A decision only names the constraint.

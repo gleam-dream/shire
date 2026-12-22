@@ -344,13 +344,74 @@ shows `request`.
 - **The two sides commit apart.** Until the reply comes, your context does not
   know what the other one decided. Give that a state of its own, such as
   `Requested`.
-- **Messages have no order.** A reply may come after an event that says more.
-  Refuse a message that changes nothing any more: a refusal is recorded and
-  ends the delivery.
+- **Messages have no order**, unless a rule [asks for one](#messages-that-keep-their-order).
+  A reply may come after an event that says more. Refuse a message that changes
+  nothing any more: a refusal is recorded and ends the delivery. The receipt here
+  then says that it was refused, and not why.
 - **A mapping is pure and total.** It runs again on every attempt, and if it
   raises, the third attempt pauses the item.
 - **A `request` may be owed its answer.** The delivery is done, and the reply
   comes [when the other context settles](#an-answer-that-comes-later).
+
+### Messages that keep their order
+
+The messages of one turn arrive in any order, also two for one instance. Where
+one makes no sense before another, `react` says so. From
+[`ordered.gleam`](examples/src/ordered.gleam):
+
+```gleam
+workflow.in_order([
+  workflow.send(print, #(id, "opened")),
+  workflow.send(print, #(id, "balance")),
+  workflow.send(print, #(id, "closed")),
+]),
+```
+
+- **Each goes once the one before it is gone from the queue**: delivered, which
+  it also is if its receiver refused it, or discarded by an operator. That
+  holds after a retry, a crash and a resume, and with any number of workers.
+- **One that cannot be delivered holds back those after it**, for as long as it
+  is postponed or paused. So put into a list only what needs the order. Nothing
+  else waits: no other list, and no other message of the turn.
+- **It takes what `send` and `publish` give**, for one receiver or several. A
+  deadline, a `disarm` or an event does not compile there.
+- **It orders the messages of one turn.** Two turns have two lists. If those need
+  an order, let the message carry a number, and let the receiver refuse an old
+  one. What a receiver sends on is not part of the list either.
+- **A receiver written by hand** may get a message again after the one that
+  follows it: if its call took longer than 5 seconds and went on, or after
+  `runtime.send_again`. It deduplicates by the ID, as always. Over a link a
+  repeat changes nothing.
+
+A [simulation](#a-simulation) delivers in every order that is allowed. So it
+finds a rule that relies on an order and did not ask for it.
+
+### A chain of many turns
+
+A workflow that sends to itself, or two that send to each other, would run for
+ever if nothing ended them. So each message carries how many turns led to it
+without a wait, and one that more than 100 led to is not delivered: it is paused
+with the reason [`chain of more than 100 turns`](OPERATIONS.md#a-chain-without-an-end).
+A submitted command begins at 0. A message, a reply, an event and its copies each
+count one more, also over a link.
+
+**A deadline that lies after its turn begins at 0 again.** So a long piece of work
+that is done step by step waits a moment at each:
+
+```gleam
+workflow.arm(
+  next,
+  step.command + 1,
+  due: timestamp.add(now, duration.milliseconds(1)),
+),
+```
+
+It then has no end that Folio knows of, so `react` must have one. Other work gets
+its turn in between. If the steps do not need each other, send them all from one
+turn instead: that is a chain of one.
+
+A receiver written by hand that submits to a Folio context begins at 0 there, so a
+circle through one is not found.
 
 ### An answer that comes later
 

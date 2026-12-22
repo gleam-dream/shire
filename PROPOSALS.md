@@ -40,4 +40,7 @@ Each gap has a sign that would bring the work back.
 | No call discards an item that nobody will repair | Operators who delete rows of `folio_pending` by hand every week | A call that deletes a paused item and leaves a receipt |
 | A worker's look for replies reads past the other context's due backlog | Looks that take longer than the poll, beside a backlog of many hundred thousand | An index of the replies alone |
 | An instance has one deadline of each declared name, so it cannot have a number of them that only its data knows | An instance whose parts each need a deadline and cannot be instances of their own | A declared family of deadlines, armed with a part in a codec of its own |
+| Only the messages of one turn can keep an order | A consumer that reads another context's changes one after another | Streams with a number, which their receiver checks |
+| A circle through a receiver written by hand is not found | One that ran without an end | Hand the receiver how many turns led to a message, and let `submit` take it |
+| A poll looks up each due message that waits for another | A queue where tens of thousands wait behind paused ones | Keep on the row that it waits |
 | A server's clock can step back, and Folio does not compare a turn's time with the instance's previous one | A rule broken by time running backwards | Keep the last time on the instance and refuse an earlier one |

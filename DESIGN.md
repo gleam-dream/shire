@@ -149,7 +149,8 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Connection | It leads to a server that takes no writes, seen before the application's code has run | `Standby`. The connection is closed, so that the next one looks the address up again. |
 | Connection | Lost, or the limit reached, while COMMIT was outstanding | `Uncertain`: **perhaps recorded** |
 | Admission | Too many callers, or no place until the limit | `Busy` |
-| Delivery | A ticket of another store; too early; replaced, cancelled or paused; no receiver; not acknowledged | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged` |
+| Delivery | A ticket of another store; before its time, or behind [another item](#order); replaced, cancelled or paused; no receiver; not acknowledged; at the end of a [chain](#chains) that is too long | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged`, `LongChain` |
+| Delivery | The workflow at the other end of a link refused | `Refused("")`, **recorded**, and the reason only there |
 | Replay | The trace was pruned | `TraceExpired` |
 | Every use of a message ID | Its receipt was [erased](OPERATIONS.md#erasing-a-person) | `Erased` |
 
@@ -245,7 +246,7 @@ to the versions whose pool and connection it knows, and
 | `folio_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. |
 | `folio_instances` | One row for each instance: how many turns it ran, and the receipt of the latest. |
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
-| `folio_pending` | Queued commands and deadlines, and the worker's count of failures. |
+| `folio_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
 | `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
 | `folio_subscriptions` | One row for each subscriber of an event: its names, the listener's address, since when, and when it ended. |
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet and of events, and the name of a detached copy. |
@@ -328,6 +329,8 @@ of the fence is taken away. Folio 0.1 and `125af44` do not know this fence.
   stored state.
 - `workflow.publish(outlet, command)` queues work for another system.
 - `event.announce(event, command)` queues one item, whoever listens.
+- `workflow.in_order([…])` takes messages, from `send` and `publish`, and queues
+  them so that they [keep their order](#order).
 
 An effect has the command type of the workflow that returns it, so the compiler
 refuses the deadline of a workflow with another command. If the two take the
@@ -360,9 +363,10 @@ by hand. A lane delivers its items in due order and stops at its first
 failure; it never holds up another lane. After 64 deliveries the worker goes
 back to the oldest item.
 
-**There is no guarantee of order between items.** Within one page an instance
-sees its items in due order, but a postponed item can be overtaken by later
-items of the same instance.
+**There is no guarantee of order between items** for which no rule
+[asked for one](#order). Within one page an instance sees its items in due order,
+but those of one turn are due at the same time and sorted by their IDs, which are
+hashes, and a postponed item can be overtaken by later items of the same instance.
 
 **One listener holds up no other.** A page waits for its slowest item. So the
 worker has one loop for the context's own work, one for each outlet, one for each
@@ -383,6 +387,36 @@ seconds. Several workers, on one VM or many, may serve one schema.
 
 [OPERATIONS.md](OPERATIONS.md#quarantine-and-repair) says which failures are
 postponed, which are counted, and when an item is paused.
+
+### Order
+
+The messages of `workflow.in_order` stand in the queue as a line: each row holds
+the ID of the first, and its own place. **An item may go when no row of its line
+with a lower place is left.** There is nothing else to keep: no state that an
+operator could leave wrong by deleting a row, and one that is deleted from the
+middle leaves the last behind the first.
+
+- **The delivery itself looks**, whoever holds the ticket, and answers `TooEarly`.
+  It looks before the turn and before a receiver is called. What was gone then
+  stays gone, because one turn queues the whole line.
+- **It looks in a transaction of its own, whose reads are not tracked.** In the
+  turn, the look would be a tracked read of a part of the queue where strangers
+  write. `test/chains_check.gleam` reads `pg_locks`: the turn of an item that
+  follows another holds what any turn holds.
+- **A poll leaves out what waits**, so it takes no place in a page and is never
+  tried. An item without a line, and the first of one, is not looked up.
+- **When an item of a line is gone, its worker wakes its other loops**, because
+  the next one may be in the queue of an outlet. If another process serves that
+  queue, the next one goes at that worker's next poll.
+
+### Chains
+
+Each row holds how many turns led to it without a wait. A turn queues with one
+more than its own item had, and a [link](#links) hands the number on. A command
+begins at 0, and so do a deadline that lies after its turn, an item that an operator
+resumed, and an imported event. An item above 100 is not delivered: the worker
+pauses it at its first try. A `deliver` by hand gives `LongChain`, and a simulation
+ends with that fault. The number is in no receipt, and a replay does not know it.
 
 ### Telemetry
 
@@ -441,7 +475,9 @@ owed, also looks at the obligation. If that is settled, the settlement goes back
 as in 2. If it is open and has no asker, whoever asks now becomes its asker. The
 queued reply has the same ID, so one of the two is a repeat.
 
-Step 3 then consumes the item. A delivery that stops anywhere starts again from
+Step 3 then consumes the item. Its receipt says `Refused` if the other context
+refused the command, and never why: the reason stays there. So does the receipt of
+a late reply, if the asker refused it. The item is delivered either way. A delivery that stops anywhere starts again from
 the first turn, and each turn that had committed returns its receipt. So each
 command and each reply is decided once, and between two commits one context
 knows what the other does not. A refusal on either side is a recorded outcome
@@ -584,10 +620,15 @@ at `REPEATABLE READ`, and the message runs a second time.
   take one command for another, without a fault.
 - A reply waits in the context that owed it for as long as the asker has no
   worker, or no longer has the link.
-- Messages to one receiver have no order, and orders and inventory need none: in
+- Only the messages of one turn can keep an [order](#order). Those of two turns
+  have none, and orders and inventory need none: in
   34 of 500 explored schedules a cancellation overtook its confirmation, and
   every rule held. The sign to build ordered streams is a consumer that reads another
   context's changes one after another.
+- A circle through a receiver written by hand is not found, because the number of
+  turns is not handed to it.
+- Messages that wait for another one cost each poll of their queue a look, about
+  1 µs each: see [RESULTS.md](RESULTS.md#an-order).
 - Work for a context that stays at another release, or whose address stays on a
   standby, waits for as long as that lasts. It is never quarantined.
   `runtime.queues` shows it with its reason.
