@@ -12,6 +12,7 @@ import folio/runtime.{Accepted}
 import folio/workflow
 import gleam/dynamic/decode as d
 import gleam/erlang/process
+import gleam/int
 import gleam/io
 import gleam/list
 import gleam/option.{None, Some}
@@ -185,6 +186,52 @@ fn large(
   )
 }
 
+@external(erlang, "folio_ffi", "clock")
+fn clock() -> Int
+
+/// Each step of a comparison has the limit of a call, and the whole has none:
+/// it takes as long as the pending work does. Here 5,000 items have a key that
+/// takes 2 ms each. Then a lock holds up a step, which gives up.
+fn bounded(
+  pool: process.Name(pog.Message),
+  definition: context.Definition(Postgres),
+) -> Nil {
+  let timed = fn() {
+    let started = clock()
+    let found = runtime.compare(definition, pool, turns: 1000)
+    #(found, clock() - started)
+  }
+  installed.execute(
+    pool,
+    "UPDATE crowded.folio_pending SET command = 'slow'
+      WHERE id IN (SELECT 'work:' || n FROM generate_series(1, 5000) AS n)",
+  )
+  let assert #(Ok(runtime.Comparison([], _)), whole) = timed()
+  let assert True = whole > 10_000 as int.to_string(whole)
+  // The driver gives this up after 5 s, and the server goes on with it.
+  process.spawn_unlinked(fn() {
+    pog.query(
+      "DO $$ BEGIN LOCK TABLE crowded.folio_pending; PERFORM pg_sleep(60); END $$",
+    )
+    |> pog.execute(pog.named_connection(pool))
+  })
+  process.sleep(200)
+  let assert #(Error(error.Busy), blocked) = timed()
+  let assert True = blocked > 9000 && blocked < 11_000 as int.to_string(blocked)
+  installed.execute(
+    pool,
+    "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
+      WHERE query LIKE 'DO %folio_pending%' AND pid <> pg_backend_pid()",
+  )
+  io.println(
+    "postgres: a comparison of slow items took "
+    <> int.to_string(whole)
+    <> " ms, and one behind a held lock gave up after "
+    <> int.to_string(blocked)
+    <> " ms",
+  )
+}
+
 pub fn run(
   pool: process.Name(pog.Message),
   configured: fn(fn(pog.Config) -> pog.Config) -> process.Name(pog.Message),
@@ -211,7 +258,13 @@ pub fn run(
       ctx,
       name,
       identity: codec.text,
-      key: fn(id) { id },
+      key: fn(id) {
+        case id {
+          "slow" -> process.sleep(2)
+          _ -> Nil
+        }
+        id
+      },
       command: codec.text,
       answer: codec.integer,
       refusal: codec.unit,
@@ -348,6 +401,7 @@ pub fn run(
     "postgres: every call ran in a schema with a trigger function and look-alikes of the functions and operators Folio uses",
   )
   large(configured(pog.pool_size(_, 1)), definition)
+  bounded(pool, definition)
 }
 
 fn settle(probe: fn() -> Result(a, Nil)) -> a {
