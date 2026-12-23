@@ -1,4 +1,4 @@
-//// A library lends books: the first example of the README. A member must
+//// A library lends books: the lending tutorial. A member must
 //// exist, and a loan becomes late at its due time.
 
 import gleam/dict.{type Dict}

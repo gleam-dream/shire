@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# Build the API reference. The HTML bundle contains no repository guides.
+# The release script supplies its pinned commit when building from an archive.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+revision=${1:-$(git rev-parse --verify HEAD)}
+[[ "$revision" =~ ^[0-9a-f]{40}$ ]] || { echo "Expected a full Git commit ID" >&2; exit 1; }
+
+gleam docs build
+export SHIRE_SOURCE="https://github.com/gleam-dream/shire/blob/$revision/"
+perl -pi -e 's{href="((?:[\w./-]+\.(?:md|gleam)|LICENSE)(?:#[^"]*)?)"}{href="$ENV{SHIRE_SOURCE}$1"}g' \
+  build/dev/docs/shire/index.html

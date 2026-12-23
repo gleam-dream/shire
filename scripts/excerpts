@@ -40,7 +40,8 @@ compare() { # compare <document> <file>...
 }
 
 status=0
-compare README.md examples/src/loans.gleam examples/src/doc_readme.gleam \
+compare README.md examples/src/quickstart.gleam
+compare TUTORIAL.md examples/src/loans.gleam examples/src/doc_readme.gleam \
   examples/src/ids.gleam \
   examples/src/handoff.gleam examples/src/announced.gleam \
   examples/src/loans/sql/loan.sql examples/priv/migrations/*-release_loans_1.sql

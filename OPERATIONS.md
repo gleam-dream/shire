@@ -1,12 +1,21 @@
 # Operating Shire on PostgreSQL
 
-For the person who deploys and runs a Shire application.
-[DESIGN.md](DESIGN.md) states the guarantees behind these steps, and
-[STORAGE.md](STORAGE.md#a-new-release) says how a developer writes a release.
-None of this has run in a real deployment yet; see [RELEASE.md](RELEASE.md).
+[Shire](README.md) · [Architecture](DESIGN.md) · [Application releases](STORAGE.md#a-new-release) · [Pilot](pilot/README.md)
 
-A context is one PostgreSQL schema of the same name. In the examples it is
-`loans`.
+The application owns its pool, supervision tree, migrations and repair
+commands. Shire stores durable work alongside the application tables in
+one schema per context. This guide uses `loans` for the schema name.
+The [release checklist](RELEASE.md) distinguishes local tests from
+deployment evidence.
+
+| Task | Read in order |
+| --- | --- |
+| Start a service | [Install](#install) → [roles](#database-roles) → [pool and supervision](#starting-the-application) |
+| Deploy a change | [Releases](#releases) → [compare](#comparing-code-with-a-database) → [rehearse](#rehearsing-a-release-in-ci) |
+| Investigate latency | [Monitoring](#monitoring) → [pool pressure](#pool-size-and-busy) → [conflicts](#conflicts-between-turns-that-share-nothing) |
+| Resolve missing work | [Quarantine](#quarantine-and-repair) → [links](#links) → [unanswered requests](#requests-without-an-answer) |
+| Recover data | [Backups](#backup-and-restore) → [recovery checklist](#recovery-checklist) → [repeat erasures](#after-a-restore-and-in-a-copy) |
+| Run a separate copy | [Detach before sending](#a-copy-beside-the-original) |
 
 ## Install
 
@@ -20,9 +29,11 @@ gleam run -m cigogne all
 The first file, `shire_loans_1`, creates the schema, Shire's eight tables and two
 views. The next, `release_loans_1`, creates the application's tables. Then
 [grant the application role](#database-roles) its rights and start the
-application. `runtime.open` changes no table: it checks that Shire's tables
-are as this version of Shire made them and that the database is at the
-release the code is written for.
+application. `runtime.open` checks the runtime schema and expected
+revision without running DDL. It can **write metadata**. The first successful
+open establishes the deployment ID and records the declared formats.
+Keep a record of the deployment ID outside the backup. Take the first
+operational backup after opening the store.
 
 Cigogne records what it applied in `public._migrations`, one table for all
 contexts of the database. The packaged [pilot](pilot/README.md) applies its
@@ -636,8 +647,8 @@ call, prints what it returned and ends. It may run beside the workers, on any
 host that reaches the database; a worker finds what it changed at its next poll.
 
 The [pilot](pilot/README.md) has `inspect`, `resume`, `resume-all` and `erase`
-to copy, each a few lines in `pilot/src/pilot.gleam`. Only `detach` has to run
-before the workers. `send_again` needs a store with the outlet's `link` or
+to copy, each a few lines in `pilot/src/pilot.gleam`. Run `detach` before starting workers on a copy.
+During recovery, hold workers until [reconciliation](#recovery-checklist). `send_again` needs a store with the outlet's `link` or
 `connect`, and some calls need [more rights](#database-roles) than the
 application's role has.
 
@@ -894,7 +905,15 @@ an ordinary day these are the ones that the other context still owes. It reads a
 receipts: a million took 1.5 to 3 seconds on one machine. A request that still waits
 in the outlet's own queue is not in the list.
 
-Each of them has an end:
+**Check both sides before removing a link or erasing a request.** The list
+uses the link's first timestamp and the receipt's timestamp to classify
+deliveries. A clock rollback can hide an unanswered request. A manual
+delivery in the same millisecond as adoption of a request link can appear
+on the list. An answer obtained by resending can leave a queued copy with
+the responder. Check the responder's obligations and `Reply` queues too.
+A scan reads receipts in batches, so repeat the check after traffic stops.
+
+For any resend below, first [verify identity, route and order](#recovery-checklist).
 
 | Why it has no answer | What to do |
 | --- | --- |
@@ -946,11 +965,12 @@ While nothing waits there is nothing to see from the queue. Then only
 | delete what still waits for an ended one | `event.discard` | how many. `Invalid("subscriber")` if it has not ended, and `Obsolete` if it began again meanwhile |
 | begin it again, from now on | `event.resubscribe`, then `import_past` | |
 | send it to another address | [`event.retarget`](STORAGE.md#a-listener-at-another-address), **before** the release with the new link | `Obsolete` if there is none of this name |
-| send what it has lost once more | `runtime.send_again` with the ID of each copy | |
+| offer a lost copy again | [Verify the original receiver](#recovery-checklist), then use `runtime.send_again` with the copy ID | |
 
 `import_past` does not help a listener that was restored to an older backup: for
-the sender these copies are delivered. Send them again by their receipts, in the
-sender's `shire_journal` under the `machine` `<event>/<name>`.
+the sender these copies are delivered. Find candidate receipts in the
+sender's `shire_journal` under `machine` = `<event>/<name>`. Check each
+destination before resending. A retargeted subscription keeps its name.
 
 A copy waits as an outlet's item does, and is paused and resumed like one. An
 event that waits to be copied stands in the context's own work. If its copying is
@@ -1004,20 +1024,24 @@ text, and a time; it decodes the command with the address's codec and answers
 whether it concerns the person, or `Error(Nil)` if it cannot tell.
 `ledger.about` in `consumers/ledger` is an example.
 
-1. **Write the person into a list of erasures**, with every key that names them:
-   the IDs of their orders, for example, which only the rows that go next hold.
-   The list belongs to the application. Keep it outside this database's backups.
-2. Delete the application's own rows, in a workflow. Its message ID must not name
-   the person. **In a context with events this must come before step 3**, because
-   an [import](STORAGE.md#the-past-of-a-new-listener) reads those rows.
-3. Call `runtime.erase` until it returns `Erasure(0, [], [])`.
-4. If the person's data crosses a [link](#links), do the same in the other
-   context. **Erase the sender first**, until nothing waits there: a message that
-   is still queued brings the person back, or meets its own erased receipt. The
-   sender also waits for the answers to its requests, so settle what the other
-   context owes about the person.
-5. Run the list again now and then. A message about the person that comes later
-   is a new one, and its receipt, also of a refusal, names them again.
+1. **Record the scope.** Keep an erasure list outside the database's backups.
+   Include the keys that only the rows about to be deleted can tell you,
+   such as order IDs.
+2. **Stop new work about the person.** Pause relevant inputs, imports and
+   manual resends. Keep the workers needed to settle and drain outstanding
+   work. Check both sides of each link, including paused replies. Resolve
+   outstanding questions while the application rows they need still exist.
+3. **Delete the application's rows** through a workflow whose message ID
+   does not name the person. In a context with events, delete the source
+   rows before the final runtime erasure so imports cannot read them back.
+4. **Erase the sender's records first.** Call `runtime.erase` and inspect
+   [what waits or could not be read](#what-waits-and-what-was-not-read).
+   Resolve it and repeat until `Erasure(0, [], [])`. Repeat for the other
+   context. A queued message can recreate data at the receiver.
+5. **Check the application tables again.** A late reply can insert a new
+   application row even if the next runtime pass has nothing left to erase.
+   Repeat deletion and erasure as needed. Verify both sides before resuming
+   inputs. Run the list periodically and after every restore.
 
 **Events.** `about` gets an event's name both for the event and for every copy of
 it. So the erasing program needs the event, and no link. It finds a person whose
@@ -1161,16 +1185,29 @@ pg_dump -Fc -n loans -f loans.dump
 pg_dump -Fc -t public._migrations -f history.dump
 ```
 
-After a restore:
+### Recovery checklist
 
-- **Restart every process that has this database as a sender's**, each one that
-  runs the context's worker or links its outlets and events. A link writes what
-  the database has to know of it, and a process that was up during the restore
-  linked in the database that is gone. An event is copied by what the database
-  says, so a subscription that it has lost would miss events. A process that finds
-  one of its subscribers without a row copies nothing: the events wait, and
-  `runtime.queues` shows them with the reason `unlinked <event>/<name>`. They go
-  on by themselves as soon as one process has linked it again.
+A restored receiver may have lost a command that its sender considers
+complete. A restored sender may have lost a receipt for work already applied
+elsewhere. An asynchronous failover can produce the same gap.
+
+**Before exposing the restored database to traffic**, stop affected producers
+and delivery workers on all nodes, including senders in other contexts.
+Keep external effects disabled. A pending ordered message can otherwise
+arrive before a predecessor that the receiver lost. Keep the old writer
+fenced. If you intend to run both copies, use the
+[separate copy procedure](#a-copy-beside-the-original).
+
+#### Bring back the database
+
+
+- **Verify deployment identity before the first open.** Check the single
+  `id` in the schema's `shire_deployment` against the original deployment.
+  A backup taken between migration and first open has no ID. Opening it
+  generates a new one, so the same command can produce different outgoing
+  IDs and a listener can apply it twice. If the ID is missing or different,
+  stop. Use a backup with the original identity or reconcile the affected
+  work explicitly before allowing any delivery.
 - **Restore the history too.** Without it `cigogne all` starts from the first
   file, fails because the tables exist, and changes nothing. The name of the
   view `shire_revision_<n>` says which release the schema is at.
@@ -1181,34 +1218,19 @@ After a restore:
 - **Run `ANALYZE`.** A dump holds no statistics, and the planner reads the large
   tables in a slower way until it has them. An erasure over a million receipts
   took 15 seconds without them and 5 with them.
-- Work that fell due during the outage is delivered at once.
-- Everything after the backup is gone, receipts included. An ID from that
-  period is decided again, and an outlet may be called again. Receivers should
-  remember IDs for longer than your restore window.
-- **Erased people are back.** [Run the list of erasures
-  again](#after-a-restore-and-in-a-copy).
+- **Recreate the stores and links** in processes that used this database.
+  Old processes may remember links absent from the restored database.
+  A missing subscriber row blocks copying and appears as
+  `unlinked <event>/<name>` in `runtime.queues`. Rebuild the links with
+  workers stopped. Check [subscriptions](#a-sender-of-events) before
+  allowing delivery.
 
-The gate restores a schema with pending work and continues it
-(`examples/src/recovery.gleam`).
+#### Reconcile work before restarting workers
 
-A database that takes its original's place needs no command from Shire, also
-after a failover or an upgrade in place. What it **sends** again has the IDs that
-the receivers know, and a request that they had answered brings the answer
-again, also one that was owed and settled meanwhile.
-
-**What it had received is lost.** Another context that delivered a message after
-the backup holds it for done and does not send it again. So is the late reply to
-a request that the backup holds for delivered. A failover to an asynchronous
-standby loses the last commits in the same way. Shire does not notice it, and
-this is a step for an operator:
-`runtime.send_again(store, id)` offers a delivered message once more, under the
-ID that it had. Whoever still has it takes it for a repeat, so send again too
-many rather than too few.
-
-1. **What this context received.** For each context that sends here, list what
-   its outlet or subscription (`<event>/<name>`) delivered from some minutes before
-   the backup **began** on, and call
-   `send_again` **there** for each ID, with a store that has the link:
+1. **Inventory missing inputs.** For each sender, list candidate receipts
+   for the outlet or subscription (`<event>/<name>`) beginning before the
+   backup started. Include the time needed for clock differences and
+   in-flight transactions. For example, on the sending desk:
 
    ```sql
    SELECT id FROM desk.shire_journal
@@ -1216,36 +1238,55 @@ many rather than too few.
    ORDER BY recorded_at;
    ```
 
-2. **Late replies to this context.** For each outlet with a `link.request`, call
-   `send_again` **here** for every ID that
-   [`runtime.unanswered`](#requests-without-an-answer) lists, whatever its age. One
-   that was settled brings its reply now. For the others nothing changes, except
-   those that the other context has erased since: `send_again` gives
-   `rejected erased`, and you give them their answer.
+   This is a search window. It cannot establish the original route,
+   dependency order or whether a business operation succeeded.
+2. **Check the original destination and delivery kind.** `runtime.send_again`
+   uses the **current** receiver and the old ID. Verify the destination
+   deployment, address, mapping and request mode for each delivery.
+   If a subscription moved from A to B, restoring B must not replay work
+   delivered only to A. A manual delivery replayed through a new request
+   link can create an obligation that the sender never lists. Consult
+   release records and receiver receipts. If the route cannot be proved,
+   stop automatic replay and reconcile the business records.
+3. **Recover predecessors first.** Reconstruct required order across
+   outlets. A delivered predecessor has left the sender's queue, so it
+   cannot block later work there. If the recipient lost an opening command,
+   restore it before delivering the close. Where order is unknown, reconcile
+   the state before issuing more commands.
+4. **Offer only verified work.** On the sender call `runtime.send_again`
+   with the delivery receipt ID and the correct link. A receiver retaining
+   the same ID and input can recognize a repeat. A receiver that lost it
+   may decide again on different facts. An external service must still
+   remember the ID. Check the receiver's outcome after each repair.
+   `Ok(Nil)` alone does not establish that the outcome matches the original.
+5. **Reconcile late answers in both directions.** Compare
+   [unanswered requests](#requests-without-an-answer) of every age with
+   the responder's obligations, receipts and pending replies. A verified
+   resend of a settled request can return the answer immediately. Do not
+   submit the request directly at the responder. It would lose the
+   identity of the asker. If the responder has erased the request, see
+   [how to resolve an unanswered request](#requests-without-an-answer).
+6. **Resolve mismatches.** For `ReusedId` or `rejected reused id`, compare
+   the original and current input, answer, mapping and codec. A release
+   using `codec.upgrade` can encode the same answer as `Current`.
+   Reconcile genuine differences before issuing a corrective command.
+7. **Verify and resume.** Finish manual resends, repeat the
+   [erasure list](#after-a-restore-and-in-a-copy) and check application rows.
+   Reconcile due work before starting workers. Overdue deadlines can run
+   immediately. Check receipts, queues and outstanding answers, then
+   restore traffic and external effects in the agreed order.
 
-- **An outlet with a receiver of your own** is called again too. That is safe
-  while the other system still remembers the ID; ask how long it does.
-- **Finish this before you [run the list of erasures
-  again](#after-a-restore-and-in-a-copy).** An erasure does not see a message that
-  `send_again` is just offering, and it could bring the person back.
-- **Do not submit a request in the other context by hand.** It does not say who
-  asked, so nobody hears of its settlement, and a wrong command under the right
-  ID cannot be taken back.
-- **`ReusedId`**, from `send_again`, or `rejected reused id` as the reason of a paused reply: the
-  request was decided again and came to another answer than the one that the
-  asker already has. The two contexts disagree now, and a person has to decide
-  which one to correct, with a new command. If a release has changed the answer's
-  codec with `codec.upgrade` since, compare the two first: it can be the same
-  answer, now written as `Current`.
+The [recovery example](examples/src/recovery.gleam) restores one schema with
+pending work. It does not reconstruct delivery history across databases.
 
 #### A sender of events
 
 A subscription that is younger than the backup is gone. The next `runtime.link`
-begins it again, from that moment on, so [restart the
-processes](#backup-and-restore) first:
+begins it again from that moment. [Rebuild the links](#recovery-checklist)
+before starting workers.
 
-- **Its copies have the IDs that they had**, because the ID follows from the event's
-  key and the subscriber's name. An event that is announced or imported again is a
+- **Copies retain their IDs only with the original identity.** Preserve
+  the sender's deployment ID, event name and key, and subscriber name. An event that is announced or imported again is a
   repeat for a listener that had it.
 - **An event that the backup holds as copied** is not copied for it again. If the
   listener has not had it, [import the past](STORAGE.md#the-past-of-a-new-listener).
@@ -1268,7 +1309,7 @@ add up until somebody serves them. End it again with `event.unsubscribe`, and de
 what waits with `event.discard`.
 
 A subscription that was **moved after the backup** has its old address again, and the
-link of the present release is refused. Run
+link of the present release is refused. Reconcile the old and new receivers before applying
 [`event.retarget`](STORAGE.md#a-listener-at-another-address) again. Copies that the new
 address has had are repeats for it. But a copy that waited in the backup, and that the
 old address took before the move, goes to the new address too. In two contexts it then

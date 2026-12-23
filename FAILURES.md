@@ -7,6 +7,20 @@ out. The tests read the stored rows, not only the returned values.
 [DESIGN.md](DESIGN.md) states the guarantees; [RESULTS.md](RESULTS.md) lists the
 rest of the gate.
 
+## What still needs a recovery drill
+
+The matrix describes tests that run in the repository. These additional
+scenarios require separate checks before a deployment. Follow the
+[recovery checklist](OPERATIONS.md#recovery-checklist).
+
+| Scenario | Risk | Check before proceeding |
+| --- | --- | --- |
+| Sender restored from before its first open | New deployment ID and duplicate effects | Compare the stored deployment ID with the original before opening. |
+| Receiver restored after a subscription moved | Old work reaches today's listener | Verify the original recipient for each candidate receipt. |
+| Receiver loses the head of an ordered sequence | A later command runs first | Hold sender workers while recovering predecessors across outlets. |
+| Manual receiver replaced with a request link, or database clock moves backward | An obligation disappears from the asker's list | Reconcile both stores before erasing or removing the link. |
+| An answer arrives during erasure | A domain row reappears after deletion | Check the application tables after the last delivery. |
+
 ## Properties
 
 | | Property |

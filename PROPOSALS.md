@@ -7,6 +7,9 @@ comes from the two consumers' reports,
 [ledger](consumers/ledger/FRICTION.md) and
 [reservations](consumers/reservations/FRICTION.md), which use these numbers.
 
+For the API available today, see the [module index](SURFACE.md#module-index).
+For release criteria and operational work, see [release readiness](RELEASE.md).
+
 ## P4. Cancel a deadline of another instance
 
 A deadline belongs to the instance that armed it, and another workflow cannot

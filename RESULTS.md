@@ -4,6 +4,22 @@ For a reviewer who wants the evidence. All of it is local: one machine, a
 PostgreSQL cluster that the scripts create and delete, and a Unix socket
 between the two. Nothing here was measured in a deployment.
 
+## Reproduce the evidence
+
+Run the [examples](examples/README.md) for individual scenarios. For a
+whole check, use the following commands from the repository root with
+the [development tools](README.md#work-on-shire).
+
+| Command | Scope |
+| --- | --- |
+| `scripts/check` | Standard local and PR gate, including real PostgreSQL races and failures |
+| `scripts/qualify` | Standard gate plus the large schedule run and extra measurements |
+| `scripts/hosts` | Separate Docker exercise with several nodes on one physical host |
+
+The [failure matrix](FAILURES.md) separates tested faults from recovery
+scenarios that still need a drill. Keep the number of samples and the
+workload alongside every latency comparison.
+
 ## The gate
 
 `scripts/check` passes or fails as a whole. It builds everything with warnings
@@ -16,7 +32,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | --- | --- | --- |
 | Unit tests | `test/*_test.gleam` | On memory stores: declarations, codecs, ports, deliveries, the clock, replay, rules over many rows, simulations of one and two contexts and their links. A run that is cut after any commit, or goes on in another simulation, ends as one that was not (`resumption_test`). The text of every migration file is held whole. |
 | Compiler rejections | `scripts/rejections` | Invalid programs do not compile, each with the expected message, and corrected twins do. |
-| README and guides | `scripts/excerpts`, `examples/src/doc_readme.gleam` | Every Gleam and SQL block equals the source it is taken from, and the README's example runs on both stores. |
+| README and guides | `scripts/excerpts`, `examples/src/doc_readme.gleam` | The README runs in memory. The lending tutorial runs on both stores. The excerpt check compares the Gleam and SQL blocks in the README, tutorial, storage and operations guides with their sources. |
 | Migration files | `scripts/migrations` | With the real Cigogne: Shire's first file goes up, down and up, and its down refuses receipts, what is known of erased ones, pending work and subscriptions. A release goes up and down; behind a long reader it fails whole and applies later. A release that copies four million rows goes past its limit and changes nothing, and the copy [between two files](OPERATIONS.md#copying-a-large-table) comes through. One receipt of a million is found by its key. |
 | Every file says what it does to running code | `test/migration_test.gleam`, `scripts/migrations` | `shire/migration -- check` passes the files of the examples, the pilot and both consumers, and files beside running code that Cigogne then applies. It refuses a file without a reason, a gap or a repeated number, an edited start or down, a hidden rename, a file Cigogne would not read, and an empty folder. |
 | Migration templates | `scripts/templates` | Each file that the last release (a tag `v<version>`) writes is the file that the present source writes. There is no release yet, and the gate says so. |

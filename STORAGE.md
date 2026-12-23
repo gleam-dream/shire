@@ -1,14 +1,47 @@
-# Writing ports
+# Storage, rules and workflow composition
 
-For the developer who writes a context's tables, queries and releases. The
-[README](README.md#a-first-example) has a complete first context. This
-document covers what that example leaves out: what to load, a rule over many
-rows, sending to another context, a new release, and tests.
+[Shire](README.md) · [Architecture](DESIGN.md) · [Lending tutorial](TUTORIAL.md) · [API](SURFACE.md) · [Operations](OPERATIONS.md)
 
-A **port** is how one workflow reaches its data. Shire owns the transaction
-and eight tables in the context's schema (`shire_…`). You own every other table
-there, its migrations and its queries. The rules for a port's author are at
-the top of [`shire/port`](src/shire/port.gleam); read them first.
+A **port** maps the state and facts of one workflow to the records of its
+context. All workflows in a definition use the same storage mode. Opening
+the definition gives them a common store. PostgreSQL uses one schema for the
+context, with [eight Shire tables](DESIGN.md#shires-tables) alongside the
+application tables. In memory, the application chooses a single Gleam value
+for the context.
+
+## Design a port from a decision
+
+Start with a command and ask what could change the answer. Keep the
+workflow's state and facts in domain types. A port can join, filter and
+aggregate multiple tables. A codec instead converts a value to and from
+a stable representation, for example a command in a receipt.
+
+Consider two workflows that need the same invoices.
+
+| Workflow | State and read-only facts | What the port should save |
+| --- | --- | --- |
+| Issue an invoice | The proposed invoice's current state, the customer's limit and open total | The new invoice and any maintained total in this transition |
+| Collect a payment | The affected invoices, payment reference and allocation rules | Payment and allocations, the balances that changed and any maintained total |
+
+Both can read the same tables through different Gleam types. Saving a
+reconstructed customer record wholesale could overwrite a field that the
+decision never meant to change. Read only the data the command needs and
+write only the changes it owns. Keep supporting rows such as totals
+consistent in the same turn. The [ledger](consumers/ledger/FRICTION.md#the-credit-limit)
+shows how to exercise the shared rule under contention.
+
+| Need | Use |
+| --- | --- |
+| State in a test | `port.memory` over a native value. Use [one factory for both stores](#one-factory-both-stores). |
+| A relational projection | `port.postgres` with typed query results. Follow the [loan mapping](TUTORIAL.md#the-port). |
+| A rule about absence, a count or a total | Load the predicate in the transaction. See [rules over many rows](#a-rule-over-many-rows) and [rules for every writer](#a-rule-that-every-writer-must-keep). |
+| A read for a screen | [Read a snapshot](#reading-outside-a-turn). Reload decision facts in the turn. |
+| A replayable record | `port.recorded` with state and fact codecs. Review the [evidence and retention cost](DESIGN.md#replay). |
+| A recipient in another context | [Send a command or announce an event](#sending-to-another-context). Another context owns its own transaction. |
+| A schema or message change | Plan [a new release](#a-new-release) and [test both stores](#testing). |
+
+Read the [port contract](src/shire/port.gleam) before writing queries.
+Shire controls the transaction. Your SQL determines which rows participate.
 
 ## What to load and what to save
 
@@ -26,7 +59,7 @@ the top of [`shire/port`](src/shire/port.gleam); read them first.
   covers every case, such as this year's totals by month, and let `decide`
   choose. Never ask a clock in `load`: it is another time than the turn's, and
   it differs when the turn runs again.
-- **Say in the type what was not read.** In the README's example the fact is
+- **Say in the type what was not read.** In the lending example the fact is
   `Unread` when a book comes back, because a return does not look at the
   member.
 - **`decide` bounds every number that a command brings.** `save` cannot
@@ -867,14 +900,22 @@ again.
 
 ### An outlet less
 
-Take two releases:
+Take two releases. For request links, plan a drain on **both sides**.
+A sender can have the answer while its responder still has the queued
+copy, for example after `send_again`.
 
 1. Stop publishing to it, and keep the outlet and its link. Raise
    `context.rules`.
 2. When the last old node has stopped, nothing waits in the outlet, paused
    items included, and each of its requests [has its
-   answer](OPERATIONS.md#requests-without-an-answer), remove the outlet
-   ([`past_check.gleam`](test/past_check.gleam)):
+   answer](OPERATIONS.md#requests-without-an-answer), check the responder too.
+   Keep the link and worker active until the responder has no open obligation
+   for this sender and no pending or paused `Reply` for the link. Check
+   `runtime.queues` there. Only then remove the outlet.
+
+The [local check](test/past_check.gleam) below covers the sender's side only.
+After a clock change or a change from a manual receiver, reconcile the actual
+requests with the responder even when this check succeeds.
 
 ```gleam
 fn drained(store: Store(Postgres), name: String, outlet: Outlet(c)) -> Bool {
@@ -1091,8 +1132,10 @@ was written as `Current` would not be read any more.
   `codec.custom` whose type remembers which form it read and writes that form
   back. A codec that turns the old form into the new one does not work: the text
   must come back byte for byte.
-- **Treat a key's format as permanent.** To change it, let every deadline run
-  out first.
+- **Treat a key's format as permanent.** Before a change, drain deadlines,
+  pending commands and open obligations under the old identity. A settlement
+  looks up obligations by the encoded instance owner. Reaching the same
+  application row under a new key cannot settle the old debt.
 - **A late reply waits with the answer's text in it.** `runtime.compare` does not
   look at it. Let the replies drain before a release that changes how an answer
   or a refusal is written without `codec.initial`.
@@ -1140,6 +1183,12 @@ works at any revision and without an open store, so ask the new code
 ## Testing
 
 ### One list of commands, both stores
+
+**Bound the queue in these tests.** Conformance examines the first 1,000
+queued items. It looks for an eligible local delivery within that page.
+A thousand earlier outlet items can hide a later local command, and a
+predecessor outside the page can hide an ordering dependency. Assert the
+expected outcome and final rows. Test large backlogs with real workers.
 
 A memory port is only worth its tests if it does what the PostgreSQL port does.
 `shire/conformance` sends the same commands to both and reports the first
@@ -1260,10 +1309,18 @@ let assert Ok(sim) =
   must give its stock back then, and not when the hold expires. A rule at the
   end cannot tell the two apart.
 
-The stores of one run can go on in another simulation, with all contexts or some
-of them. What is queued for a context that is not there waits.
+A new simulation can start from stores with a history. Queued replies and
+copies for an absent context wait. Check the initial world explicitly before
+advancing time. A schedule starting with `Settle` can advance to a future
+deadline before checking `idle`, concealing a violation the deadline repairs.
+Include explicit submissions for reused IDs. Random exploration can consider
+an ID already present in the store to have been tried.
 
-A failure comes back with a schedule from which no step can be left out, and
+When a reply mapping raises, the failure trace can omit the recipient's
+earlier commit in that action. Use a `Cut` immediately after the receiver
+to inspect that state. An explicit run can propagate the exception.
+
+A failure found by `simulation.explore` includes a reduced schedule, and
 `schedule.show` prints it as code for a regression test. Count what the runs
 met, as `reservations_memory.gleam` does, and plant a wrong decision once:
 rules that never fail prove nothing.

@@ -58,6 +58,9 @@ pub fn outside(outlet: Outlet(c)) -> Link {
 ///   only a later deadline would repair has not.
 /// - `settled`, when a `Settle` found no work left at any time, except what waits
 ///   for a context that is not here.
+///
+/// Check the initial world of a resumed store before running `Settle`.
+/// Its first clock advance can precede the first `idle` check.
 pub fn new(
   world world: world,
   contexts contexts: List(Context(world)),
@@ -80,7 +83,8 @@ pub fn run(
 }
 
 /// Take up to `steps` steps chosen by `seed`, and then settle. A failure comes
-/// back with a schedule from which no step can be left out.
+/// back with a reduced schedule. If a reply mapping raises, the frame can
+/// omit a preceding recipient commit. Use `Cut` to inspect that point.
 pub fn explore(
   simulation: Simulation(world),
   seed: Int,

@@ -1,4 +1,4 @@
-//// The README's first example at work, over the context in `loans`. `main`
+//// The lending tutorial at work, over the context in `loans`. `main`
 //// runs the memory part, then the PostgreSQL part against the disposable
 //// cluster that `scripts/check` starts (SHIRE_SOCKET).
 

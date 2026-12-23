@@ -9,6 +9,8 @@ you change `src/`: it states the guarantees and how each is kept.
 
 | Document | Holds |
 | --- | --- |
+| [TUTORIAL.md](TUTORIAL.md) | One workflow with memory and PostgreSQL ports |
+| [examples/README.md](examples/README.md) | Examples by task and the commands that run them |
 | [DESIGN.md](DESIGN.md) | The design: what a turn guarantees, the tables, what Shire cannot check |
 | [STORAGE.md](STORAGE.md) | For applications: ports, queries, migrations, shared rules |
 | [OPERATIONS.md](OPERATIONS.md) | For operators: releases, monitoring, repairs, erasure |
@@ -41,6 +43,7 @@ Run them in `nix develop`, or with direnv.
 | `scripts/check <part>` | one part of it |
 | `scripts/qualify` | the gate with 100,000 simulated schedules and the measurements |
 | `scripts/generate <project>` | the code of a project's queries, after a change of its SQL |
+| `scripts/docs` | Build the API reference with links to this commit |
 | `scripts/excerpts` | whether the code in the guides is the code that runs |
 | `nix fmt` | formats Gleam, Nix and YAML |
 

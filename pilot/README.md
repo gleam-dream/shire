@@ -7,6 +7,22 @@ actions: its only side effects are rows in its own PostgreSQL schema,
 `casedesk`, and Cigogne's record of applied migrations. No deployment of it
 is recorded in this repository.
 
+## Follow one case
+
+[Shire](../README.md) · [Architecture](../DESIGN.md) · [Operating guide](../OPERATIONS.md)
+
+Run `scripts/check pilot` from the repository root for the
+[packaged exercise](#what-the-gate-checks) on disposable databases.
+For a manual rehearsal, follow [configuration](#configuration-environment-only),
+[roles](#roles), [commands](#commands-run-from-pilot) and
+[release and rollback](#install-release-and-roll-back).
+
+A clerk opens a case. The management turn stores the due time and arms a
+deadline in the same commit. An extension changes the case revision and
+replaces the deadline. The deadline workflow reads the same row. It can
+escalate only the revision it was given. A process restart between these
+steps needs no in-memory timer recovery.
+
 ## Model
 
 [`src/pilot/casedesk.gleam`](src/pilot/casedesk.gleam) declares two

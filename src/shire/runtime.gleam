@@ -347,7 +347,9 @@ pub fn replay_delivery(store: Store(m), id: String) -> Result(Replay, Fault) {
 /// `SchemaChanged`. The first `open` at a revision records the formats of its
 /// commands, answers and refusals; a later one with other formats at the same
 /// revision is refused, because the new number was forgotten. Pending work is
-/// not read: ask `compare`.
+/// not read. Use `compare` before a release. The first successful open
+/// initializes a missing deployment ID. Verify a restored database's
+/// original ID before opening it or allowing outbound work.
 ///
 /// The pool must have started after the application `shire`, as one that the
 /// application's own supervisor starts has. Shire makes the driver refuse an
@@ -660,14 +662,14 @@ fn resume_after(
   }
 }
 
-/// Offer a message of an outlet, or a subscriber's copy of an event, again that
-/// was delivered before, by the ID of its receipt here, `work:…`. It is for a
-/// receiver that has lost it, as after the restore of an older backup.
+/// Offer a completed outlet delivery or subscriber copy again by its
+/// receipt ID (`work:…`). The store uses the current receiver and the
+/// original ID. Verify the original destination, delivery kind and order
+/// before calling. A different receiver can apply the work again.
 ///
-/// The receiver gets the message under the ID that it had, so one that still
-/// has it takes it for a repeat. Over a `link.request` the answer comes back
-/// too, at once or when it is settled, if this context does not have it yet.
-/// Nothing here changes otherwise, and it may be done again after any fault.
+/// For a `link.request` a recorded answer may return immediately. A pending
+/// obligation can answer later. Check the recipient's outcome separately.
+/// `Ok(Nil)` does not tell you whether the recipient accepted the command.
 ///
 /// `Obsolete` means that no delivered message has this ID: one that still
 /// waits is the worker's, or `resume`'s. The store must have the outlet's link
@@ -681,7 +683,11 @@ pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
 /// the other context still owes, and those whose answer was lost. It is empty for
 /// an outlet that asks for none, and for one that has no `link.request` yet.
 ///
-/// `send_again` brings an answer that the other context has. If nobody can answer
+/// The list uses the first link time to distinguish prior manual deliveries.
+/// Check the responder too after a clock change or receiver transition.
+/// An empty list does not mean that all queued replies were acknowledged.
+///
+/// For a verified request, `send_again` can recover an answer. If nobody can answer
 /// any more, give the request one yourself: submit to the link's reply address
 /// under the message ID `shire:<context>:<ID>:reply`.
 ///
@@ -1171,15 +1177,15 @@ pub type Erasure {
 /// whatever its command. The command, the outcome, the trace, the instance's
 /// key and what it owed are gone.
 ///
-/// If the context declares events, delete the person from its own tables first.
-/// Then each call begins by waiting for the pages of `event.import_past` that
-/// are open: one that read the person has queued them, and this call finds that;
-/// a later one does not read them. The wait needs the right to `UPDATE`
-/// `shire_links`. It gives `Busy` if a page stays open.
+/// Settle outstanding exchanges while the needed application rows exist.
+/// Delete application rows before erasing event records. Each pass waits
+/// for open `event.import_past` pages so their copies can be found. The wait
+/// needs `UPDATE` on `shire_links` and can return `Busy`.
 ///
-/// Call it again until it gives `Erasure(0, [], [])`: then nothing that was
-/// recorded or queued before that call is left. It may be interrupted, and run
-/// beside turns, workers and itself.
+/// Repeat until `Erasure(0, [], [])`. This covers matching runtime records.
+/// Check application rows again after the last delivery. A late reply can
+/// recreate them. Passes can be interrupted or run alongside other turns,
+/// workers and erasure passes.
 pub fn erase(
   store: Store(Postgres),
   about about: fn(String, String, Timestamp) -> Result(Bool, Nil),

@@ -97,7 +97,7 @@ build() { # build <output-dir>: every artifact, from clean
   fetch "$src"
   # 2. API documentation, built from the archived source. Gleam stamps
   #    asset URLs with the build time; use the commit time instead.
-  (cd "$src" && gleam docs build >/dev/null)
+  (cd "$src" && scripts/docs "$head" >/dev/null)
   find "$src/build/dev/docs/shire" -name '*.html' -exec \
     perl -pi -e "s/\\?v=\\d+/?v=$stamp/g" {} +
   pack "$src/build/dev/docs/shire" "$name-docs" "$dir/$name-docs.tar.gz"

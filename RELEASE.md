@@ -23,6 +23,16 @@ A release is a tag `v<version>`, such as `v1.0.0`, on its commit in
 migration file that Shire writes with the one that the last release writes, and
 fails if one changed (`scripts/templates`).
 
+## Recovery work before rollout
+
+A passing local gate covers the scenarios in [RESULTS.md](RESULTS.md).
+The [additional recovery cases](FAILURES.md#what-still-needs-a-recovery-drill)
+need regressions and a tested recovery procedure. In particular, an operator
+cannot infer the original destination from an outlet name after a move.
+Validate deployment identity, delivery history and ordering, and check
+open obligations on both sides before erasure. See the
+[operating procedure](OPERATIONS.md#recovery-checklist).
+
 ## Before 1.0
 
 In the code:

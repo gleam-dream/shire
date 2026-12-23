@@ -1,5 +1,5 @@
 //// A type for each kind of ID, so that a key made from the wrong field does
-//// not compile. The README quotes it.
+//// not compile. The lending tutorial quotes it.
 
 import gleam/dict
 import shire/codec.{type Codec}

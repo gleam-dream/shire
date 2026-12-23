@@ -1,12 +1,47 @@
-# Shire's public surface
+# Public API
 
-For the library's owner and contributors: what an application may import, and
-why it has this shape. The documentation of each function is in its module
-(`gleam docs build`).
+[Shire](README.md) · [Architecture](DESIGN.md) · [Tutorial](TUTORIAL.md) · [Examples](examples/README.md)
 
-Thirteen modules are public. Everything under `shire/internal` is not, although
-Gleam cannot stop another package from importing it. Nothing is frozen before a
-published 1.0.
+## Build once per store mode
+
+1. **Declare.** Start with `context.new` or `context.rooted`. Thread the
+   returned builder through each address, deadline and outlet declaration.
+   Declare addresses first so workflows can refer to one another.
+2. **Define.** Pass each address, port and the three pure functions to
+   `workflow.define`. Add the results with `context.workflow`. Keep the
+   addresses alongside the definition returned by `context.build`.
+3. **Open.** Call the same application factory with memory or PostgreSQL
+   ports. Use `runtime.memory` with the initial value, or `runtime.open`
+   with a pool name. Supply the matching addresses to that store.
+4. **Connect.** Use `runtime.link` for another context, `runtime.connect`
+   for a receiver written by the application, or `simulation.new` for
+   an in-memory system. Start a supervised worker for durable delivery.
+5. **Call.** `runtime.submit` takes the store, ID, address and command.
+   On success it returns a store and outcome. In memory, keep the new
+   store. On PostgreSQL, the committed data lives in the database.
+
+## Read a result
+
+| Result | Meaning | Caller action |
+| --- | --- | --- |
+| `Ok(#(store, Accepted(answer)))` | The turn accepted the command. | Use the answer. Follow-up work may still be pending. |
+| `Ok(#(store, Owed))` | The turn committed an obligation. | Look up `runtime.settlement` or handle the linked reply. A repeat still returns `Owed`. |
+| `Ok(#(store, Refused(reason)))` | A durable business decision. | Present the refusal. Only a new request gets a new decision. |
+| `Error(Busy)` or `Error(Standby)` | Work could not proceed. | Back off and retry against the writer with the same ID and input. |
+| `Error(Uncertain)` | The commit may have succeeded. | Resolve the original request by retrying the same ID and command. |
+| `Error(ReusedId)` | The ID conflicts with recorded work. | Check the caller's identity and encoding before issuing anything else. |
+
+See [all caller actions](DESIGN.md#what-a-caller-does-with-each-result)
+for the other faults. On a link, the sender's recorded text determines
+whether a delivery is a repeat.
+
+## Module index
+
+Run `scripts/docs` from a checkout to build the HTML reference at
+`build/dev/docs/shire/index.html`. The API pages are local. Guide and
+example links on its home page open the checked-out commit on GitHub.
+The thirteen modules below form the public API. Treat `shire/internal`
+as private even if a direct import compiles. The API can change before 1.0.
 
 | Module | An application uses it to |
 | --- | --- |
@@ -26,6 +61,8 @@ published 1.0.
 
 ## `shire/codec`
 
+[Source and function documentation](src/shire/codec.gleam)
+
 | Items | |
 | --- | --- |
 | `Codec(a)` | A format name with an encoder and a decoder. Opaque. |
@@ -43,6 +80,8 @@ at any depth.
 
 ## `shire/context`
 
+[Source and function documentation](src/shire/context.gleam)
+
 | Items | |
 | --- | --- |
 | `new`, `rooted` | Start a context without or with a root |
@@ -51,6 +90,8 @@ at any depth.
 | `Builder(root, mode)`, `Definition(mode)`, `Root(k)`, `Rootless` | Types for annotations |
 
 ## `shire/workflow`
+
+[Source and function documentation](src/shire/workflow.gleam)
 
 | Items | |
 | --- | --- |
@@ -67,6 +108,8 @@ at any depth.
 given the `Step`, as `save` is, and the time.
 
 ## `shire/port`
+
+[Source and function documentation](src/shire/port.gleam)
 
 | Items | |
 | --- | --- |
@@ -88,6 +131,8 @@ second.
 outside a turn and answers with a `Fault`.
 
 ## `shire/runtime`
+
+[Source and function documentation](src/shire/runtime.gleam)
 
 | Items | |
 | --- | --- |
@@ -118,6 +163,8 @@ The rest takes both.
 
 ## `shire/error`
 
+[Source and function documentation](src/shire/error.gleam)
+
 `Fault` is why a call recorded nothing, or may not have:
 
 | Variants | |
@@ -141,7 +188,15 @@ The rest takes both.
 
 `Declined` (`RetryLater`, `Rejected`) is what a receiver answers.
 
+For operational repairs distinguish `resume` (an item still waiting) from
+`send_again` (a completed delivery offered through today's receiver).
+[Check the route and order](OPERATIONS.md#recovery-checklist) before
+resending. `unanswered` scans the asker. It cannot prove both queues have
+drained.
+
 ## `shire/event`
+
+[Source and function documentation](src/shire/event.gleam)
 
 | Items | |
 | --- | --- |
@@ -157,6 +212,8 @@ compiler refuses to publish one or to give it a receiver by hand.
 
 ## `shire/link`
 
+[Source and function documentation](src/shire/link.gleam)
+
 | Items | |
 | --- | --- |
 | `forward` → `Link` | What an outlet publishes is a command for an address of another context |
@@ -168,6 +225,8 @@ answers `Invalid` to one with another address, or of the other kind.
 
 ## `shire/simulation`
 
+[Source and function documentation](src/shire/simulation.gleam)
+
 | Items | |
 | --- | --- |
 | `new` → `Simulation(world)` | Contexts, links, calls, and three rules over the application's own view of all contexts: `always`, `idle`, `settled` |
@@ -176,6 +235,8 @@ answers `Invalid` to one with another address, or of the other kind.
 | `explore` | Make a schedule from a seed, and shorten it if it fails |
 
 ## `shire/schedule`
+
+[Source and function documentation](src/shire/schedule.gleam)
 
 | Items | |
 | --- | --- |
@@ -189,6 +250,8 @@ needs these types, and an alias carries no constructors.
 
 ## `shire/telemetry`
 
+[Source and function documentation](src/shire/telemetry.gleam)
+
 | Items | |
 | --- | --- |
 | `observer` | The process that handles events, for your supervisor |
@@ -197,6 +260,8 @@ needs these types, and an alias carries no constructors.
 | `Message` | The observer's name is a `Name(Message)` |
 
 ## `shire/conformance`
+
+[Source and function documentation](src/shire/conformance.gleam)
 
 | Items | |
 | --- | --- |
@@ -207,10 +272,13 @@ needs these types, and an alias carries no constructors.
 
 Public because both consumers and `examples/src/billing.gleam` use it as it is.
 Each side has steps of its own, since an address belongs to one definition; the
-lists are compared before the first step. The report is text: nothing branches
-on it.
+lists are compared before the first step. The report is text. See the
+[queue limit](STORAGE.md#one-list-of-commands-both-stores) before comparing
+large backlogs.
 
 ## `shire/migration`
+
+[Source and function documentation](src/shire/migration.gleam)
 
 `main` is the command that writes a file into `priv/migrations`, or checks
 every file there. `file` gives the same name and text without writing it, and

@@ -1,8 +1,96 @@
-# What Shire guarantees, and how
+# Architecture and guarantees
 
-For the reader who must know exactly what Shire promises, where that stops, and
-why. To write a context read [STORAGE.md](STORAGE.md); to run one read
-[OPERATIONS.md](OPERATIONS.md).
+[Start here](README.md) · [Tutorial](TUTORIAL.md) · [API](SURFACE.md) · [Storage](STORAGE.md) · [Operations](OPERATIONS.md)
+
+Shire runs workflows that outlive a process. A **context** is the unit of
+data ownership. A **workflow** is the unit of behavior. A **turn** is the
+unit of atomicity. A process can stop between turns because the next command,
+deadline or outstanding obligation is already in PostgreSQL.
+
+## One context, many workflows
+
+The [case desk](pilot/README.md#model) has two workflows over one table.
+A clerk resolves a case. A deadline can also escalate it. Each workflow loads
+the current case through its own port. Neither needs to own the other workflow
+or keep a second copy of the case.
+
+```mermaid
+flowchart TB
+  client["Caller · ID and command"] --> submit
+  subgraph context["Case desk context"]
+    submit["Runtime · select workflow and instance"]
+    submit --> manage["Manage a case"]
+    submit --> escalate["Escalate a case"]
+    manage --> portA["Management port"]
+    escalate --> portB["Escalation port"]
+    subgraph schema["One PostgreSQL schema"]
+      cases[("Application rows · cases")]
+      journal[("Shire · receipts and instance claims")]
+      pending[("Shire · pending work and deadlines")]
+    end
+    portA --> cases
+    portB --> cases
+    submit --> journal
+    submit --> pending
+    pending --> worker["Worker · deliver committed work"]
+    worker --> submit
+  end
+```
+
+The arrows show dependencies. A turn uses **one** workflow and its port.
+Shire wraps the port's reads and writes, receipt and queued work in the
+same transaction. The worker runs separately. A deadline can cause another
+turn long after the original caller has gone.
+
+| Question | Where the decision belongs |
+| --- | --- |
+| Must two changes succeed or fail together? | One command, one transition and one port that saves all affected rows. |
+| Can two commands independently change the same rows? | Separate workflows can share tables. Each must preserve the invariant on its own. Use [constraints or a shared rule](STORAGE.md#a-rule-that-every-writer-must-keep). |
+| Can a later turn do the work? | Queue a typed message or deadline. The recipient loads its own facts at delivery time. |
+| Does another context own the decision? | Use an [outlet or event](#delivery). Each context commits separately. Design for a refusal, delay or repeated delivery. |
+
+## From declaration to delivery
+
+1. **Build.** Declare addresses on a context builder. Bind each to a port
+   and three functions. `context.build` checks the declarations and returns
+   a definition. Keep the addresses from that definition.
+2. **Open.** A PostgreSQL store pairs the definition with an application-owned
+   pool. A memory store pairs it with a native Gleam value. A port is a
+   mapping between records and the state and facts a command needs.
+3. **Submit.** The caller supplies an address, command and stable message ID.
+   The runtime computes the instance key. A matching receipt answers a retry
+   without running the decision again.
+4. **Decide.** For new work, `load` reads the relevant facts. `decide`
+   chooses an outcome. For a change, `evolve` computes the next state and
+   `react` describes effects. `save` applies the change. A conflict can
+   repeat this attempt with fresh facts and a new database timestamp.
+5. **Commit.** The caller can now recover the recorded outcome. Workers
+   deliver committed effects. A later reply is another command. Neither
+   a pending deadline nor an owed answer holds a transaction open.
+
+### An instance key and a message ID do different jobs
+
+| Identity | Example | Scope |
+| --- | --- | --- |
+| Root | Company 17 | Optional part shared by related keys |
+| `at` | Company 17 | One instance of this workflow per root |
+| `under` | Company 17, December | One instance per root and part |
+| `apart` | Calendar day | An independent identity, also available in a rootless context |
+| Message ID | Request 831 | Identifies a single submission within the context, across retries |
+| Deployment ID | The identity stored in `shire_deployment` | Distinguishes outgoing work from different databases of the same context |
+
+## Where safety comes from
+
+| Boundary | What Shire checks | What the application must do |
+| --- | --- | --- |
+| Gleam types | Address payloads, key types, deadline ownership types and store modes | Give different kinds of ID distinct types. Keep callbacks pure. |
+| Build and open | Declaration consistency, expected runtime schema, release revision and recorded formats | Maintain migrations, compatible rules and the application's constraints. Some effect targets are checked only when emitted. |
+| One attempt | Instance claim, serializable reads, receipt identity and atomic writes | Load every relevant predicate through the supplied handle. Keep SQL in the correct phase. |
+| After commit | Durable work and repeat detection while identifying records remain | Deduplicate external calls. Protect the [identity and history needed for recovery](OPERATIONS.md#recovery-checklist). |
+
+Read the [transaction steps](#a-turn-step-by-step), [admission and retries](#admission-and-retries),
+[delivery](#delivery), [time](#time), [replay](#replay) and
+[known limitations](#known-limitations) for the details.
 
 ## Contexts, workflows and instances
 
@@ -12,9 +100,9 @@ refusal, and its deadlines.
 
 An address finds an **instance** in each command. In a rooted context `at` keys
 the instance by the root, and `under` by the root and a part. `apart` keys it by
-an identity of its own. Turns of one instance run one after another. There is no
-lock between instances, not even between a root and its parts, and no control of
-which tenant may call.
+an identity of its own. Turns of one instance run one after another. A root and its parts do
+not share an automatic instance lock. Their database operations can still
+conflict. The application authorizes tenant access.
 
 Two workflows may write the same row, because one transaction covers every read
 and write behind a decision. Each workflow must keep the domain's rules when it
@@ -44,9 +132,10 @@ PostgreSQL:
   the item. It saves nothing and queues nothing. So does a constraint that the
   decision [names](STORAGE.md#a-rule-that-every-writer-must-keep), if the save
   breaks it.
-- **Faults commit nothing.** The ID stays unused. The exception is `Uncertain`:
-  the connection failed while COMMIT was outstanding, and the same ID with the
-  same command finds out.
+- **A failed attempt leaves no new receipt.** `Uncertain` means the caller
+  lost confirmation while COMMIT was outstanding, including when a time
+  limit expired. Retry with the original ID and command to resolve it.
+  A failure in a later delivery step cannot undo an earlier remote commit.
 - **The database gives the time.** See [Time](#time).
 
 The memory store gives the same outcomes for turns one after another. It has no
@@ -99,7 +188,7 @@ without steps 1 and 2.
    transaction as this turn's own. It names no table, so it cannot wait.
 3. One statement checks [the release](#the-release-fence), reads the clock,
    which is the turn's `now`, looks for the ID's receipt, and reads the
-   deployment's identity. A receipt ends the turn here.
+   deployment's identity. A matching receipt skips the decision. For a redelivered item, Shire also checks whether the queue still needs acknowledgment.
 4. Claim the instance: insert or raise its row, and name this turn's receipt in
    it. A trigger checks at COMMIT that the receipt is there. For a delivery,
    delete the item. If it is gone, replaced or paused the delivery is
@@ -590,9 +679,35 @@ under way.
 
 ### Links
 
-A link (`shire/link`) takes the place of a receiver when the other side is a
-Shire context. In step 2 above it runs these turns, each in a transaction of
-its own:
+This sequence follows a request that the recipient takes now and answers
+later. Each commit belongs to one context. The workers may restart between
+any two steps. The sender's worker fetches the late reply.
+
+```mermaid
+sequenceDiagram
+    participant A as Asking context
+    participant W as Asking worker
+    participant B as Responding context
+    A->>A: Commit command, receipt and outgoing request
+    W->>B: Deliver request with stable ID
+    B->>B: Commit Owed and open obligation
+    B-->>W: Owed
+    W->>A: Record delivery and consume outgoing item
+    B->>B: Later turn settles and queues reply
+    W->>B: Fetch reply for this asker
+    W->>A: Submit reply as a new turn
+    A-->>W: Recorded outcome
+    W->>B: Acknowledge reply
+```
+
+If the worker stops after committing the reply in the asking context but
+before acknowledging it, the responder can offer it again. The retained
+receipt at the asker makes the repeated delivery safe. A
+[restore](OPERATIONS.md#recovery-checklist) can remove that evidence.
+
+A link (`shire/link`) takes the place of an
+[outlet receiver](#outlets). During the receiver call it runs these turns,
+each in a transaction of its own.
 
 1. In the other context, submit the mapped command under the outlet's ID.
 2. For a `request`, submit what was recorded there, an answer or a refusal, to
@@ -803,18 +918,25 @@ at `REPEATABLE READ`, and the message runs a second time.
   to that, and its instance's row. A reply's text names its request, so the reply
   to another one is never taken for it. If the turn had settled a request that stays,
   that settlement names it by the digest.
-- A request whose reply was not taken yet stays whole, because the reply is found
-  through it. In the context that asked it stays until its answer has come. Whether
-  it has is not written anywhere: the receipt of the answer's turn, whose ID follows
-  from the request's, or its digest, says it.
+- The responder keeps an obligation while it owes an answer. On the asking
+  side Shire infers a request from the outlet's link kind and first-link
+  time. It looks for a reply receipt or its digest under the derived ID.
+  A clock reversal or a change from a manual receiver can make this inference
+  wrong. [Check both sides before erasure](OPERATIONS.md#erasing-a-person).
 - So an answer goes only with its request. If the digest of an answer were
   forgotten and its request stood, that would have no answer again.
 - A link's step that meets `Erased` is done if nothing depends on what it came
   to: a message without a reply, a reply that was taken, or one to a request that is
-  erased, which had its answer. A request that needs its reply is rejected, and
-  goes to the quarantine.
+  erased. The last case assumes the answer was already taken. If the
+  classification above was wrong, the late reply can disappear.
+  A request that still needs an answer is rejected and quarantined.
 
 ## Known limitations
+
+- Restoring one database can lose receipts, change outgoing identity or
+  expose a later ordered item before its predecessor has been recovered.
+  `send_again` uses the current receiver. Follow the
+  [recovery checklist](OPERATIONS.md#recovery-checklist) before resuming traffic.
 
 - There is no transaction across contexts. Outlets deliver at least once.
 - A copy of a database that sends beside its original, and was not
@@ -850,7 +972,7 @@ at `REPEATABLE READ`, and the message runs a second time.
   other contexts ([OPERATIONS.md](OPERATIONS.md#retention-and-erasure)).
 - A wrong `save` is silent in production. `runtime.checked` is for tests.
 - Any caller can submit to an address that is meant for deadlines only, unless
-  its command holds a value of an opaque type, as [README](README.md#the-rules)
+  its command holds a value of an opaque type, as [the lending tutorial](TUTORIAL.md#the-rules)
   shows. Shire does not say in a turn who sent the command.
 - An effect whose target belongs to another definition is found by the turn that
   produces it, not by `context.build`.
