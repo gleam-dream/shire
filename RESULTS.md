@@ -367,6 +367,22 @@ and 501 of others after them were done at 1,025 a second (477–1,206) and
 1,078 (763–1,339). These are six runs of each by turns, at a load of 16 to 33,
 with 250 to 292 queries and 1,240 to 1,661.
 
+The worker of these runs went through its queue in another way than today's, which
+owns a process for each delivery and remembers for each instance where it passed
+over an item. The two took turns on one machine that other programs used too. One
+item of an instance that failed behind the backlog of a busy one waited 13.9 s with
+the first and 1.2 s with the second. Deliveries a second, medians:
+
+| Queue | The worker above | Today's |
+| --- | ---: | ---: |
+| Items of many instances | 3,625 | 4,734 |
+| Items of 20 instances | 3,703 | 4,037 |
+| Items of one instance | 925 | 937 |
+
+The runs of one kind scatter by more than the last two differences. When 14 instances
+each have items with 1,500 of a slow one between them, a page looks 641 to 660
+times for all of them. One pass through that queue has 468 looks.
+
 ### What the journal's key costs
 
 One caller, one small command after the other, on ten million receipts: 30
