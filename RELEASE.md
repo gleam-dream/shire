@@ -13,7 +13,7 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | Changed message formats | One step, always with a new revision | A third form of a codec |
 | Backup and restore | One schema with pending work | Production size, and recovery to a point in time |
 | Pilot | Packaged, under a restricted role | A deployment |
-| Public surface | Twelve modules; [SURFACE.md](SURFACE.md) has the decisions | A freeze at a published 1.0. A new variant of `Fault` is then a major change. |
+| Public surface | Thirteen modules; [SURFACE.md](SURFACE.md) has the decisions | A freeze at a published 1.0. A new variant of `Fault` is then a major change. |
 | Packaging | `scripts/release` builds everything twice, compares, uses the source archive from an application outside the repository, and qualifies a clone | A licence and a Hex package. A build without access to Hex. |
 
 `scripts/release` works on a committed `production` branch and publishes

@@ -12,6 +12,17 @@ The tables, their migrations and their queries are yours. A workflow reaches
 them through a **port**: `load` reads its state, `save` writes what was decided.
 The same rules also run in memory, for tests and simulation.
 
+| Part | Is responsible for |
+| --- | --- |
+| A workflow, which you write | Pure decisions: whether to accept a command, the change, and what follows from it |
+| The context, which you write | Rules that several workflows share, the ports, the constraints and the schema |
+| Folio's runtime | Isolation, atomicity, retries, receipts, and the delivery of queued work |
+
+**Folio trusts the SQL in your ports.** A `load` that leaves out a row a rule needs, or
+a query that writes where it should read, is a mistake that Folio cannot prevent.
+[DESIGN.md](DESIGN.md#what-folio-cannot-check) says what it does find, and what the
+database can keep for you.
+
 Folio is before 1.0 and has no licence yet. [RELEASE.md](RELEASE.md) says what is
 missing.
 
@@ -337,8 +348,8 @@ pub fn memory() -> LoanPort(Memory(Shelves)) {
 
 Each call returns a new store, `runtime.at` moves its clock, and `runtime.data`
 returns the value. `runtime.checked` loads again after each save and faults
-unless the state is the evolved one. It also runs each rule twice, and faults if
-one reads a clock or a random number. Use it in every test:
+unless the state is the evolved one. It also runs each rule twice, and faults if the
+second run gives something else. Use it in every test:
 
 ```gleam
 let assert Ok(app) = loans.new(loans.memory())

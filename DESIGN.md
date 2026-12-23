@@ -54,14 +54,21 @@ concurrency, no retries and no quarantine. Its outlets are served only in a
 
 ### What Folio cannot check
 
+A workflow's functions and a port's queries are the application's, and Folio trusts
+them. The types keep a `load` from `wrote` and `each`, and a turn on a
+[checked store](STORAGE.md#runtimechecked) finds a `load` that writes and a `save`
+that keeps another state. Neither proves that the SQL is right.
+
 - **Pure callbacks.** Folio runs `decide`, `evolve`, `react` and the codecs again
   on every retry and on replay. Do no I/O in them, read no clock and draw no
-  random numbers. Use the command, the loaded facts and `now`.
+  random numbers. Use the command, the loaded facts and `now`. A checked store runs
+  a rule twice and finds a difference between the two, and nothing else.
 - **A complete rule.** A rule over shared rows holds only if every workflow
   that can break it loads them, or if the
   [database keeps it](STORAGE.md#a-rule-that-every-writer-must-keep).
 - **What one query function does with its connection.** A port asks its
-  queries through a handle, but each query gets the raw connection. See
+  queries through a handle, but each query gets the raw connection. So one can
+  [write in a `load`](STORAGE.md#a-write-in-load). See
   [STORAGE.md](STORAGE.md#what-a-failure-in-a-port-becomes).
 - **Other writers.** A program that writes a table a decision reads must use a
   serializable transaction, or a workflow.
