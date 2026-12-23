@@ -1,9 +1,10 @@
 //// Events in memory: every listener hears every order once, under every
 //// schedule that is tried, with deliveries that stop halfway.
 
+import feed.{Post}
 import folio/error
 import folio/runtime
-import folio/schedule.{Deliver, Submit}
+import folio/schedule.{Deliver, Faulted, Settle, Submit}
 import folio/simulation
 import gleam/dict.{type Dict}
 import gleam/int
@@ -11,6 +12,18 @@ import gleam/list
 import gleam/result
 import gleam/string
 import shop.{type Book, Order}
+
+/// One test alone, for `scripts/planted`.
+pub fn main() -> Nil {
+  case scenario() {
+    "one_key_twice_test" -> one_key_twice_test()
+    "a_ticket_used_again_test" -> a_ticket_used_again_test()
+    other -> panic as other
+  }
+}
+
+@external(erlang, "folio_test_ffi", "scenario")
+fn scenario() -> String
 
 type World =
   Dict(String, Book)
@@ -128,4 +141,61 @@ pub fn refused_links_test() -> Nil {
   // Nobody has to listen.
   let assert Ok(_) = world(fn(_, _) { [] }, once, fn(_) { Ok(Nil) })
   Nil
+}
+
+/// One key twice, in one turn or in two, before the first was copied and after:
+/// the same text is one event, which leaves nothing in the queue, and another
+/// text is refused.
+pub fn one_key_twice_test() -> Nil {
+  let run = fn(posts, schedule) {
+    let feed = feed.feed(feed.in_memory())
+    let assert Ok(sim) =
+      simulation.new(
+        world: dict.new(),
+        contexts: [
+          simulation.context(
+            runtime.memory(feed.definition, dict.new()),
+            fn(_, store) { runtime.data(store) },
+          ),
+        ],
+        links: [],
+        calls: list.map(posts, fn(post: #(String, List(feed.Item))) {
+          simulation.call(post.0, feed.post, Post(post.0, post.1, 0))
+        }),
+        always: fn(_) { Ok(Nil) },
+        idle: fn(_) { Ok(Nil) },
+        settled: fn(_) { Ok(Nil) },
+      )
+    simulation.run(sim, schedule)
+    |> result.map(fn(run) { dict.size(run.world) })
+    |> result.map_error(fn(failure) { failure.problem })
+  }
+  let item = #("k", "text")
+  let other = #("k", "another")
+  let reused = Error(Faulted(error.ReusedId))
+  let together = fn(items) { run([#("a", items)], [Submit("a"), Settle]) }
+  assert together([item, item]) == Ok(1)
+  assert together([item, other]) == reused
+  let waiting = fn(second) {
+    run([#("a", [item]), #("b", [second])], [Submit("a"), Submit("b"), Settle])
+  }
+  assert waiting(item) == Ok(2)
+  assert waiting(other) == reused
+  let copied = fn(second) {
+    run([#("a", [item]), #("b", [second])], [
+      Submit("a"),
+      Settle,
+      Submit("b"),
+      Settle,
+    ])
+  }
+  assert copied(item) == Ok(2)
+  assert copied(other) == reused
+}
+
+/// A repeat takes its own item from the queue, and not one that came since.
+pub fn a_ticket_used_again_test() -> Nil {
+  let feed = feed.feed(feed.in_memory())
+  let store = runtime.memory(feed.definition, dict.new())
+  assert feed.used_again(store, feed) == [#("k", "another")]
 }

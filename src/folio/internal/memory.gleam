@@ -85,6 +85,18 @@ fn change(
   }
 }
 
+/// The queue without this item, if it is still the one that was read, as
+/// `take.sql` has it.
+fn take(
+  pending: Dict(String, p.Work),
+  work: p.Work,
+) -> Result(Dict(String, p.Work), Fault) {
+  case dict.get(pending, work.id) == Ok(work) {
+    True -> Ok(dict.delete(pending, work.id))
+    False -> Error(error.Obsolete)
+  }
+}
+
 pub fn transact(
   state: State,
   data: mode,
@@ -96,12 +108,7 @@ pub fn transact(
     p.Session(
       data:,
       receipt: fn() { Ok(entry(state, request.id)) },
-      take: fn(work) {
-        case dict.get(state.pending, work.id) == Ok(work) {
-          True -> Ok(Nil)
-          False -> Error(error.Obsolete)
-        }
-      },
+      take: fn(work) { take(state.pending, work) |> result.replace(Nil) },
       // A load cannot write, and a save returns a new value, so one that is
       // refused left nothing.
       unwritten: fn(_) { Ok(Nil) },
@@ -120,17 +127,19 @@ pub fn transact(
       origin: state.origin,
     )
   use attempt <- result.try(run(session))
+  // The item goes with a turn, and with a repeat of one.
+  let remaining =
+    p.source(request.cause)
+    |> option.to_result(error.Obsolete)
+    |> result.try(take(state.pending, _))
+    |> result.unwrap(state.pending)
   case attempt {
     p.Replay(receipt) -> {
       let #(owed, receipt) =
         ask_again(state.owed, receipt, p.asker_of(request.cause))
-      Ok(#(State(..state, owed:), data, receipt))
+      Ok(#(State(..state, pending: remaining, owed:), data, receipt))
     }
     p.Commit(receipt, actions, data, _) -> {
-      let remaining = case p.source(request.cause) {
-        None -> state.pending
-        Some(work) -> dict.delete(state.pending, work.id)
-      }
       let owed = case p.reply(receipt) {
         Ok(p.Later) -> {
           let owing = p.Obligation(receipt.id, receipt.owner, None)

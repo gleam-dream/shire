@@ -1,6 +1,7 @@
 //// Events on PostgreSQL: who gets a copy, from when on, and what stays behind.
 //// `scripts/check` runs it, and `scripts/planted` runs scenarios by name.
 
+import feed.{Post}
 import folio/codec
 import folio/conformance.{call}
 import folio/error
@@ -73,6 +74,7 @@ const with_admin = [
   #("older", older),
   #("granted", granted),
   #("compared", compared),
+  #("paired", paired),
 ]
 
 pub fn main() -> Nil {
@@ -1244,6 +1246,80 @@ fn compared(_: Pool, w: World) -> Nil {
     waits(w)
   io.println(
     "postgres: memory and PostgreSQL queued the same events and the same copies, for the subscribers that the database had",
+  )
+}
+
+/// One key twice, in one turn or in two, before the first was copied and after:
+/// both stores give the same answers, and the same text leaves nothing behind.
+fn paired(admin: Pool, _: World) -> Nil {
+  installed.create(admin, "paired_feed")
+  let pool = installed.connect("paired_feed", pog.pool_size(_, 2))
+  installed.new(pool, "feed", 1, [feed.table])
+  let ours = feed.feed(feed.on_postgres())
+  let theirs = feed.feed(feed.in_memory())
+  let store = runtime.checked(installed.open(ours.definition, pool))
+  let count = installed.number(pool, _)
+  let empty = fn() {
+    installed.execute(
+      pool,
+      "TRUNCATE feed.posts, feed.folio_pending, feed.folio_journal, feed.folio_instances CASCADE",
+    )
+  }
+  let compare = fn(steps) {
+    empty()
+    let steps = fn(post) {
+      use #(id, items) <- list.map(steps)
+      case items {
+        [] -> conformance.deliver(duration.milliseconds(1000))
+        _ -> call(id, post, Post(id, items, 0))
+      }
+    }
+    let ended =
+      conformance.run(
+        postgres: conformance.side(
+          store,
+          fn(_) {
+            rows(pool, "SELECT id, times FROM feed.posts") |> dict.from_list
+          },
+          steps(ours.post),
+        ),
+        memory: conformance.side(
+          runtime.memory(theirs.definition, dict.new()),
+          runtime.data,
+          steps(theirs.post),
+        ),
+      )
+    #(ended, count("SELECT count(*) FROM feed.folio_pending"))
+  }
+  let item = #("k", "text")
+  let other = #("k", "another")
+  let copying = #("", [])
+  let posted = "accepted 1"
+  let unheard = "unheard"
+  let reused = "failed ReusedId"
+  let assert #(Ok([a, b]), 0) = compare([#("a", [item, item]), copying])
+  let assert True = [a, b] == [posted, unheard]
+  let assert #(Ok([a]), 0) = compare([#("a", [item, other])])
+  let assert True = a == reused
+  let waiting = fn(second) {
+    compare([#("a", [item]), #("b", [second]), copying])
+  }
+  let assert #(Ok([a, b, c]), 0) = waiting(item)
+  let assert True = [a, b, c] == [posted, posted, unheard]
+  let assert #(Ok([a, b, c]), 0) = waiting(other)
+  let assert True = [a, b, c] == [posted, reused, unheard]
+  let copied = fn(second) {
+    compare([#("a", [item]), copying, #("b", [second]), copying])
+  }
+  let assert #(Ok([a, b, c, d]), 0) = copied(item)
+  let assert True = [a, b, c, d] == [posted, unheard, posted, unheard]
+  // The second one can never be copied, so it waits for a person.
+  let assert #(Ok([a, b, c, d]), 1) = copied(other)
+  let assert True = [a, b, c, d] == [posted, unheard, posted, reused]
+  empty()
+  let assert [#("k", "another")] = feed.used_again(store, ours)
+  io.println(
+    "postgres: one key twice, in a turn or in two, came to the same as in memory, and what was the same event left nothing in the queue",
   )
 }
 

@@ -140,6 +140,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Input | An empty ID; an ID or key over 512 bytes; a NUL character anywhere in a command; a due time outside 0 to 2^63−1; a value that does not survive its codec | `Invalid` |
 | Input | An address, or an effect's target, of another definition | `Mismatch` |
 | Input | One deadline armed or cancelled twice in a turn | `DuplicateDeadline` |
+| Input | Two events with one key and different texts, in a turn or while the first waits | `ReusedId` |
 | Port | See [STORAGE.md](STORAGE.md#what-a-failure-in-a-port-becomes) | `Port`, `Constraint`, `Storage` or `Corrupt` |
 | Port | The save breaks a constraint that the decision names with `Unless` | `Refused(reason)`, **recorded** |
 | Stored text | A command, answer or refusal that the codec does not read back exactly | `Corrupt` |
@@ -684,7 +685,7 @@ at `REPEATABLE READ`, and the message runs a second time.
 - Events and their copies have no order, and none is kept for a listener that
   subscribes later.
 - A second event under a used key is found by its copying, not by the turn that
-  announces it, unless the first still waits.
+  announces it, unless that turn announced the first too, or it still waits.
 - Nothing ends a subscription but an operator. Copies for a listener that is gone
   add up until then.
 - A node that cannot reach a listener, or has old code for it, postpones items

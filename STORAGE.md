@@ -592,10 +592,10 @@ one event.
   placed". What can happen again needs more, such as the address and its
   version, for "address changed".
 - It must follow from what your tables keep. An import makes it again from a row.
-- Two events with one key are a mistake. While the first waits to be copied, the
-  turn that announces the second fails with `ReusedId`. After that the turn
+- Two events with one key are a mistake. If one turn announces both, or the first
+  still waits to be copied, the turn fails with `ReusedId`. Later the turn
   commits, the copying of the second goes to the quarantine as `reused id`, and
-  nobody hears of it. The same event again is no second one.
+  nobody hears of it. The same event again is no second one, also in one turn.
 
 **From which event on a listener is served.** The first `runtime.link` that names
 a subscriber writes a row in the sender's database. Every event whose copying

@@ -503,6 +503,30 @@ fn compile_effects(
       }
     }
   })
+  |> result.try(once)
+}
+
+/// What a decision announced twice under one key is one event, unless it says two
+/// things. The IDs of the others follow from their places, so this comes last.
+fn once(actions: List(p.Action)) -> Result(List(p.Action), Fault) {
+  use #(kept, _) <- result.map(
+    list.try_fold(actions, #([], dict.new()), fn(seen, action) {
+      let #(kept, announced) = seen
+      case action {
+        p.Announce(work) ->
+          case dict.get(announced, work.id) {
+            Error(Nil) -> {
+              let announced = dict.insert(announced, work.id, work.message)
+              Ok(#([action, ..kept], announced))
+            }
+            Ok(message) if message == work.message -> Ok(seen)
+            Ok(_) -> Error(error.ReusedId)
+          }
+        _ -> Ok(#([action, ..kept], announced))
+      }
+    }),
+  )
+  list.reverse(kept)
 }
 
 /// What a decision came to: the reply, and unless it was refused, the step to
