@@ -149,7 +149,7 @@ PostgreSQL server tools. With Nix, `nix develop` supplies the project tools.
 
 | Script | Does |
 | --- | --- |
-| `scripts/check` | The whole gate, several parts at a time. `scripts/check <part>` runs one alone. Without the tools it runs itself again in a pinned Nix shell. |
+| `scripts/check` | The whole gate, several parts at a time. `scripts/check <part>` runs one alone, and `scripts/check 2/4` the share of the second of four machines, as CI does. Without the tools it runs itself again in a pinned Nix shell. |
 | `scripts/qualify` | The gate, with what an event, an order and owed replies cost, and 100,000 simulated schedules |
 | `scripts/bench <module>` | One example module on its own cluster, for measurements |
 | `scripts/hosts` | Nodes that are killed, cut off or replaced, wrong clocks, and a failover, in containers of one machine. It needs Docker, and names an image that is missing. `--processes` needs no Docker. The gate only compiles it |

@@ -12,7 +12,8 @@
 #        scripts/planted twins        those that keep memory and PostgreSQL equal
 #        scripts/planted ports        what a port writes in `load`, and how it raises
 #        scripts/planted admission    those of a context's places and its queues
-#        scripts/planted lanes        those of a worker's page
+#        scripts/planted pages        those of a worker's page, without a database
+#        scripts/planted lanes        those of a page on PostgreSQL
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -313,7 +314,7 @@ admission() {
   without "a lost attempt goes in front" a_full_queue_does_not_refuse_an_attempt_that_was_admitted_test "$admission" 'Held ++ [Entry|Waiting]' 'Held ++ Waiting ++ [Entry]'
 }
 
-lanes() {
+pages() {
   server=true
   module=page_test
   without "free lanes take the next items" free_lanes_take_the_next_items_test "$page" 'full(page) || page.looking' 'page.lanes != [] || page.looking'
@@ -363,7 +364,9 @@ fn now_and_never() -> Int {
   without "a receiver ends with its delivery" a_receiver_does_not_outlive_its_delivery_test "$poller" 'spawn(fun() -> ends_with(Self, Receiver) end),' ''
   without "a stop is told to each page" a_stop_does_not_wait_for_a_look_test "$poller" '[Pid ! shire_wake || #loop{page={Pid, _, _}} <- maps:values(Loops)],' ''
   without "a wait has a bound beside a long queue" a_wait_does_not_depend_on_what_others_have_behind_it_test "$page" 'let next = next(rules, page)' 'let next = Error(Nil)'
-  server=start_cluster
+}
+
+lanes() {
   module=lanes_check
   without "a backlog of one instance is no delay" backlog "$page" '!page.ended
         || page.at <= now' 'page.at <= now'
@@ -381,4 +384,4 @@ fn now_and_never() -> Int {
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
 }
 
-"${1:?name the guards: erasure, links, listeners, events, chains, twins, ports, replay, memory, admission or lanes}"
+"${1:?name the guards: erasure, links, listeners, events, chains, twins, ports, replay, memory, admission, pages or lanes}"

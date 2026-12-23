@@ -2,6 +2,7 @@
 # The gate. It passes or fails as a whole.
 # Usage: scripts/check          every part, several at a time
 #        scripts/check <part>   one part alone, to look into a failure
+#        scripts/check 2/4      the share of the second of four machines
 #
 # A part is a function `part_<name>` below. Parts that run at the same time
 # never share a cluster, and inside a part one thing runs after another. So a
@@ -192,6 +193,10 @@ part_lanes() {
 
 part_unshared() {
   scripts/planted admission
+  scripts/planted pages
+}
+
+part_unlaned() {
   scripts/planted lanes
 }
 
@@ -516,7 +521,10 @@ part_looks() {
 
 # --- One part ---------------------------------------------------------------
 
-if [[ $# -gt 0 ]]; then
+share=
+if [[ $# -eq 1 && "$1" =~ ^([1-9])/([1-9])$ && ${BASH_REMATCH[1]} -le ${BASH_REMATCH[2]} ]]; then
+  share=$1
+elif [[ $# -gt 0 ]]; then
   if [[ $# -gt 1 ]] || ! declare -F "part_$1" > /dev/null; then
     echo "check: no part \"$*\"; the parts are" $(declare -F | sed -n 's/.* part_//p') >&2
     exit 2
@@ -528,13 +536,47 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest first, so that none runs on alone at the
-# end. The order is by the time that each part took in CI.
-beside="library hosts unshared unguarded unchained planted unheard listeners adversity turns store migrations reservations delivery chains ledger events newcomer rehearsal rejections obligations lanes pilot erasure restart"
-alone="load"
+# end. Each has the seconds that it took in CI, which only say who runs it where.
+beside="library:58 hosts:7 unlaned:459 unshared:436 unguarded:383 unchained:340 planted:297 unheard:240 listeners:177 adversity:118 turns:117 store:107 migrations:105 reservations:102 delivery:82 chains:80 ledger:80 events:73 newcomer:72 rehearsal:69 rejections:49 obligations:40 lanes:39 pilot:39 erasure:36 restart:12"
+alone="load:205"
 if [[ "${SHIRE_QUALIFY:-0}" == 1 ]]; then
-  beside="schedules $beside"
-  alone="$alone looks"
+  if [[ -n "$share" ]]; then
+    echo "check: what is measured for a release runs on one machine" >&2
+    exit 2
+  fi
+  beside="schedules:0 $beside"
+  alone="$alone looks:0"
 fi
+
+# Keep only this machine's share. Every part goes to the machine that has the
+# least to do so far, so each is on one of them, also a part that is new here.
+# A machine does two things at a time, but nothing beside what runs alone.
+if [[ -n "$share" ]]; then
+  busy=()
+  for ((i = 1; i <= ${share#*/}; i++)); do busy[i]=0; done
+  mine() { # mine <cost of a second> <parts>: those of them that are this machine's
+    local part to
+    kept=
+    for part in $2; do
+      to=1
+      for i in "${!busy[@]}"; do
+        if [[ ${busy[i]} -lt ${busy[to]} ]]; then to=$i; fi
+      done
+      busy[to]=$((busy[to] + $1 * ${part#*:}))
+      if [[ $to -eq ${share%/*} ]]; then kept="$kept $part"; fi
+    done
+  }
+  mine 2 "$alone"
+  alone=$kept
+  mine 1 "$beside"
+  beside=$kept
+fi
+names() { # names <parts>: without their seconds
+  local part
+  for part in $1; do printf '%s ' "${part%:*}"; done
+}
+beside=$(names "$beside")
+alone=$(names "$alone")
 cores=$(getconf _NPROCESSORS_ONLN)
 places=${SHIRE_PARTS:-$(((cores + 1) / 2))}
 
@@ -574,7 +616,7 @@ begin() {
   set +m
 }
 
-echo "Running $(wc -w <<< "$beside" | tr -d ' ') parts, at most $places at a time, on $cores cores"
+echo "Running $(wc -w <<< "$beside" | tr -d ' ') parts${share:+ of $share}, at most $places at a time, on $cores cores"
 for part in $beside; do
   while [[ $(jobs -pr | wc -l) -ge $places ]]; do sleep 0.1; done
   begin "$part"
@@ -604,4 +646,4 @@ if [[ -n "$failed" ]]; then
   echo "check: failed:$failed" >&2
   exit 1
 fi
-echo "check: every part passed (${SECONDS} s)"
+echo "check: every part${share:+ of $share} passed (${SECONDS} s)"

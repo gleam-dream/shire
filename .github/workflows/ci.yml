@@ -10,10 +10,15 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: true
 jobs:
-  ci:
-    name: CI
+  gate:
+    name: Gate ${{ matrix.machine }}/4
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      # What fails on one machine says nothing of the others.
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -26,4 +31,15 @@ jobs:
       - name: Formatting
         run: nix flake check --no-update-lock-file
       - name: The gate
-        run: nix develop --no-update-lock-file -c scripts/check
+        run: nix develop --no-update-lock-file -c scripts/check ${{ matrix.machine }}/4
+  # The check that `main` requires. It runs whatever became of the gate, because
+  # GitHub takes a required check that was skipped for one that passed.
+  ci:
+    name: CI
+    needs: gate
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Every machine passed
+        run: test "${{ needs.gate.result }}" = success

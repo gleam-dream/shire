@@ -26,7 +26,8 @@ workload alongside every latency comparison.
 as errors and then runs the checks below in parts, several at a time. Parts
 that run together never share a cluster, and inside a part one thing runs after
 another, so the test that crashes its server disturbs no other. The load runs
-at the end, beside nothing. `scripts/check <part>` runs one part alone.
+at the end, beside nothing. `scripts/check <part>` runs one part alone, and
+`scripts/check 2/4` the share of the second of four machines. CI uses four.
 
 | Check | Source | What must hold |
 | --- | --- | --- |
@@ -66,7 +67,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Shire's own tables | `examples/src/catalog_checks.gleam` | `open` refuses each kind of change by hand and accepts an extra index. |
 | Worker and supervision | `automatic`, `runtime_checks`, `supervision`, `lanes`, `delivery_*` in `examples/src/` | Quarantine, repair and resume; two workers on one schema; order within an instance; restarts. |
 | A context's places | `test/admission_test.gleam`, `scripts/planted admission` (parts `library` and `unshared`) | A quarter of the attempts lost keeps a context wide, and half lost narrows it to one. Beside a full queue of callers the worker has every second place, and an attempt after a lost one goes in front. It counts places and no time. |
-| A worker's page | `test/page_test.gleam`, `lanes_check.gleam`, `scripts/planted lanes` (parts `library`, `lanes` and `unshared`) | Free lanes take the next items beside a turn that is held, never two of one instance, and what was passed over is next. A stop, a wake, a fault and a look that fails are noticed in a page that does not end. A receiver written by hand is called side by side for items of different names, and for one name one at a time. |
+| A worker's page | `test/page_test.gleam`, `lanes_check.gleam`, `scripts/planted pages` and `lanes` (parts `library`, `lanes`, `unshared` and `unlaned`) | Free lanes take the next items beside a turn that is held, never two of one instance, and what was passed over is next. A stop, a wake, a fault and a look that fails are noticed in a page that does not end. A receiver written by hand is called side by side for items of different names, and for one name one at a time. |
 | Outlets | `examples/src/handoff.gleam`, `payout.gleam`, `asking.gleam` | A lost acknowledgement repeats the call, not the effect, over a link and with a receiver written by hand. What an outside service answers is recorded once. |
 | Backup | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | A restored schema replays its old turn. After a release that upgrades the command's codec it delivers its old deadline, replays that turn, and still knows its old IDs after pruning. |
 | Races, crashes and damage | `faults`, `boundary_faults`, `network`, `adversity_*` in `examples/src/` | See [FAILURES.md](FAILURES.md). |

@@ -41,6 +41,7 @@ Run them in `nix develop`, or with direnv.
 | `gleam test` | the unit tests, without a database |
 | `scripts/check` | the whole gate; it starts and removes its own PostgreSQL clusters |
 | `scripts/check <part>` | one part of it |
+| `scripts/check 2/4` | the share of the second of four machines, as in CI |
 | `scripts/qualify` | the gate with 100,000 simulated schedules and the measurements |
 | `scripts/generate <project>` | the code of a project's queries, after a change of its SQL |
 | `scripts/docs` | Build the API reference with links to this commit |
