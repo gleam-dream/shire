@@ -396,11 +396,16 @@ deliveries. The looks take turns:
 - **The front** goes from the oldest item to the end of the queue. An item of an
   instance that has a lane is passed over. The page remembers from where on the
   instance has such items.
-- **What was passed over.** When an instance has no lane any more, a look begins
-  at the first item of it that was passed over. Instances that wait for this take
-  turns. What another look finds of such an instance is later in its order, and
-  is passed over too. An item that is due again while its instance has a lane is
-  looked for first, so an instance that never runs out of work comes back to it.
+- **What was passed over.** The page knows one place for each instance: no item of
+  it that was passed over is before that. When the instance has no lane any more, a
+  look begins there. Of several such instances the one with the oldest place comes
+  first, and what the look goes through or finds counts for all of them. So they
+  share the way. The place of an instance that has a lane does not move. Every second of these looks is for the instance whose turn it is.
+  Otherwise one whose items fail and are due again would always be first. What
+  another look finds of an instance before its place was reached is later in its
+  order, and is passed over too. An item that is due again while its instance has a
+  lane is looked for first, so an instance that never runs out of work comes back
+  to it.
 - **A walk** goes through what is behind the front, for items that are due there
   again or were committed late. One begins after each poll interval, and at once
   when a message is gone that another one follows. Beside deliveries it rests for
@@ -410,17 +415,24 @@ deliveries. The looks take turns:
 The front has every second look. So more than 16 instances whose items fail and
 are due again at once do not keep every lane.
 
-**How long an item waits does not depend on what others have behind it.** Say
-that its instance is free, and that it is the instance's first item that was
-passed over:
+**How long an item waits depends on what is older and still queued, and never on
+what others have behind it.** Say that an item was passed over and that its
+instance is free:
 
-- It is found by the look for its instance. Before that are at most the look
-  under way, two of the front, one of a walk, and four for each other free
-  instance that waits for the same.
-- That look begins where the item was passed over. If items there have gone or
-  came since, it goes on in steps of 16, each with a turn of its own, and only
-  over what is older than the item.
-- Then it needs one of the 16 lanes.
+- The first item of an instance that was passed over is right behind the
+  instance's place, so the look that begins there finds it.
+- A later one can be further on, because the page knows only one place. The way
+  there goes in steps of 16 through what others have in between, which is older
+  than the item.
+- Instances that are free at the same time share that way. The looks for the
+  oldest place take one pass for all of them, and those by turn are as many at
+  most. 14 instances with 1,500 items of a slow one between theirs took 660
+  looks, and one pass through that queue has 468. An instance whose delivery ends
+  later goes from its own place, and may read again what they have read.
+- Of the looks for such instances every second one is for the oldest place. The
+  front has every second look of all, and a walk that is under way at most every
+  second of the others.
+- Then the item needs one of the 16 lanes.
 
 An item that the front has not reached waits for the older ones only. One that is
 due again behind the front waits for the next walk, which goes through all that is

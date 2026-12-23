@@ -128,7 +128,7 @@ type Passed(item) {
     again: Option(Option(item)),
     /// And its last is this one.
     last: item,
-    /// The number of the look after which its turn began. The lowest is next.
+    /// The number of the look after which its turn began.
     since: Int,
   )
 }
@@ -153,6 +153,8 @@ type Page(item, instance, fault) {
     /// The latest one was from the front, and the latest other one was a walk.
     fronted: Bool,
     walked: Bool,
+    /// The latest one for an instance was for the one with the oldest place.
+    oldest: Bool,
     /// Where the front is.
     cursor: Option(item),
     /// Whether it has found the end, and when it looks there again.
@@ -196,6 +198,7 @@ pub fn step(rules: Rules(item, instance, fault)) -> Result(Int, fault) {
       looks: 0,
       fronted: False,
       walked: False,
+      oldest: False,
       cursor: None,
       ended: False,
       at: now,
@@ -450,12 +453,13 @@ fn look(
     full(page) || page.looking != None || page.pause > now,
     page,
   )
-  case which(page, now) {
+  case which(rules, page, now) {
     Error(Nil) -> page
     Ok(#(kind, from)) -> {
       let page = case kind, page.walk {
         Front, _ -> Page(..page, fronted: True, stirred: False, woken: False)
-        NextOf(_), _ -> Page(..page, fronted: False, walked: False)
+        NextOf(_), _ ->
+          Page(..page, fronted: False, walked: False, oldest: !page.oldest)
         Walk, Some(_) -> Page(..page, fronted: False, walked: True)
         Walk, None ->
           Page(..page, fronted: False, walked: True, walk: Some(None))
@@ -481,6 +485,7 @@ fn look(
 /// The front and the others take turns, and so do a walk and the instances that
 /// were passed over.
 fn which(
+  rules: Rules(item, instance, fault),
   page: Page(item, instance, fault),
   now: Int,
 ) -> Result(#(Look(item, instance), Option(item)), Nil) {
@@ -507,7 +512,7 @@ fn which(
       }
     None -> Error(Nil)
   }
-  let next = next(page)
+  let next = next(rules, page)
   let others = case page.walked {
     True -> or(next, walk)
     False -> or(walk, next)
@@ -525,25 +530,36 @@ fn or(one: Result(a, Nil), other: Result(a, Nil)) -> Result(a, Nil) {
   }
 }
 
-/// Of the instances that were passed over and have no lane, the one whose turn
-/// it is.
+/// Of the instances that were passed over and have no lane, the one with the
+/// oldest place. So they go through what lies between their items together. Every
+/// second time it is the one whose turn it is, or one whose items fail and are due
+/// again would always be first.
 fn next(
+  rules: Rules(item, instance, fault),
   page: Page(item, instance, fault),
 ) -> Result(#(Look(item, instance), Option(item)), Nil) {
   let first = {
-    use first, owner, known <- dict.fold(page.passed, Error(Nil))
+    use first, owner, known <- dict.fold(page.passed, None)
     use <- bool.guard(at_work(page, owner), first)
+    let place = option.unwrap(known.again, known.after)
+    let one = Some(#(owner, place, known.since))
     case first {
-      Ok(#(_, least)) if least <= known.since -> first
-      _ -> {
-        let from = option.unwrap(known.again, known.after)
-        Ok(#(#(NextOf(owner), from), known.since))
+      None -> one
+      Some(#(_, least, since)) -> {
+        let sooner = case page.oldest {
+          False -> before(rules, place, least)
+          True -> known.since < since
+        }
+        case sooner {
+          True -> one
+          False -> first
+        }
       }
     }
   }
   case first {
-    Ok(#(look, _)) -> Ok(look)
-    Error(Nil) -> Error(Nil)
+    Some(#(owner, place, _)) -> Ok(#(NextOf(owner), place))
+    None -> Error(Nil)
   }
 }
 

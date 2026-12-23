@@ -318,7 +318,7 @@ lanes() {
   without "no wait behind a busy instance" a_page_looks_through_what_a_busy_instance_has_test "$page" '!page.ended
         || page.at <= now' 'page.at <= now'
   without "a pause at the end of the queue" a_page_looks_through_what_a_busy_instance_has_test "$page" 'let at = clock() + rules.idle' 'let at = clock()'
-  without "an instance goes on with what was passed over" an_instance_goes_on_with_what_was_passed_over_test "$page" 'let next = next(page)' 'let next = Error(Nil)'
+  without "an instance goes on with what was passed over" an_instance_goes_on_with_what_was_passed_over_test "$page" 'let next = next(rules, page)' 'let next = Error(Nil)'
   without "nothing overtakes what was passed over" the_front_has_every_second_look_test "$page" 'case at_work(page, owner) || hidden, known {' 'case at_work(page, owner), known {'
   without "what a stopped lane left is passed over" a_stopped_lane_leaves_the_rest_to_its_instance_test "$page" 'dict.insert(page.passed, lane.owner, known)' 'page.passed'
   without "no instances keep every lane" the_front_has_every_second_look_test "$page" 'True -> or(others, front)
@@ -352,13 +352,17 @@ fn now_and_never() -> Int {
                 {ended'
   without "one bad name spoils no other" an_item_whose_lane_cannot_be_named_is_a_failure_test "$poller" '_ -> together([fun() -> Name(Item) end || Item <- Items], Ms)' '_ -> [died_first || _ <- Items]'
   without "naming has a limit" naming_a_lane_that_does_not_return_is_a_failure_test "$poller" 'folio_ffi:left(Until) ->' 'infinity ->'
-  without "a wait has a bound beside a long queue" a_wait_does_not_depend_on_what_others_have_behind_it_test "$page" 'let next = next(page)' 'let next = Error(Nil)'
+  without "free instances go on from the oldest place" instances_share_the_way_to_their_next_items_test "$page" 'False -> before(rules, place, least)' 'False -> known.since < since'
+  without "every second time by turn" failing_older_items_do_not_stop_that_way_test "$page" 'True -> known.since < since' 'True -> before(rules, place, least)'
+  without "the place of a lane stays" a_look_does_not_move_the_place_of_a_lane_test "$page" '!at_work(page, owner)
+      && !before(rules, known.after, from)' '!before(rules, known.after, from)'
+  without "a wait has a bound beside a long queue" a_wait_does_not_depend_on_what_others_have_behind_it_test "$page" 'let next = next(rules, page)' 'let next = Error(Nil)'
   server=start_cluster
   module=lanes_check
   without "a backlog of one instance is no delay" backlog "$page" '!page.ended
         || page.at <= now' 'page.at <= now'
   without "each sees its own in order" backlog "$page" 'case at_work(page, owner) || hidden, known {' 'case at_work(page, owner), known {'
-  without "its next item is found at once" starved "$page" 'let next = next(page)' 'let next = Error(Nil)'
+  without "its next item is found at once" starved "$page" 'let next = next(rules, page)' 'let next = Error(Nil)'
   without "a death is counted" dying "$runtime" 'page.Died -> count("died", "died")' 'page.Died -> Ok(page.Stop(0))'
   without "a delivery has an end" endless "$page" 'Some(rules.limit))' 'None)'
   without "a stop ends what traps exits" endless "$poller" 'stop_task(Pid, _Timer) -> exit(Pid, kill)' 'stop_task(Pid, _Timer) -> exit(Pid, shutdown), self() ! {'"'EXIT'"', Pid, kill}'

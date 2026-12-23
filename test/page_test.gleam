@@ -276,6 +276,30 @@ pub fn a_stopped_lane_leaves_the_rest_to_its_instance_test() {
   Nil
 }
 
+/// A lane may stop during a look that still shows what it left. The instance goes
+/// on right behind the failure, and nothing of it is overtaken.
+pub fn a_look_does_not_move_the_place_of_a_lane_test() {
+  let of_z = fn(from) { list.map(of_k(from), fn(item) { #("z", item.1) }) }
+  let first = [#("z", 1), #("k", 2), #("k", 3), ..list.drop(of_z(1), 3)]
+  let loop = page(first, idle, never)
+  let assert [z, k] = begun(loop, 2)
+  fail(loop, z, Ok(Stop(0)))
+  process.sleep(20)
+  let front = next(loop.looks)
+  let assert Some(#("z", 16)) = front.after
+  process.send(front.answer, Ok(of_k(17)))
+  let look = next(loop.looks)
+  let assert Some(#("z", 1)) = look.after
+  fail(loop, k, Ok(Stop(0)))
+  process.sleep(20)
+  process.send(look.answer, Ok(list.drop(first, 2)))
+  let assert [Held(item: #("z", 4), ..)] = begun(loop, 1)
+  let assert Some(#("k", 32)) = looked(loop, Ok([]))
+  let assert Some(#("k", 2)) = looked(loop, Ok(list.drop(first, 2)))
+  let assert [Held(item: #("k", 3), ..)] = begun(loop, 1)
+  Nil
+}
+
 /// Two instances are free, and much of both was passed over. The first look is
 /// for one of them. The next one is the front's, else instances whose items fail
 /// and are due again at once keep every lane. And what it finds of the other
@@ -691,6 +715,140 @@ fn wait_beside(slow: Int) -> Int {
 pub fn a_wait_does_not_depend_on_what_others_have_behind_it_test() {
   let assert True = wait_beside(16) <= 3
   let assert True = wait_beside(3200) <= 3
+  Nil
+}
+
+/// So many items for each of several instances, spread through what a slow one
+/// has. The front has seen all of it, and nothing has ended yet.
+fn sparse(many: Int, each: Int, gap: Int) -> #(Loop, Queue) {
+  let items = {
+    use _, i <- list.index_map(list.repeat(Nil, each * gap))
+    let apart = gap / many
+    case i % apart {
+      0 -> #("k" <> int.to_string(i % gap / apart), i + 1)
+      _ -> #("slow", i + 1)
+    }
+  }
+  let loop = limited(idle, 60_000, never)
+  #(loop, answered(loop, queue(items), 100))
+}
+
+/// Several instances that are free go through what lies between their items
+/// together. The looks for the oldest place take one pass for all of them, and one
+/// for each item at most, and the looks by turn are no more than those.
+pub fn instances_share_the_way_to_their_next_items_test() {
+  let #(loop, queue) = sparse(14, 5, 1120)
+  let looks = together(loop, queue).looks - queue.looks
+  let assert True = looks <= 2 * { 5 * 1120 / page.size + 5 * 14 }
+    as { int.to_string(looks) <> " looks" }
+  Nil
+}
+
+/// Like `drive`, but all deliveries take the same time.
+fn together(loop: Loop, queue: Queue) -> Queue {
+  let slow = fn(item: Item) { item.0 == "slow" }
+  use <- bool.guard(list.all(queue.waiting, slow), queue)
+  let #(held, running) =
+    list.partition(queue.running, fn(held) { !slow(held.item) })
+  list.each(held, end)
+  let done = list.map(held, fn(held) { held.item })
+  let waiting =
+    list.filter(queue.waiting, fn(item) { !list.contains(done, item) })
+  together(loop, answered(loop, Queue(..queue, waiting:, running:), 100))
+}
+
+/// An instance with many older items that all fail is free before every look, at
+/// the oldest place. Another one goes on beside it, while the front still has a
+/// long way to go.
+pub fn failing_older_items_do_not_stop_that_way_test() {
+  let items = {
+    use at <- list.map(list.flat_map([1, 17, 33, 49, 65, 81], of_k))
+    case at.1 {
+      2 | 60 | 90 -> at
+      older if older <= 48 -> #("bad", older)
+      _ -> #("slow", at.1)
+    }
+  }
+  let loop = limited(60_000, 60_000, never)
+  let looks = beside_failures(loop, items, [], 0)
+  let assert True = looks <= 40 as { int.to_string(looks) <> " looks" }
+  Nil
+}
+
+/// How many looks it takes until all of "k" is done, 100 at most.
+fn beside_failures(
+  loop: Loop,
+  items: List(Item),
+  running: List(Held),
+  looks: Int,
+) -> Int {
+  let left = list.any(items, fn(item) { item.0 == "k" })
+  use <- bool.guard(!left || looks == 100, looks)
+  let look = next(loop.looks)
+  let items = {
+    use items, held <- list.fold(running, items)
+    case held.item.0 {
+      "slow" -> items
+      // The front goes past the rest of it first.
+      "k" if looks < 20 -> items
+      "k" -> {
+        end(held)
+        list.filter(items, fn(item) { item != held.item })
+      }
+      _ -> {
+        fail(loop, held, Ok(Stop(0)))
+        items
+      }
+    }
+  }
+  process.sleep(10)
+  let from = case look.after {
+    Some(#(_, at)) -> at
+    None -> 0
+  }
+  let more = {
+    use item <- list.map(of_k(int.max(from, 96) + 1))
+    #("slow", item.1)
+  }
+  let found = list.filter(items, fn(item) { item.1 > from })
+  process.send(look.answer, Ok(list.take(list.append(found, more), page.size)))
+  let kept = list.filter(running, fn(held) { held.item.0 == "k" && looks < 20 })
+  beside_failures(loop, items, started(loop, kept), looks + 1)
+}
+
+fn started(loop: Loop, before: List(Held)) -> List(Held) {
+  case process.receive(loop.deliveries, 10) {
+    Ok(held) -> started(loop, [held, ..before])
+    Error(Nil) -> before
+  }
+}
+
+/// Of two free instances the one with the older place comes first, and then the
+/// one whose turn it is, though the older one is free again by then.
+pub fn the_oldest_place_comes_first_and_then_by_turn_test() {
+  let of = fn(who, from) { list.map(of_k(from), fn(item) { #(who, item.1) }) }
+  let first = [#("k", 1), #("z", 2), #("w", 3), ..list.drop(of_k(1), 3)]
+  let loop = page(first, idle, never)
+  let assert [k, z, _] = begun(loop, 3)
+  let assert Some(#(_, 16)) = looked(loop, Ok(of("w", 17)))
+  let assert Some(#(_, 32)) = looked(loop, Ok(of("z", 33)))
+  let look = next(loop.looks)
+  end(z)
+  process.sleep(20)
+  fail(loop, k, Ok(Stop(0)))
+  process.sleep(20)
+  process.send(look.answer, Ok([]))
+  let left = list.append(list.drop(of_k(1), 3), list.take(of("w", 17), 3))
+  let assert Some(#("k", 1)) = looked(loop, Ok(left))
+  let assert [Held(item: #("k", 4), ..) as k] = begun(loop, 1)
+  // The front's, at the end.
+  let look = next(loop.looks)
+  let assert Some(#("z", 48)) = look.after
+  fail(loop, k, Ok(Stop(0)))
+  process.sleep(20)
+  process.send(look.answer, Ok([]))
+  let assert Some(#("w", 32)) = looked(loop, Ok(of("z", 33)))
+  let assert [Held(item: #("z", 33), ..)] = begun(loop, 1)
   Nil
 }
 
