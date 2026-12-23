@@ -209,6 +209,7 @@ ports() {
   without "the load after the save is taken back" hidden "$sql" '"ROLLBACK TO SAVEPOINT folio_trial"' '"RELEASE SAVEPOINT folio_trial"'
   without "it is still the turn's transaction" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(counted: True, rows:, ..)]'
   without "an error is the driver's if its transaction is over" lookalikes src/folio/internal/port.gleam 'fn() { sql.over(connection) }' 'fn() { True }'
+  without "a driver's module is known by its package" named_alike src/folio_ffi.erl 'lists:any(fun(Package) -> lists:member(M, modules(Package)) end,' 'lists:any(fun(Package) -> lists:prefix(atom_to_list(Package), atom_to_list(M)) end,'
   without "a failed transaction is over" retried "$sql" 'Ok(Error(_)) | Error(Nil) -> True' 'Ok(Error(_)) | Error(Nil) -> False'
   without "the server counts" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(in_turn: True, rows:, ..)]'
 }

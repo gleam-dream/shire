@@ -133,14 +133,24 @@ driver_fault(error, {folio_unknown_driver, _}, _) -> false;
 driver_fault(error, #{gleam_error := _, module := <<"pog">>}, _) -> true;
 driver_fault(_, _, Stack) ->
     case [M || {M, _, _, _} <- Stack, not plumbing(M)] of
-        [M | _] -> driver_module(atom_to_binary(M));
+        [M | _] -> lists:any(fun(Package) -> lists:member(M, modules(Package)) end,
+                             [pog, pgo, pg_types]);
         [] -> false
     end.
 
-driver_module(<<"pog", _/binary>>) -> true;
-driver_module(<<"pgo", _/binary>>) -> true;
-driver_module(<<"pg_types", _/binary>>) -> true;
-driver_module(_) -> false.
+%% A module is the driver's by its package: an application may give a name that
+%% begins in the same way. A program that did not start the driver as an
+%% application has not loaded the list either.
+modules(Package) ->
+    case application:get_key(Package, modules) of
+        {ok, Modules} -> Modules;
+        undefined ->
+            case application:load(Package) of
+                {error, {already_loaded, _}} -> modules(Package);
+                ok -> modules(Package);
+                {error, _} -> []
+            end
+    end.
 
 %% Library frames that may sit above the driver's own.
 plumbing(M) ->

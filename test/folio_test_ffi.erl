@@ -1,6 +1,7 @@
 -module(folio_test_ffi).
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
+-export([driver_raises/0, unstarted/0]).
 -export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1, places/1, one/1, wake/1]).
 env(Name) -> list_to_binary(os:getenv(binary_to_list(Name), "")).
 %% Run the test of this module that FOLIO_SCENARIO names.
@@ -125,6 +126,33 @@ connection_shape({single_connection, Conn}, Name) ->
         Found -> erlang:error({pgo_answers_a_checkout_with, Found})
     end;
 connection_shape(Other, _) -> erlang:error({pog_writes_a_connection_as, Other}).
+
+%% What `folio_ffi:driver` makes of an exception in a module of each package of the
+%% driver, and of one in a module that is only named like them.
+driver_raises() ->
+    Made = fun(Work) ->
+        try folio_ffi:driver(Work) of {error, nil} -> lost catch _:_ -> raised end
+    end,
+    {[Made(fun() -> pog_ffi:query(nothing, <<>>, [], 1) end),
+      Made(fun() -> pgo_handler:extended_query(nothing, <<>>, [], none) end),
+      Made(fun() -> pg_int8:encode(none, none, none), nil end)],
+     Made(fun() -> pog_lookalike:checked({error, <<>>}) end)}.
+
+%% The same in a program that has started and loaded no application.
+unstarted() ->
+    Paths = lists:append([["-pa", P] || P <- code:get_path(), filelib:is_dir(P)]),
+    Run = "undefined = application:get_key(pog, modules), "
+        "io:format(\"~p.\", [folio_test_ffi:driver_raises()]), halt().",
+    Port = open_port({spawn_executable, os:find_executable("erl")},
+        [{args, ["-noshell"] ++ Paths ++ ["-eval", Run]}, stderr_to_stdout, exit_status, binary]),
+    printed(Port, <<>>).
+
+printed(Port, Text) ->
+    receive
+        {Port, {data, More}} -> printed(Port, <<Text/binary, More/binary>>);
+        {Port, {exit_status, _}} -> Text
+    after 20000 -> erlang:error(child_does_not_end)
+    end.
 
 other_pool() -> {pool_of_another_version, folio}.
 unknown_pool() -> {folio_unknown_driver, {pool, other_pool()}}.

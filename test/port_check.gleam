@@ -19,6 +19,7 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import pog_lookalike
 import ported.{type AddPort, type Ported, Rules, plain}
 import read_check
 import timing
@@ -54,6 +55,7 @@ pub fn main() -> Nil {
   case scenario() {
     "hidden" -> hidden(on, connect)
     "lookalikes" -> lookalikes(on)
+    "named_alike" -> named_alike(on)
     "cut_off" -> cut_off(Pools(..on, turn: connect(pog.pool_size(_, 4))))
     "retried" -> retried(on, connect(pog.pool_size(_, 4)))
     other -> panic as other
@@ -89,6 +91,10 @@ pub fn run(
   lookalikes(on)
   io.println(
     "postgres: a let assert on an error of the application that looks like the driver's reached the caller as it was, once, and counted in the worker",
+  )
+  named_alike(on)
+  io.println(
+    "postgres: an exception of an application's module whose name begins as the driver's reached the caller as it was, once, and counted in the worker",
   )
   let spare = connect(pog.pool_size(_, 4))
   cut_off(Pools(..on, turn: spare))
@@ -1058,6 +1064,25 @@ fn lookalikes(on: Pools) -> Nil {
   let assert True = count(label) == before + 2 as label
   unused(on, label)
   paused_and_repaired(on, "raised", port)
+}
+
+/// A module is the driver's by its package. A name that begins as one of the
+/// driver's does not make an exception a lost connection, which is tried again
+/// and never counted.
+fn named_alike(on: Pools) -> Nil {
+  let raising = fn(_) {
+    count("named alike")
+    pog_lookalike.checked(Error("own"))
+    Ok(0)
+  }
+  let before = count("named alike")
+  clear(on)
+  let #(app, s) = open(on, loading(raising))
+  let raised = raised_in(fn() { submitted(s, app) })
+  let assert Ok(#("\"own\"", "checked")) = raised as string.inspect(raised)
+  let assert True = count("named alike") == before + 2
+  unused(on, "named alike")
+  paused_and_repaired(on, "raised", loading(raising))
 }
 
 fn own(error: Own) -> Nil {

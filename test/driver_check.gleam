@@ -8,6 +8,7 @@ import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
 import gleam/list
+import gleam/string
 import installed
 import pog
 
@@ -45,6 +46,10 @@ fn dead(pool: process.Name(pog.Message)) -> Int
 @external(erlang, "folio_ffi", "clock")
 fn clock() -> Int
 
+pub fn main() -> Nil {
+  run(installed.connect("postgres", pog.pool_size(_, 2)))
+}
+
 pub fn run(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   pool_shape(pool, name)
@@ -63,8 +68,25 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
   io.println(
     "postgres: pog's pool, its connection and pgo's checkout have the shapes that Folio uses",
   )
+  let known = #([Lost, Lost, Lost], Raised)
+  let assert True = driver_raises() == known as string.inspect(driver_raises())
+  let assert "{[lost,lost,lost],raised}." = unstarted()
+  io.println(
+    "postgres: an exception was the driver's in a module of its packages, also in a program that has started none of them, and not in one that is only named like them",
+  )
   closed(pool)
 }
+
+type Made {
+  Lost
+  Raised
+}
+
+@external(erlang, "folio_test_ffi", "driver_raises")
+fn driver_raises() -> #(List(Made), Made)
+
+@external(erlang, "folio_test_ffi", "unstarted")
+fn unstarted() -> String
 
 /// The server ends every idle connection, as a restart does. pgo leaves them in
 /// the pool, and gives them out again after each failure. Folio throws them
