@@ -370,7 +370,7 @@ Give the worker [a pool of its own](#a-pool-for-the-worker-or-an-import) then.
 More than 256 waiting deliveries of one context and pool are postponed, and 16
 outlets with full pages come near that.
 
-Before calls had a limit, one was measured at 28 seconds until its `Busy`.
+Without a limit, a call was measured at 28 seconds until its `Busy`.
 A shorter limit makes `Busy` more frequent under load, and `Uncertain` if COMMIT
 is slow.
 
@@ -484,7 +484,7 @@ that meets many conflicts. Measured side by side, in ms
 | --- | ---: | ---: |
 | 6,000 due items, filled database | 3.3 | 1.7 |
 | 6,000 due items, new database | 7.8 | 3.4 |
-| 2,500 commands a second that conflicted, before a cure | 43.5 | 4.2 |
+| 2,500 commands a second that conflicted on one page | 43.5 | 4.2 |
 
 What it costs:
 
@@ -503,9 +503,9 @@ What it costs:
 A second pool does not make the flood itself faster, and does not help when
 PostgreSQL or the machine has no capacity left. Nor does it keep a call from
 conflicts of its own: in the last row the caller read the page that the flood
-wrote to, so 17% of its attempts were lost and ran again. Folio's journal was
-that page, and its key [has been changed](DESIGN.md#folios-tables) since. A table
-of the application can do the same.
+wrote to, so 17% of its attempts were lost and ran again. Folio's journal has
+[a key](DESIGN.md#folios-tables) that spreads the rows. A table of the application
+can still have such a page.
 
 ### Conflicts between turns that share nothing
 
@@ -965,9 +965,8 @@ command, and nothing runs.
   forgotten and used again in between, `about` is asked about what stands there
   now, so expect it to be called more than once for a page.
 - It reads every receipt, in pages of 500, and ends after the last one. On one
-  machine a million took 3 seconds with an `about` that compares the text, 9 in
-  a run beside other programs, and 13, in an earlier build, with one that decodes
-  each command.
+  machine a million took 3 seconds with an `about` that compares the text, and 9 in
+  a run beside other programs. One that decodes each command takes longer.
 - `about` sees commands. It does not find a person whom only a message ID, an
   answer, or the trace of somebody else's turn names. Keep people out of IDs,
   and prune traces by age.

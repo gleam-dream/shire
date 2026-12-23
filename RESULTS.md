@@ -104,23 +104,10 @@ records its receipt and one deadline.
 15 rounds of 2,000 on a quiet machine: the median, and in brackets the rounds'
 range.
 
-**A turn became dearer with what it protects.** Three versions ran by turns, 30
-rounds each:
-
-| Version | Submit p50 | p95 | p99 | A second |
-| --- | ---: | ---: | ---: | ---: |
-| Ports and generated queries (`checkpoint/2026-12-21-phase-e`) | 503 µs | 558 | 628 | 1,954 |
-| And limits for a call, shared rules, requests (`checkpoint/2026-12-22-requests`) | 520 µs | 577 | 665 | 1,888 |
-| And erasure, the journal's key, vanished hosts (`checkpoint/2026-12-22-containers`) | 565 µs | 621 | 688 | 1,744 |
-
-So one caller alone waits 12% longer than with the first of them. Under load the
-last is faster, because turns that share nothing no longer
-[conflict](#beside-a-flood).
-
-The limit of a call added about 10 µs to a submit: 544 µs before and 561 µs
-after, medians of 16 runs of each in turns, with a median difference of 10 µs
-between neighbours, which ranged from -40 to 79. Reads are plain queries and
-did not change.
+The limit of a call adds about 10 µs to a submit: 544 µs without it and 561 µs
+with it, medians of 16 runs of each in turns, with a median difference of 10 µs
+between neighbours, which ranged from -40 to 79. A read is a plain query and
+took as long with it as without.
 
 The limit for a silent session added 0.5 to 3.3 µs to a small turn of about
 500 µs: four rounds of 10,000 pairs, with and without it in turns, on a quiet
@@ -187,16 +174,16 @@ with overlapping transfers, each request sent twice.
 | Transfers with duplicates | 192 | 7.2 | 12.1 | 0 |
 
 **Read the other caller's p95 with care.** It rests on 48 calls in a tenth to a
-third of a second, so it is about the third slowest of them. Before the journal's key
-[began with a number](DESIGN.md#folios-tables), 64 keys with IDs in order took
-33.8 ms (p50), and the other caller's p95 was 34.4.
+third of a second, so it is about the third slowest of them. With the ID alone as
+the journal's key, without its [number](DESIGN.md#folios-tables), 64 keys with IDs
+in order took 33.8 ms (p50), and the other caller's p95 was 34.4.
 
 ### One sender and its listeners
 
 A sender and three listeners on one server, two over `link.forward` and one over
-`link.request`. The version before had one loop for everything
-that a worker delivers; now each outlet has its own. Two runs of each, by turns,
-on a machine with other work:
+`link.request`. Each outlet has a loop of its own; the control has one loop for
+everything that a worker delivers. Two runs of each, by turns, on a machine with
+other work:
 
 | | One loop | A loop for each outlet |
 | --- | ---: | ---: |
@@ -207,12 +194,12 @@ on a machine with other work:
 | Polls a second of an idle worker, with a poll of 50 ms | 19 | 72 to 76 |
 
 Four runs of each, one after another without a worker, found no difference for
-a submit (p50 489 to 636 µs before and 441 to 639 after) or one delivery over a
-link (1.4 to 1.9 ms, and 1.5 to 2.0 ms).
+a submit (p50 489 to 636 µs with one loop and 441 to 639 with a loop for each) or
+one delivery over a link (1.4 to 1.9 ms, and 1.5 to 2.0 ms).
 
 **An idle worker polls once for each loop.** A poll walks past what waits for
 others: beside 20,000 due items of another outlet one took 5 to 9 ms, and beside
-200,000 13 to 23 ms, before as after. With many outlets and a long backlog give
+200,000 13 to 23 ms, with one loop or several. With many outlets and a long backlog give
 the worker a longer `poll_ms`.
 
 With one listener in trouble, what the others got of 100 events sent in 5
@@ -235,9 +222,9 @@ turn writes one row and announces it:
 | 1 | 657 / 1,015 | 1,590 | 3,284 | 998 | 1,973 |
 | 10 | 754 / 991 | 1,594 | 3,311 | 751 | 9,175 |
 
-**A turn that announces nothing costs what it did.** The version before and this one
-ran side by side, each with one caller for 10 s, four times: 845 and 847 µs, 908
-and 903, 1,167 and 1,170, 663 and 665, at a load of 20 to 23.
+**A turn that announces nothing pays nothing for events.** Folio without them and
+with them ran side by side, each with one caller for 10 s, four times: 845 and
+847 µs, 908 and 903, 1,167 and 1,170, 663 and 665, at a load of 20 to 23.
 
 A poll walks past copies that nobody takes: 0.8 ms beside none, 1.5 ms beside 10,000
 and 10 ms beside 100,000.
@@ -256,11 +243,11 @@ A poll looks up each due message that waits for another one:
 | 10,000 | 9.9 ms |
 | 100,000 | 112 ms |
 
-**A turn and a poll that have none of it cost what they did.** The version before and
-this one ran by turns, four times each, at a load of 32 to 59. The first run of the
-version before was disturbed and is left out:
+**A turn and a poll that have none of it pay nothing for it.** Folio without orders
+and with them ran by turns, four times each, at a load of 32 to 59. The first run
+without them was disturbed and is left out:
 
-| Median, µs | Before | Now |
+| Median, µs | Without | With |
 | --- | ---: | ---: |
 | `submit` of a turn that sends one message | 589 to 614 | 522 to 667 |
 | Its delivery | 603 to 688 | 493 to 656 |
@@ -289,15 +276,16 @@ These runs are from before the change that the next section measures. None of
 these calls ended `Busy`. The flood lost 0.9% of its attempts to
 conflicts with IDs in order, and 0.2% with random ones.
 
-**Before the [number in the journal's key](DESIGN.md#folios-tables)** the first
-load, in the same hour, left the other caller at 38.1 / 43.5 (41–47) / 80.1 ms and
+**With the ID alone as the journal's key**, without its
+[number](DESIGN.md#folios-tables), the first load, in the same hour, left the other
+caller at 38.1 / 43.5 (41–47) / 80.1 ms and
 was served 1,537 times a second; 7% of its attempts were lost. On a pool of its
 own the other caller had 0.8 / 4.2 (3.7–5.7) / 16.6 ms, and still lost 17% of its
 attempts, because its own IDs sorted next to the flood's.
 
-On a new installation, commands and deliveries now share the few pages that
+On a new installation, commands and deliveries share the few pages that
 the index has. With two pools the other caller lost 10% of its attempts there,
-and 5% with the old key, whose p95 was 1.6 ms (1.5–3.7).
+and 5% with the ID alone, whose p95 was 1.6 ms (1.5–3.7).
 
 300 callers a second and 4,000 due items, all of one account:
 
@@ -384,11 +372,11 @@ with the 95% interval of the median:
 
 | Build | p50 ms | p50 | p95 | Commands a second | WAL a turn, bytes |
 | --- | ---: | --- | --- | --- | ---: |
-| Before erasure | 0.503 | 1 | 1 | 1 | 1,150 |
-| With erasure | 0.517 | 1.03 (1.02–1.03) | 1.03 (1.01–1.03) | 0.97 (0.97–0.98) | 1,046 |
-| With erasure and the key | 0.540 | 1.08 (1.07–1.09) | 1.08 (1.06–1.08) | 0.92 (0.91–0.93) | 1,476 |
+| Without erasure, the ID alone as the key | 0.503 | 1 | 1 | 1 | 1,150 |
+| With erasure, the ID alone as the key | 0.517 | 1.03 (1.02–1.03) | 1.03 (1.01–1.03) | 0.97 (0.97–0.98) | 1,046 |
+| With erasure and the number in the key | 0.540 | 1.08 (1.07–1.09) | 1.08 (1.06–1.08) | 0.92 (0.91–0.93) | 1,476 |
 
-The key alone cost 1.05 (1.04–1.06) at the p50. The same build against itself
+The number alone cost 1.05 (1.04–1.06) at the p50. The same build against itself
 gave 1.00. Right after a checkpoint, when each page is written whole, a turn
 wrote 1,740 bytes of WAL instead of 1,090, because its receipts go to 256 parts
 of the index.

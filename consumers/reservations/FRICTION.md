@@ -269,7 +269,7 @@ reminds an author who leaves it out.
 ### R7. Open: the stock rule is written once but applied by every writer
 
 `inventory.admit` is the one rule, and both workflows that can break it must
-call it with a total they loaded. Folio no longer has a place to declare such
+call it with a total they loaded. Folio has no place to declare such
 a rule, so what stands behind a writer that forgets is the application's own:
 the `CHECK` on the SKU's row, which ends the turn with
 `Constraint("skus_not_oversold")`, and the audit query for a writer that

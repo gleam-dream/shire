@@ -128,7 +128,7 @@ controls run, and then exactly their seven accounts. With it, it finds nothing.
 
 - **The open total reads only open invoices** (finding 6). The query is a `sum`
   with a `WHERE`, and a partial index answers it. An account with 5000 paid
-  invoices still issues. A bounded read of the whole group used to end in a
+  invoices still issues. A bounded read of the whole group would end in a
   fault for every later turn.
 - **A payment references its invoice** (finding 11) by a foreign key. Table
   mappings could not declare a child of a child.
