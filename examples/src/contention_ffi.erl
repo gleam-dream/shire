@@ -17,7 +17,7 @@ pad(N) -> iolist_to_binary(io_lib:format("~9..0b", [N])).
 %% What the observer of a class of calls is given.
 event(_, {called, _, upkeep, _, _, _, _}) -> nil;
 event(Class, {called, _, Call, Ending, Attempts, Conflicts, Spent}) ->
-    Late = case Call of {deliver, _, _, {some, Ms}} -> Ms; _ -> none end,
+    Late = case Call of {deliver, _, _, {some, D}} -> gleam@time@duration:to_milliseconds(D); _ -> none end,
     ets:insert(?MODULE, {{event, Class}, Ending, Attempts, Conflicts, Spent, Late}), nil;
 event(Class, {dropped, N}) -> ets:insert(?MODULE, {{dropped, Class}, N}), nil;
 event(_, _) -> nil.
