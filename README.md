@@ -23,17 +23,17 @@ a query that writes where it should read, is a mistake that Shire cannot prevent
 [DESIGN.md](DESIGN.md#what-shire-cannot-check) says what it does find, and what the
 database can keep for you.
 
-Shire is before 1.0 and has no licence yet. [RELEASE.md](RELEASE.md) says what is
-missing.
+Shire is before 1.0: [RELEASE.md](RELEASE.md) says what is missing. It is under the
+[Apache License 2.0](LICENSE).
 
 ## Install
 
-There is no Hex package. Use a path or a Git dependency in `gleam.toml`:
+There is no Hex package yet. Use a Git or a path dependency in `gleam.toml`:
 
 ```toml
 [dependencies]
-shire = { path = "../shire" }
-# or: shire = { git = "<repository URL>", ref = "<commit>" }
+shire = { git = "https://github.com/gleam-dream/shire.git", ref = "<commit>" }
+# or: shire = { path = "../shire" }
 gleam_time = ">= 1.12.0 and < 2.0.0"  # `Timestamp` and `Duration`
 pog = ">= 4.1.0 and < 4.2.0"          # the driver: the pool, and the generated queries
 gleam_erlang = ">= 1.3.0 and < 2.0.0" # the pool's name

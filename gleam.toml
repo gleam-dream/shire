@@ -1,6 +1,8 @@
 name = "shire"
 version = "0.1.0"
 description = "Back-office workflows as pure decisions, each committed once in one serializable PostgreSQL transaction with its receipt, queued work and deadlines."
+licences = ["Apache-2.0"]
+repository = { type = "github", user = "gleam-dream", repo = "shire" }
 target = "erlang"
 gleam = ">= 1.19.0"
 internal_modules = ["shire/internal", "shire/internal/*"]

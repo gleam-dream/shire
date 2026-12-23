@@ -14,13 +14,12 @@ For the owner. **Shire is not ready for 1.0.** The evidence so far is local
 | Backup and restore | One schema with pending work | Production size, and recovery to a point in time |
 | Pilot | Packaged, under a restricted role | A deployment |
 | Public surface | Thirteen modules; [SURFACE.md](SURFACE.md) has the decisions | A freeze at a published 1.0. A new variant of `Fault` is then a major change. |
-| Packaging | `scripts/release` builds everything twice, compares, uses the source archive from an application outside the repository, and qualifies a clone | A licence and a Hex package. A build without access to Hex. |
+| Packaging | `scripts/release` builds everything twice, compares, uses the source archive from an application outside the repository, and qualifies a clone | A Hex package. A build without access to Hex. |
 
-`scripts/release` works on a committed `production` branch and publishes
-nothing. Its Git bundle can differ in bytes between clones; compare its refs.
+`scripts/release` works on a committed `main` branch and publishes nothing. Its Git bundle can differ in bytes between clones; compare its refs.
 
 A release is a tag `v<version>`, such as `v1.0.0`, on its commit in
-`production`. There is none yet. From the first one on, the gate compares every
+`main`. There is none yet. From the first one on, the gate compares every
 migration file that Shire writes with the one that the last release writes, and
 fails if one changed (`scripts/templates`).
 
@@ -29,7 +28,7 @@ fails if one changed (`scripts/templates`).
 In the code:
 
 1. Fix or accept the consumers' open findings.
-2. Choose a licence and a way to publish.
+2. Decide whether and when to publish on Hex.
 3. Propose to `pg_types` the check of integer sizes that Shire installs in the
    driver. It holds for every `pog` pool on the node.
 4. Accept or change what is cheap to change only before a release: the journal's

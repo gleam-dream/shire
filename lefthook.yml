@@ -1,0 +1,14 @@
+# Install the hooks with `lefthook install`, from inside the dev shell, so that
+# `gleam` is on PATH when you commit. The hook formats the staged files, then
+# builds the library and runs its unit tests, which need no database. The gate,
+# `scripts/check`, runs in CI and by hand.
+pre-commit:
+  piped: true
+  commands:
+    1_format:
+      run: nix fmt -- {staged_files}
+      stage_fixed: true
+    2_build:
+      run: gleam build --warnings-as-errors
+    3_test:
+      run: gleam test

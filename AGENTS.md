@@ -1,0 +1,65 @@
+# Agent instructions
+
+`shire` is a Gleam library for back-office workflows on Erlang and PostgreSQL. An
+application writes each workflow as a pure decision; Shire runs it as one
+serializable transaction with its receipt, queued work and deadlines.
+
+Read [README.md](README.md) for what it does, and [DESIGN.md](DESIGN.md) before
+you change `src/`: it states the guarantees and how each is kept.
+
+| Document | Holds |
+| --- | --- |
+| [DESIGN.md](DESIGN.md) | The design: what a turn guarantees, the tables, what Shire cannot check |
+| [STORAGE.md](STORAGE.md) | For applications: ports, queries, migrations, shared rules |
+| [OPERATIONS.md](OPERATIONS.md) | For operators: releases, monitoring, repairs, erasure |
+| [SURFACE.md](SURFACE.md) | The public modules, and why they have this shape |
+| [FAILURES.md](FAILURES.md) | Each failure looked at, and the check that shows what happens |
+| [RESULTS.md](RESULTS.md) | What was measured, and how |
+| [PROPOSALS.md](PROPOSALS.md) | Changes that are open, and gaps left on purpose |
+| [RELEASE.md](RELEASE.md) | What 1.0 still needs |
+
+## Layout
+
+| Path | Holds |
+| --- | --- |
+| `src/shire/` | The public modules. `src/shire/internal/` is not public. |
+| `test/` | Unit tests (`*_test.gleam`), and programs that the gate runs on a disposable cluster (`*_check.gleam`) |
+| `examples/` | Applications that use the library, each run by the gate; the guides quote them |
+| `pilot/` | A packaged application under a restricted database role |
+| `consumers/` | Two larger applications, with reports of what was hard |
+| `hosts/` | Several nodes in containers. Only `scripts/hosts` runs it; it needs Docker. |
+| `scripts/` | The gate and its tools |
+
+## Commands
+
+Run them in `nix develop`, or with direnv.
+
+| Command | Does |
+| --- | --- |
+| `gleam test` | the unit tests, without a database |
+| `scripts/check` | the whole gate; it starts and removes its own PostgreSQL clusters |
+| `scripts/check <part>` | one part of it |
+| `scripts/qualify` | the gate with 100,000 simulated schedules and the measurements |
+| `scripts/generate <project>` | the code of a project's queries, after a change of its SQL |
+| `scripts/excerpts` | whether the code in the guides is the code that runs |
+| `nix fmt` | formats Gleam, Nix and YAML |
+
+## Rules
+
+- Write a failing test first, and see it fail for the right reason.
+- Do not weaken a guarantee, or what a check asks, to make the gate pass.
+- A guard that a guarantee rests on has a line in `scripts/planted`, which takes
+  it out and expects a check to fail.
+- What a store does on PostgreSQL it does in memory. `test/both_check.gleam` runs
+  the same steps on both.
+- Edit a query's `.sql` file and run `scripts/generate`, never `sql.gleam`.
+- A change of the public API updates SURFACE.md, a change of a guarantee DESIGN.md.
+- Never point a check at a database that it did not make.
+- Name no application that uses the library, in code, documents or commits.
+
+## Commits
+
+The title is `type(scope): subject`, with `!` before the colon if the change
+breaks an application. The subject starts in lower case and says what is so
+afterwards. Add no trailers and no attribution. Commits are GPG-signed; never use
+`--no-verify`.
