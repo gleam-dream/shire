@@ -1253,7 +1253,7 @@ fn copied(admin: Pool) -> Nil {
   )
 }
 
-/// `folio/conformance` on a database that holds erased.erased.
+/// `folio/conformance` on a database that holds erased receipts.
 fn compared(admin: Pool) -> Nil {
   let #(_, w) = world(admin, "compared")
   let assert runtime.Owed =

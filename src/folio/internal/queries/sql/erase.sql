@@ -1,11 +1,11 @@
 -- Leave of these receipts the digest of the ID and the time it was written. Each
 -- is named by all that it was judged by, since under one ID there can be another
 -- by now: its ID, workflow, command and time. One that waits for something, as
--- `recorded.sql` says, is not chosen. With each goes what it owed, the receipt of the reply to that, and the
--- row of its instance if the latest turn there goes too or is not known, as in
--- an adopted installation. The text of a reply says whose it is: see
--- `recorded.sql`. What one of them settled for another receipt stays,
--- and names it by the digest. Each row says whether it was named here, or is a reply.
+-- `recorded.sql` says, is not chosen. With each goes what it owed, the receipt of
+-- the reply to that, and the row of its instance if the latest turn there goes too
+-- or is not known, as in an adopted installation. The text of a reply says whose it
+-- is: see `recorded.sql`. What one of them settled for another receipt stays, and
+-- names it by the digest. Each row says whether it was named here, or is a reply.
 WITH chosen AS (
   SELECT j.shard, j.id
   FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS named (id, machine, command, moment)

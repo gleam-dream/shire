@@ -413,8 +413,8 @@ pub type Difference {
   Unread(id: String, workflow: String)
   /// A recorded turn that the definition decides differently (`Diverged`), or
   /// whose recorded state or facts it reads in another format, or whose record
-  /// it cannot read (`InsufficientEvidence`), under the same revision and rules. It is the
-  /// latest one of its workflow, by its ID in the journal.
+  /// it cannot read (`InsufficientEvidence`), under the same revision and rules.
+  /// It is the latest one of its workflow, by its ID in the journal.
   Turn(id: String, workflow: String, replay: Replay)
 }
 
