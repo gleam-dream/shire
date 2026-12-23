@@ -522,7 +522,7 @@ fn one_connection(pool: process.Name(pog.Message)) -> Nil {
 /// Two deployments of the asker, a database each, send to one helper. Their
 /// message IDs are equal, and what they send does not meet.
 fn deployments(pool: process.Name(pog.Message)) -> Nil {
-  installed.execute(pool, "CREATE DATABASE south")
+  installed.create(pool, "south")
   let other = installed.connect("south", pog.pool_size(_, 2))
   installed.new(other, "asker", 1, [])
   let north = opened(pool)

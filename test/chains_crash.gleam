@@ -38,7 +38,7 @@ pub fn main() -> Nil {
   case only == "" || only == name {
     True -> {
       let database = "crash_" <> name
-      installed.execute(admin, "CREATE DATABASE " <> database)
+      installed.create(admin, database)
       run(chains_check.world(database), database)
     }
     False -> Nil

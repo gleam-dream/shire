@@ -87,7 +87,7 @@ fn alone(scenario: fn() -> Nil) -> Nil
 
 fn crashed(admin: Pool, point: Point) -> Nil {
   let database = "crash_" <> point.name
-  installed.execute(admin, "CREATE DATABASE " <> database)
+  installed.create(admin, database)
   let pool = installed.connect(database, pog.pool_size(_, 8))
   installed.new(pool, "shop", 1, [shop.orders_table])
   list.each(names, fn(name) {

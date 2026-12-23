@@ -17,7 +17,7 @@ fn micros() -> Int
 
 pub fn main() -> Nil {
   let admin = installed.connect("postgres", pog.pool_size(_, 2))
-  installed.execute(admin, "CREATE DATABASE order_cost")
+  installed.create(admin, "order_cost")
   let w = chains_check.world("order_cost")
   list.each(["loose", "line", "loose", "line"], drained(w, _))
   list.each([0, 10_000, 100_000], beside(w, _))

@@ -97,7 +97,7 @@ fn scenario() -> String
 fn world(admin: Pool, name: String, names: List(String)) -> World {
   let database = fn(part) {
     let database = name <> "_" <> part
-    installed.execute(admin, "CREATE DATABASE " <> database)
+    installed.create(admin, database)
     installed.connect(database, pog.pool_size(_, 4))
   }
   let pool = database("shop")

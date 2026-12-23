@@ -297,7 +297,7 @@ fn world(admin: Pool, name: String) -> #(Pool, World) {
 }
 
 fn database(admin: Pool, name: String) -> Pool {
-  installed.execute(admin, "CREATE DATABASE " <> name)
+  installed.create(admin, name)
   // Every scenario has two, and all their connections stay open.
   installed.connect(name, pog.pool_size(_, 2))
 }

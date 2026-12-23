@@ -31,7 +31,7 @@ const limit =
     WHERE name = 'idle_in_transaction_session_timeout')"
 
 pub fn run(admin: Pool) -> Nil {
-  installed.execute(admin, "CREATE DATABASE idle")
+  installed.create(admin, "idle")
   // What this check writes itself is told apart by a setting
   // of its connection.
   let look =

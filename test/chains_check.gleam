@@ -73,7 +73,7 @@ pub fn main() -> Nil {
   case only == "" || only == name {
     True ->
       alone(fn() {
-        installed.execute(admin, "CREATE DATABASE chains_" <> name)
+        installed.create(admin, "chains_" <> name)
         run(world("chains_" <> name))
       })
     False -> Nil

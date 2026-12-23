@@ -48,7 +48,7 @@ pub fn setup() -> Nil {
   list.each(["new", "old"], fn(role) {
     installed.execute(admin, "CREATE ROLE race_" <> role <> " SUPERUSER LOGIN")
   })
-  installed.execute(admin, "CREATE DATABASE race")
+  installed.create(admin, "race")
   let pool = connect("new")
   installed.new(pool, "shop", 1, [shop.orders_table])
   list.each(all, fn(name) {

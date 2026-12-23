@@ -32,7 +32,7 @@ pub fn main() -> Nil {
   let selling = shop.shop(shop.orders_postgres())
   use listeners <- list.each([0, 1, 10])
   let database = "cost_" <> int.to_string(listeners)
-  installed.execute(admin, "CREATE DATABASE " <> database)
+  installed.create(admin, database)
   let pool = installed.connect(database, pog.pool_size(_, 20))
   installed.new(pool, "shop", 1, [shop.orders_table])
   let say = fn(what) {

@@ -40,7 +40,7 @@ pub fn main() -> Nil {
 }
 
 pub fn database(admin: Pool, name: String) -> Pool {
-  installed.execute(admin, "CREATE DATABASE " <> name)
+  installed.create(admin, name)
   again(name)
 }
 
@@ -489,7 +489,7 @@ fn settlement_of(store: Store(Postgres), w: World, copy: Pool) {
 
 pub fn cloned(admin: Pool, from: String, to: String) -> Pool {
   refused(admin, from)
-  installed.execute(admin, "CREATE DATABASE " <> to <> " TEMPLATE " <> from)
+  installed.create(admin, to <> " TEMPLATE " <> from)
   allowed(admin, from)
   few(to)
 }

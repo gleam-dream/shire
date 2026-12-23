@@ -123,7 +123,7 @@ fn define(address, react) {
 }
 
 fn database(admin: Pool, name: String) -> Pool {
-  installed.execute(admin, "CREATE DATABASE " <> name)
+  installed.create(admin, name)
   installed.connect(name, pog.pool_size(_, 2))
 }
 
@@ -143,7 +143,7 @@ fn copy(admin: Pool, from: String, to: String) -> Pool {
         <> from
         <> "'",
     )
-  installed.execute(admin, "CREATE DATABASE " <> to <> " TEMPLATE " <> from)
+  installed.create(admin, to <> " TEMPLATE " <> from)
   allow("true")
   installed.connect(to, pog.pool_size(_, 2))
 }

@@ -126,6 +126,19 @@ pub fn execute(pool: process.Name(pog.Message), sql: String) -> Nil {
   Nil
 }
 
+/// Make a database: a name, and what it is a copy of. The server copies and syncs
+/// a few hundred files for it, which a busy machine has not always done in the
+/// five seconds that the driver gives a query. Only this has longer: another
+/// statement of a check that waits so long waits for a lock.
+pub fn create(admin: process.Name(pog.Message), database: String) -> Nil {
+  let assert Ok(_) =
+    pog.query("CREATE DATABASE " <> database)
+    |> pog.timeout(60_000)
+    |> pog.execute(pog.named_connection(admin))
+    as database
+  Nil
+}
+
 /// The one number this query gives.
 pub fn number(pool: process.Name(pog.Message), sql: String) -> Int {
   let assert Ok(pog.Returned(_, [n])) =

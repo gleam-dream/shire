@@ -23,7 +23,7 @@ fn count(key: String) -> Int
 
 pub fn main() -> Nil {
   let admin = installed.connect("postgres", pog.pool_size(_, 2))
-  installed.execute(admin, "CREATE DATABASE named")
+  installed.create(admin, "named")
   let pool = installed.connect("named", pog.pool_size(_, 20))
   installed.new(pool, "desk", 1, [owing.told_table])
   installed.new(pool, "office", 1, [owing.case_table, owing.one_approval])

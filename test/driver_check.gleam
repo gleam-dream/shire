@@ -70,7 +70,10 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
 /// the pool, and gives them out again after each failure. Folio throws them
 /// away when it meets them: its own work runs, and so does what comes after it.
 fn closed(admin: pog.Connection) -> Nil {
-  let assert Ok(_) = pog.query("CREATE DATABASE closed") |> pog.execute(admin)
+  let assert Ok(_) =
+    pog.query("CREATE DATABASE closed")
+    |> pog.timeout(60_000)
+    |> pog.execute(admin)
   let name = installed.connect("closed", pog.pool_size(_, 4))
   let pool = pog.named_connection(name)
   let ask = fn(connection) {
