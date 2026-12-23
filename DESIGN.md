@@ -481,8 +481,10 @@ So a page may go on for as long as there is work, and what a loop must notice is
 noticed inside the page at once: a stop, a wake, a failed look or a fault of a
 lane. After a fault or a stop it begins nothing more, and its last lane ends the
 page. A worker that stops gives its pages 8 seconds. Then each page ends its
-processes, also those whose code traps exits, and itself. `test/page_test.gleam`
-has each of these rules without a database.
+processes, also those whose code traps exits, and itself. The process of a
+receiver's call ends with its delivery, whatever ends that. What a receiver
+starts itself is the application's. `test/page_test.gleam` has each of these
+rules without a database.
 
 **There is no guarantee of order between items** for which no rule
 [asked for one](#order). Within one lane an instance sees its items in due order,
@@ -506,9 +508,10 @@ offered.
 
 A page whose look dies, or which is killed itself, is reported as `PageLost`, and
 its items stay pending. No code of the application runs there. Its loop goes on
-after a pause, and the others do not notice. After a failed poll, also
-for `SchemaChanged`, a loop tries again with a pause that doubles up to 30
-seconds. Several workers, on one VM or many, may serve one schema.
+after a pause, and the others do not notice. If somebody kills a page, a delivery
+whose code traps exits goes on without its limit. After a failed poll, also for
+`SchemaChanged`, a loop tries again with a pause that doubles up to 30 seconds.
+Several workers, on one VM or many, may serve one schema.
 
 [OPERATIONS.md](OPERATIONS.md#quarantine-and-repair) says which failures are
 postponed, which are counted, and when an item is paused.

@@ -2,12 +2,15 @@
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
 -export([driver_raises/0, unstarted/0]).
--export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1, places/1, one/1, wake/1]).
+-export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1, places/1, one/1, wake/1, linked/1]).
 env(Name) -> list_to_binary(os:getenv(binary_to_list(Name), "")).
 %% Run the test of this module that FOLIO_SCENARIO names.
 one(Module) ->
     {ok, _} = application:ensure_all_started(folio),
     apply(binary_to_atom(Module), binary_to_atom(scenario()), []).
+linked(Pid) ->
+    {links, Pids} = process_info(Pid, links),
+    Pids.
 %% As a loop is told that a message is gone which another one follows.
 wake(Page) -> Page ! folio_wake, nil.
 %% How many turns of a context have a place, and how many wait for one. The

@@ -168,6 +168,8 @@ call_within(Work, Ms) ->
     Self = self(),
     Tag = make_ref(),
     {Pid, Ref} = spawn_opt(fun() ->
+                               Receiver = self(),
+                               spawn(fun() -> ends_with(Self, Receiver) end),
                                Result = try Work()
                                         catch _:_ -> {error,callback_failed}
                                         end,
@@ -188,6 +190,17 @@ call_within(Work, Ms) ->
         receive {'DOWN', Ref, process, Pid, _} -> ok end,
         receive {Tag, _} -> ok after 0 -> ok end,
         {error, nil}
+    end.
+
+%% The link ends a receiver with its caller unless its code traps exits. This
+%% ends it then too. The receiver starts it before any code of the application,
+%% so there is no moment without it.
+ends_with(Caller, Receiver) ->
+    Call = monitor(process, Caller),
+    Ref = monitor(process, Receiver),
+    receive
+        {'DOWN', Call, _, _, _} -> exit(Receiver, kill);
+        {'DOWN', Ref, _, _, _} -> ok
     end.
 
 %% The next turn is a tagged timer message, so unrelated messages neither

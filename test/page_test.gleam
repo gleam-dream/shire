@@ -11,6 +11,7 @@ import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/otp/actor
 import gleam/result
 import gleam/string
 
@@ -72,6 +73,47 @@ fn page(batch: List(Item), idle: Int, halted: fn() -> Bool) -> Loop {
 }
 
 fn limited(idle: Int, limit: Int, halted: fn() -> Bool) -> Loop {
+  use loop, rules <- looping(idle, limit)
+  let rules = Rules(..rules, halted:)
+  let pid =
+    process.spawn_unlinked(fn() { process.send(loop.ends, page.step(rules)) })
+  Loop(..loop, pid:)
+}
+
+/// A page as a worker runs it. `pid` is the worker.
+fn worker(limit: Int) -> Loop {
+  use loop, rules <- looping(idle, limit)
+  let tick = fn(errors, halted, _) {
+    let _ = page.step(Rules(..rules, halted:))
+    #(errors, idle)
+  }
+  let assert Ok(started) = start(0, fn() { Nil }, [tick], [])
+  Loop(..loop, pid: started.pid)
+}
+
+@external(erlang, "folio_poller", "start")
+fn start(
+  errors: Int,
+  lost: fn() -> Nil,
+  own: List(fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)),
+  others: List(fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)),
+) -> actor.StartResult(Nil)
+
+@external(erlang, "folio_poller", "stop")
+fn stop(worker: Pid) -> Result(Nil, Nil)
+
+/// A receiver's call, as a delivery makes it.
+@external(erlang, "folio_poller", "call_within")
+fn call_within(
+  receiver: fn() -> Result(Nil, Broken),
+  ms: Int,
+) -> Result(Result(Nil, Broken), Nil)
+
+fn looping(
+  idle: Int,
+  limit: Int,
+  run: fn(Loop, page.Rules(Item, String, Broken)) -> Loop,
+) -> Loop {
   let looks = process.new_subject()
   let deliveries = process.new_subject()
   let counts = process.new_subject()
@@ -93,18 +135,22 @@ fn limited(idle: Int, limit: Int, halted: fn() -> Bool) -> Loop {
         item.0
       },
       deliver: fn(item) {
-        process.trap_exits(item.0 == "stubborn")
-        ask(deliveries, Held(item, process.self(), _))
+        let hold = fn() {
+          process.trap_exits(item.0 == "stubborn" || item.0 == "receiver")
+          ask(deliveries, Held(item, process.self(), _))
+        }
+        case item.0 {
+          "receiver" -> call_within(hold, 60_000) |> result.unwrap(Error(Lost))
+          _ -> hold()
+        }
       },
       limit:,
       failed: fn(item, why) { ask(counts, Count(item, why, _)) },
       lost: Lost,
-      halted:,
+      halted: never,
       idle:,
     )
-  let pid =
-    process.spawn_unlinked(fn() { process.send(ends, page.step(rules)) })
-  Loop(pid, looks, deliveries, counts, ends)
+  run(Loop(process.self(), looks, deliveries, counts, ends), rules)
 }
 
 fn ask(of: Subject(question), question: fn(Subject(a)) -> question) -> a {
@@ -473,6 +519,37 @@ pub fn a_stopping_worker_takes_nothing_more_test() {
   let assert Ok(_) = next(loop.ends)
   Nil
 }
+
+/// A receiver is ended with its delivery, though its code traps exits: when the
+/// delivery is over its limit, when the worker is killed, and when the delivery
+/// is.
+pub fn a_receiver_does_not_outlive_its_delivery_test() {
+  let begin = fn(limit) {
+    let loop = worker(limit)
+    let assert None = looked(loop, Ok([#("receiver", 1)]))
+    let assert [held] = begun(loop, 1)
+    #(loop, held.pid)
+  }
+  let gone = fn(receiver) { until(fn() { !process.is_alive(receiver) }) }
+  let #(loop, receiver) = begin(100)
+  gone(receiver)
+  let assert Endless = counted(loop, #("receiver", 1), Ok(Stop(idle)))
+  let assert Ok(Nil) = stop(loop.pid)
+  let #(loop, receiver) = begin(60_000)
+  process.unlink(loop.pid)
+  process.kill(loop.pid)
+  gone(receiver)
+  // The delivery is the one that the receiver is linked to.
+  let #(loop, receiver) = begin(60_000)
+  list.each(linked(receiver), process.kill)
+  gone(receiver)
+  let assert Died = counted(loop, #("receiver", 1), Ok(Stop(idle)))
+  let assert Ok(Nil) = stop(loop.pid)
+  Nil
+}
+
+@external(erlang, "folio_test_ffi", "linked")
+fn linked(pid: Pid) -> List(Pid)
 
 pub fn nor_one_that_names_a_lane_test() {
   let loop = page([#("traps", 1)], idle, never)
