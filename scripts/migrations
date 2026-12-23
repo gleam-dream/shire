@@ -137,6 +137,18 @@ shape loans > "$tmp/again"
 same "the refused installation" "$tmp/new" "$tmp/again"
 echo "First file: its down refused pending work, a subscription, what is known of an erased receipt, and the receipt of a turn that was in flight"
 
+# Cigogne applies files in the order of their stamps, and those of one second in
+# that of their names. The clock that stamped the others can also be ahead.
+rm -r "$files"
+mkdir -p "$files"
+touch "$files/20991231235959-notes.sql"
+does step loans
+does step loans 1
+found=$(cd "$files" && echo *)
+[[ "$found" == "20991231235959-notes.sql 21000101000000-folio_loans_1.sql 21000101000001-release_loans_1.sql" ]] ||
+  fail "a new file is not behind the others: $found"
+echo "Order: a new file is stamped later than every file in the folder"
+
 # Behind another migration of the same batch the snapshot is already taken.
 fresh batches
 snapshots

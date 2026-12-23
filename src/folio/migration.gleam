@@ -566,8 +566,8 @@ fn released(revision: String) -> Result(Int, String) {
 @external(erlang, "folio_migration_ffi", "arguments")
 fn arguments() -> List(String)
 
-/// Write a migration stamped with the present time, unless one of this name
-/// exists. The result is its path.
+/// Write a migration stamped with the present time, or later than every file in
+/// the folder, unless one of this name exists. The result is its path.
 @external(erlang, "folio_migration_ffi", "write")
 fn write(name: String, text: String) -> Result(String, String)
 

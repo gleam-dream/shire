@@ -13,9 +13,25 @@ write(Name, Text) ->
         {true, [Path | _]} ->
             {error, unicode:characters_to_binary([Path, " already holds this step"])};
         {true, []} ->
-            {{Y, Mo, D}, {H, Mi, S}} = calendar:universal_time(),
+            {{Y, Mo, D}, {H, Mi, S}} = calendar:gregorian_seconds_to_datetime(later(Folder)),
             Stamp = io_lib:format("~4..0B~2..0B~2..0B~2..0B~2..0B~2..0B", [Y, Mo, D, H, Mi, S]),
             create(unicode:characters_to_binary([Folder, Stamp, Suffix]), Text)
+    end.
+
+%% The present second, or the one after the latest stamp in the folder: files of one
+%% second would be applied in the order of their names.
+later(Folder) ->
+    Now = calendar:datetime_to_gregorian_seconds(calendar:universal_time()),
+    Names = filelib:wildcard(lists:duplicate(14, $?) ++ "-*.sql", Folder),
+    lists:max([Now | [Second + 1 || Name <- Names, {ok, Second} <- [second(Name)]]]).
+
+second(Name) ->
+    maybe
+        {ok, [Y, Mo, D, H, Mi, S], "-" ++ _} ?= io_lib:fread("~4d~2d~2d~2d~2d~2d", Name),
+        true ?= calendar:valid_date(Y, Mo, D) andalso H < 24 andalso Mi < 60 andalso S < 60,
+        {ok, calendar:datetime_to_gregorian_seconds({{Y, Mo, D}, {H, Mi, S}})}
+    else
+        _ -> none
     end.
 
 create(Path, Text) ->
