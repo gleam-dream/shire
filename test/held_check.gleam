@@ -115,13 +115,18 @@ fn unstorable(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   ]
   let calls = process.new_subject()
   let assert Ok(store) =
-    runtime.connect(store, app.said, fn(_, text, _) {
-      process.send(calls, text)
-      case list.find(reasons, fn(bad) { bad.0 == text }) {
-        Ok(#(_, reason, _)) -> Error(error.Rejected(reason))
-        Error(Nil) -> Ok(Nil)
-      }
-    })
+    runtime.connect(
+      store,
+      app.said,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, text, _) {
+        process.send(calls, text)
+        case list.find(reasons, fn(bad) { bad.0 == text }) {
+          Ok(#(_, reason, _)) -> Error(error.Rejected(reason))
+          Error(Nil) -> Ok(Nil)
+        }
+      },
+    )
   let submit = fn(text) {
     let assert Ok(#(_, Accepted(Nil))) =
       runtime.submit(store, text, app.say, text)
@@ -149,9 +154,12 @@ fn unstorable(store: Store(Postgres), pool: Pool, app: App) -> Nil {
     let assert Ok(Nil) = runtime.resume(store, item.id)
   })
   let assert Ok(accepting) =
-    runtime.connect(installed.open(app.definition, pool), app.said, fn(_, _, _) {
-      Ok(Nil)
-    })
+    runtime.connect(
+      installed.open(app.definition, pool),
+      app.said,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, _, _) { Ok(Nil) },
+    )
   delivered(accepting, 4)
   io.println(
     "postgres: a receiver's reason with a NUL, one that was no UTF-8 and a long one were each counted and paused at the third refusal, and the forty items and the deadline behind them were delivered",
@@ -171,13 +179,18 @@ fn unrecorded(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   )
   let calls = process.new_subject()
   let assert Ok(serving) =
-    runtime.connect(store, app.said, fn(_, text, _) {
-      process.send(calls, text)
-      case text {
-        "stuck" -> Error(error.Rejected("no"))
-        _ -> Ok(Nil)
-      }
-    })
+    runtime.connect(
+      store,
+      app.said,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, text, _) {
+        process.send(calls, text)
+        case text {
+          "stuck" -> Error(error.Rejected("no"))
+          _ -> Ok(Nil)
+        }
+      },
+    )
   let others = list.map(int.range(101, 141, [], list.prepend), int.to_string)
   list.each(["stuck", ..others], fn(text) {
     let assert Ok(#(_, Accepted(Nil))) =
@@ -285,10 +298,15 @@ fn overtaken(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   // The same for a message of an outlet: its receiver is not called.
   let calls = process.new_subject()
   let assert Ok(serving) =
-    runtime.connect(store, app.said, fn(_, text, _) {
-      process.send(calls, text)
-      Ok(Nil)
-    })
+    runtime.connect(
+      store,
+      app.said,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, text, _) {
+        process.send(calls, text)
+        Ok(Nil)
+      },
+    )
   let assert Ok(#(_, Accepted(Nil))) =
     runtime.submit(serving, "overtaken", app.say, "overtaken")
   let assert [ticket] = timing.ready(serving, 1, 10)

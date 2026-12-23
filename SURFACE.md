@@ -92,7 +92,7 @@ outside a turn and answers with a `Fault`.
 | Items | |
 | --- | --- |
 | `memory`, `at`, `data` | Make a memory store, move its clock, read its value |
-| `open`, `connect`, `link` | Open a PostgreSQL store; connect an outlet's receiver, or serve it by a link |
+| `open`, `connect`, `link` | Open a PostgreSQL store; connect an outlet's receiver and say which items may go side by side, or serve it by a link |
 | `unopened` | A store that is opened by its first call: the other side of a link |
 | `checked` | Check every `save`, and that each rule gives the same twice, in tests |
 | `within`, `observed` | The same store with another limit for each call, or with an observer |

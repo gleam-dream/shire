@@ -129,7 +129,10 @@ fn failover(admin: Pool) -> Nil {
   let assert Ok(store) =
     runtime.link(installed.open(hub.definition, pool), link, to: served)
   let assert [_, two] = hub.outlets
-  let assert Ok(store) = runtime.connect(store, two, fn(_, _, _) { Ok(Nil) })
+  let assert Ok(store) =
+    runtime.connect(store, two, one_at_a_time_by: fn(_) { "" }, to: fn(_, _, _) {
+      Ok(Nil)
+    })
   let tell = fn(texts) {
     use text <- list.each(texts)
     let assert Accepted(Nil) = insist(store, text, hub.note, text)

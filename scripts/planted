@@ -329,6 +329,9 @@ lanes() {
   without "each sees its own in order" backlog "$page" 'Some(_) -> page.passed' 'Some(_) -> []'
   without "a failed look is the last of its page" failing "$page" 'Error(fault) -> Page(..page, fault: Some(fault))' 'Error(_) -> Page(..page, soon: clock() + rules.idle, late: clock() + rules.idle)'
   without "a running page is woken" followed "$poller" 'Pid ! folio_wake,' ''
+  without "a lane for each name of a receiver" letters "$engine" '|> result.map(name)' '|> result.replace("")'
+  without "one name has one lane" letters "$engine" '|> result.map(name)' '|> result.replace(work.id)'
+  without "an item without a name is not offered" letters "$engine" 'let _ = name(command)' ''
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
 }
 

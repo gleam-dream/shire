@@ -367,7 +367,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   // The failing item's receiver keeps asking to be called later.
   let #(db, out) = source(pool, admin)
   let assert Ok(db) =
-    runtime.connect(db, out, fn(_, k, _) {
+    runtime.connect(db, out, one_at_a_time_by: fn(_) { "" }, to: fn(_, k, _) {
       let _ = bump("retry:" <> k)
       case k {
         "fail" -> Error(error.RetryLater("not now"))
@@ -395,7 +395,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   // The failing item's receiver rejects it.
   let #(db, out) = source(pool, admin)
   let assert Ok(db) =
-    runtime.connect(db, out, fn(_, k, _) {
+    runtime.connect(db, out, one_at_a_time_by: fn(_) { "" }, to: fn(_, k, _) {
       let _ = bump("reject:" <> k)
       case k {
         "fail" -> Error(error.Rejected("no such account"))
@@ -424,7 +424,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   let faults = process.new_subject()
   let #(db, out) = source(pool, admin)
   let assert Ok(db) =
-    runtime.connect(db, out, fn(id, k, _) {
+    runtime.connect(db, out, one_at_a_time_by: fn(_) { "" }, to: fn(id, k, _) {
       let _ = bump("destination:" <> k)
       let #(target, address) = case k {
         "fail" -> {

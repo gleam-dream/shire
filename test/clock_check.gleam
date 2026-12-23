@@ -167,10 +167,15 @@ fn too_early(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
 fn outlet(db: runtime.Store(port.Postgres), app: Clocks) -> Nil {
   let received = process.new_subject()
   let assert Ok(db) =
-    runtime.connect(db, app.published, fn(id, published, time) {
-      process.send(received, #(id, published, time))
-      Ok(Nil)
-    })
+    runtime.connect(
+      db,
+      app.published,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(id, published, time) {
+        process.send(received, #(id, published, time))
+        Ok(Nil)
+      },
+    )
   let assert Ok(#(_, runtime.Accepted(turn))) =
     runtime.submit(db, "publish", app.stamp, #("outlet", -1))
   let assert Ok([ticket]) = runtime.ready(db, 10)

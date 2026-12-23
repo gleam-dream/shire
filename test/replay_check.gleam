@@ -29,10 +29,14 @@ pub fn reopen(
   let assert Ok(s) =
     installed.open(app.definition, pool)
     |> runtime.checked
-    |> runtime.connect(app.out, fn(id, _, _) {
-      process.send(calls, id)
-      Ok(Nil)
-    })
+    |> runtime.connect(
+      app.out,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(id, _, _) {
+        process.send(calls, id)
+        Ok(Nil)
+      },
+    )
   #(app, s)
 }
 

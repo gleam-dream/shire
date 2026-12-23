@@ -315,7 +315,9 @@ are lost to conflicts. A pool larger than 16 helps if several contexts share it,
 or if the application asks its own queries on it.
 
 A delivery worker delivers up to 16 items side by side, one per workflow
-instance, and takes the next as soon as some are done. It has [a loop with its own
+instance, and takes the next as soon as some are done. For a receiver written by
+hand it is one for each [name](#outlets) that `runtime.connect` gives. It has [a
+loop with its own
 pages](DESIGN.md#the-worker) for the context's own work, for each outlet, and
 for each context that may owe it a reply. All of them compete with callers for
 the same 16 places and for the pool. On a filled database that costs callers
@@ -763,6 +765,23 @@ delivery. The receiver:
 A call may take 5 seconds, or what is left of the delivery's limit. Then it is
 killed and the item is delivered again later; what the call had done elsewhere
 stays done.
+
+**Calls run side by side only if you say what may.** `runtime.connect` takes
+`one_at_a_time_by`, a function from the command to a name. A worker calls the
+receiver for one item of a name at a time, and for up to 16 names at once:
+
+| `one_at_a_time_by` gives | Then |
+| --- | --- |
+| the account, the customer or the order | what concerns one of them goes one after the other, and a slow call holds up only its own |
+| something else for each item, such as the payment's own ID | nothing waits for another item |
+| `""` for every item | one call at a time. If each takes a second, that is one item a second, and one that hangs delays all by 5 seconds at each try |
+
+This is an order inside one worker, and no lock. The worker of another node can
+call for the same name at the same moment, and so can `send_again`. A call that
+was killed after its 5 seconds may still be at work over there when the next one
+comes. So if two calls for one account at once do harm, the other system has to
+refuse the second. An exception in the function counts as a failure of
+the item, as one in a link's mapping does, and the receiver is not called.
 
 If the receiver is another Folio context, do not write one: use a link.
 

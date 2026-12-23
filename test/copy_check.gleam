@@ -171,7 +171,8 @@ fn delivered(pool: Pool) -> List(String) {
     runtime.connect(
       installed.open(app.definition, pool),
       app.said,
-      fn(id, _, _) {
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(id, _, _) {
         process.send(seen, id)
         Ok(Nil)
       },
@@ -276,7 +277,12 @@ fn copied(admin: Pool) -> Nil {
   let app = app()
   let serving = installed.open(app.definition, third)
   let assert Ok(serving) =
-    runtime.connect(serving, app.said, fn(_, _, _) { Ok(Nil) })
+    runtime.connect(
+      serving,
+      app.said,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, _, _) { Ok(Nil) },
+    )
   let assert Error(error.Invalid(_)) = runtime.detach(serving, "fourth")
   io.println(
     "postgres: a copied database sent what its original sent, until it was detached: then it held back what had waited, and sent new work under IDs of its own; a detach that was stopped left nothing, and the same name again changed nothing",

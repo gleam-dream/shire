@@ -342,7 +342,12 @@ fn removed(admin: Pool) -> Nil {
   let serve = fn(hub: fan.Hub(Postgres), store) {
     use store, outlet <- list.fold(hub.outlets, store)
     let assert Ok(store) =
-      runtime.connect(store, outlet, fn(_, _, _) { Ok(Nil) })
+      runtime.connect(
+        store,
+        outlet,
+        one_at_a_time_by: fn(_) { "" },
+        to: fn(_, _, _) { Ok(Nil) },
+      )
     store
   }
   let left = fn(store) {
@@ -380,7 +385,13 @@ fn resumed(admin: Pool) -> Nil {
   let assert [outlet] = hub.outlets
   let bare = installed.open(hub.definition, pool)
   let answering = fn(answer) {
-    let assert Ok(store) = runtime.connect(bare, outlet, fn(_, _, _) { answer })
+    let assert Ok(store) =
+      runtime.connect(
+        bare,
+        outlet,
+        one_at_a_time_by: fn(_) { "" },
+        to: fn(_, _, _) { answer },
+      )
     store
   }
   let #(broken, whole) = #(

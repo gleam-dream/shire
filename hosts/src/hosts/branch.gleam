@@ -56,12 +56,17 @@ fn serve(
     }
     ["work", "unnumbered"], Ok(store) -> {
       let assert Ok(store) =
-        runtime.connect(store, clerk.questions, fn(id, question, _) {
-          let id = id <> "-" <> int.to_string(int.random(1_000_000_000))
-          runtime.submit(cases, id, office.cases, linked.Open(question))
-          |> result.replace(Nil)
-          |> result.replace_error(error.RetryLater("office"))
-        })
+        runtime.connect(
+          store,
+          clerk.questions,
+          one_at_a_time_by: fn(_) { "" },
+          to: fn(id, question, _) {
+            let id = id <> "-" <> int.to_string(int.random(1_000_000_000))
+            runtime.submit(cases, id, office.cases, linked.Open(question))
+            |> result.replace(Nil)
+            |> result.replace_error(error.RetryLater("office"))
+          },
+        )
       let assert Ok(_) = runtime.start(store, duration.milliseconds(20))
       io.println("working")
     }

@@ -452,9 +452,12 @@ fn released(w: World) -> Nil {
 
   let bare = installed.open(w.asker.definition, w.pool)
   let assert Ok(rejecting) =
-    runtime.connect(bare, w.asker.questions, fn(_, _, _) {
-      Error(Rejected("schema changed"))
-    })
+    runtime.connect(
+      bare,
+      w.asker.questions,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, _, _) { Error(Rejected("schema changed")) },
+    )
   let assert Ok(rejecting) =
     runtime.link(rejecting, pair.news(w.asker, w.helper), to: w.helping)
   let control = asked(w, "yes, rejected")

@@ -108,10 +108,15 @@ fn serve(node: Node, lines: Subject(String)) -> Nil {
 
 fn work(node: Node) -> Nil {
   let assert Ok(store) =
-    runtime.connect(node.store, node.desk.pay, fn(id, payment, _) {
-      desk.receive(node.receiver, node.name, id, payment, held("call", _))
-      |> result.replace_error(error.RetryLater("receiver"))
-    })
+    runtime.connect(
+      node.store,
+      node.desk.pay,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(id, payment, _) {
+        desk.receive(node.receiver, node.name, id, payment, held("call", _))
+        |> result.replace_error(error.RetryLater("receiver"))
+      },
+    )
   let assert Ok(_) = runtime.start(store, duration.milliseconds(20))
   io.println("working")
 }

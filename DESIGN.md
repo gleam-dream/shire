@@ -377,8 +377,9 @@ cancels it.
 The worker ([`folio_poller.erl`](src/folio_poller.erl)) looks for up to 16 due
 items at a time, oldest first, and delivers them side by side in a page
 ([`page.gleam`](src/folio/internal/page.gleam)), one lane for each instance. Commands for an outlet have one lane for each instance that the other
-context of a [link](#links) would serve, and one together for a receiver written
-by hand. A lane delivers its items in due order and stops at its first
+context of a [link](#links) would serve. For a receiver written by hand
+`runtime.connect` is given a function from the command to a name, and each name
+has a lane. A lane delivers its items in due order and stops at its first
 failure; it never holds up another lane. After 64 deliveries the worker goes
 back to the oldest item.
 
@@ -418,8 +419,11 @@ sender's 16 places and pool, and the 8 seconds in which a worker stops. While a
 receiver is called, its delivery holds no place and no connection of the sender.
 
 Within one outlet an item that keeps failing holds its own lane, at most about
-5 seconds. Then it is postponed. The other instances go on beside it, but a
-receiver written by hand has one lane together.
+5 seconds. Then it is postponed. The other instances, or names, go on beside it.
+One name for all items is one lane for all: the application says so, and it is no
+default. A worker never calls a receiver twice at once for one name, but two
+workers can. An item whose name cannot be told, because the function raises, is not
+offered.
 
 A page that dies is reported as `PageLost`, and its items stay pending. Its loop
 goes on after a second, and the others do not notice. After a failed poll, also

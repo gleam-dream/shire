@@ -36,7 +36,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let #(definition, note, news) = told()
   let assert Ok(store) =
     installed.open(definition, pool)
-    |> runtime.connect(news, receive)
+    |> runtime.connect(news, one_at_a_time_by: fn(_) { "" }, to: receive)
   let events = process.new_subject()
   let watched = installed.observed(store, process.send(events, _))
   private(pool, watched, note, events)

@@ -941,7 +941,9 @@ fn start_worker(
 
 /// Install this child under an existing OTP supervisor after the pool.
 /// It delivers due items in up to 16 lanes side by side, one per workflow
-/// instance, and lanes that are free take the next. An instance sees its items
+/// instance, and lanes that are free take the next. For an outlet that is the
+/// instance at the other end of its link, or the name that `connect` gives. An
+/// instance sees its items
 /// one at a time, and a lane stops at its first fault. Transient faults
 /// postpone an item without counting it; other faults count towards quarantine.
 ///
@@ -1049,12 +1051,31 @@ pub fn stop(runner: Runner) -> Result(Nil, Fault) {
 ///
 /// The time is that of the turn which offers the item, by this context's
 /// database. It is another one at each call, and no time of the receiver's.
+///
+/// `one_at_a_time_by` gives each command a name. A worker calls the receiver for
+/// items of one name one after the other, the oldest first, and for up to 16
+/// names side by side:
+///
+///     runtime.connect(
+///       store,
+///       app.pay,
+///       one_at_a_time_by: fn(payment) { payment.account },
+///       to: receiver,
+///     )
+///
+/// `fn(_) { "" }` gives all items one name, for a system that takes one call at a
+/// time. Then a call of a second allows one item a second, and one that hangs
+/// holds up the whole outlet. The worker of another node has names of its own,
+/// and an item that waits after a failure is overtaken, as in `supervised`. The
+/// function is pure: it runs at each attempt, and an exception in it counts as
+/// one of the receiver, which is then not called.
 pub fn connect(
   store: Store(Postgres),
   outlet: workflow.Outlet(c),
-  receiver: fn(String, c, Timestamp) -> Result(Nil, error.Declined),
+  one_at_a_time_by name: fn(c) -> String,
+  to receiver: fn(String, c, Timestamp) -> Result(Nil, error.Declined),
 ) -> Result(Store(Postgres), Fault) {
-  engine.connect(store, outlet, receiver)
+  engine.connect(store, outlet, name, receiver)
 }
 
 /// Serve one of `store`'s outlets by a link to the context in `to`, instead of

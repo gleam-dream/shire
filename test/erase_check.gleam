@@ -586,7 +586,8 @@ fn renewed(admin: Pool) -> Nil {
     runtime.connect(
       installed.open(w.desk.definition, desk),
       w.desk.questions,
-      fn(id, _, _) {
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(id, _, _) {
         process.send(seen, id)
         Ok(Nil)
       },
@@ -665,7 +666,8 @@ fn vanished(admin: Pool) -> Nil {
       runtime.connect(
         installed.open(w.desk.definition, pool),
         w.desk.questions,
-        fn(id, question, _) {
+        one_at_a_time_by: fn(_) { "" },
+        to: fn(id, question, _) {
           process.send(seen, #(id, question))
           Ok(Nil)
         },

@@ -277,10 +277,15 @@ pub fn inbound(old: Name, new: Name) -> Nil {
   let called = process.new_subject()
   let assert Ok(h1) = runtime.open(v1.definition, old)
   let assert Ok(h1) =
-    runtime.connect(h1, v1.notices, fn(_, id, _) {
-      process.send(called, id)
-      Ok(Nil)
-    })
+    runtime.connect(
+      h1,
+      v1.notices,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, id, _) {
+        process.send(called, id)
+        Ok(Nil)
+      },
+    )
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(h1, "place-a", v1.place, "a")
   let assert Ok(#(_, runtime.Accepted(Nil))) =

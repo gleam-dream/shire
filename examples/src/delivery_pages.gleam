@@ -107,7 +107,8 @@ fn connect(
   receiver: fn(String, String, Timestamp) -> Result(Nil, error.Declined),
 ) -> runtime.Store(port.Postgres) {
   let assert Ok(out) = dict.get(source.outlets, outlet)
-  let assert Ok(db) = runtime.connect(db, out, receiver)
+  let assert Ok(db) =
+    runtime.connect(db, out, one_at_a_time_by: fn(_) { "" }, to: receiver)
   db
 }
 

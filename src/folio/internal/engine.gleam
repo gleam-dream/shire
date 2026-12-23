@@ -2152,6 +2152,7 @@ pub fn detach(store: Store(Postgres), name: String) -> Result(Nil, Fault) {
 pub fn connect(
   store: Store(Postgres),
   outlet: Outlet(c),
+  name: fn(c) -> String,
   receiver: fn(String, c, Timestamp) -> Result(Nil, error.Declined),
 ) -> Result(Store(Postgres), Fault) {
   let ep = outlet.ep
@@ -2159,18 +2160,23 @@ pub fn connect(
   case member.id == ep.id && !dict.has_key(store.sinks, ep.id.name) {
     False -> Error(error.Mismatch(ep.id.name))
     True -> {
+      let command = decode(ep.command, _, "command", ep.id)
       let forward = fn(_, offer) {
         let Offer(id:, body:, now:, ..) = offer
-        use command <- result.try(decode(ep.command, body, "command", ep.id))
+        use command <- result.try(command(body))
+        // An item whose name raises has a lane of its own, so its receiver
+        // must not be called.
+        let _ = name(command)
         // The receiver's answer stays its own: the worker never reads it
         // as a fault of this context.
         receiver(id, command, moment.timestamp(now))
         |> result.replace(p.Taken)
         |> result.map_error(error.Unacknowledged)
       }
-      // Nothing says for whom a receiver acts, so its items wait for each
-      // other.
-      let sink = Sink(forward, fn(_) { Ok("") })
+      let lane = fn(work: p.Work) {
+        command(work.message.body) |> result.map(name)
+      }
+      let sink = Sink(forward, lane)
       Ok(Store(..store, sinks: dict.insert(store.sinks, ep.id.name, sink)))
     }
   }

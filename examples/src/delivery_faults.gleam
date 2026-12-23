@@ -73,7 +73,12 @@ pub fn main() {
     |> context.build
   let store = runtime.checked(installed.open(definition, pool))
   let assert Ok(store) =
-    runtime.connect(store, out, fn(_, kind, _) { receive(kind) })
+    runtime.connect(
+      store,
+      out,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, kind, _) { receive(kind) },
+    )
   let kinds = ["busy", "connection", "privilege", "flaky"]
   list.each(kinds, fn(kind) {
     let assert Ok(#(_, runtime.Accepted(Nil))) =

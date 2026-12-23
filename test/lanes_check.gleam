@@ -44,6 +44,7 @@ type World {
     /// One instance does one item, now.
     work: Address(#(String, String), Nil, Nil),
     /// The item is queued for that instance, or behind a letter if it says so.
+    /// With `alone` only the letter is, whose name is the first word.
     queue: Address(#(String, String), Nil, Nil),
     /// The turns of an instance whose name begins with `held`.
     held: Subject(Held),
@@ -58,6 +59,7 @@ const scenarios = [
   #("failing", failing),
   #("killed", killed),
   #("crowd", crowd),
+  #("letters", letters),
 ]
 
 pub fn main() -> Nil {
@@ -143,6 +145,7 @@ fn world(database: String) -> World {
                 workflow.send(work, #(c.0, "behind the letter")),
               ]),
             ]
+            "alone" -> [workflow.publish(letters, c.0)]
             _ -> [
               workflow.arm(
                 soon,
@@ -156,8 +159,22 @@ fn world(database: String) -> World {
     )
     |> context.build
   let store = installed.open(definition, pool)
+  let name = fn(letter) {
+    case string.split(letter, " ") {
+      ["none", ..] -> panic as "this letter has no name"
+      [name, ..] -> name
+      [] -> letter
+    }
+  }
+  let receive = fn(_, letter, _) {
+    case letter {
+      "a" | "held" <> _ -> Ok(wait(held, letter))
+      "none" <> _ -> Error(error.Rejected("the receiver was called"))
+      _ -> Ok(Nil)
+    }
+  }
   let assert Ok(store) =
-    runtime.connect(store, letters, fn(_, _, _) { Ok(wait(held, "the letter")) })
+    runtime.connect(store, letters, one_at_a_time_by: name, to: receive)
   World(pool, store, work, queue, held)
 }
 
@@ -277,7 +294,7 @@ fn followed(w: World) -> Nil {
   queued(w, "a", "letter")
   let worker = worker(w.store, 60_000)
   let #(letters, turns) =
-    list.partition([taken(w), taken(w)], fn(one) { one.item == "the letter" })
+    list.partition([taken(w), taken(w)], fn(one) { one.item == "a" })
   let assert [first] = turns
   let assert 0 = done(w)
   list.each(letters, fn(one) { process.send(one.go, Nil) })
@@ -463,4 +480,49 @@ fn served_before_the_worker(events: Subject(telemetry.Event), n: Int) -> Int {
       served_before_the_worker(events, n + 1)
     _ -> served_before_the_worker(events, n)
   }
+}
+
+/// Letters to forty others are taken beside one whose receiver does not answer,
+/// and the next one of the same name waits for it. A letter whose name raises is
+/// never offered, and is paused as after any exception.
+fn letters(w: World) -> Nil {
+  let gone = fn() {
+    installed.number(
+      w.pool,
+      "SELECT count(*) FROM lanes.folio_journal WHERE machine = 'letters'",
+    )
+  }
+  queued(w, "held first", "alone")
+  let worker = worker(w.store, 20)
+  let first = taken(w)
+  let assert "held first" = first.item
+  queued(w, "held second", "alone")
+  queued(w, "none", "alone")
+  list.each(numbers(40), fn(n) { queued(w, n <> " x", "alone") })
+  until("the letters to others", 400, fn() { gone() == 40 })
+  // A call that took too long was ended, and the same letter comes again.
+  let assert True = case process.receive(w.held, 0) {
+    Ok(again) -> again.item == first.item
+    Error(Nil) -> True
+  }
+    as "two letters of one name were on their way at once"
+  process.send(first.go, Nil)
+  let assert Ok(second) =
+    list.find_map([Nil, Nil, Nil], fn(_) {
+      let next = taken(w)
+      process.send(next.go, Nil)
+      case next.item == first.item {
+        True -> Error(Nil)
+        False -> Ok(next.item)
+      }
+    })
+  let assert "held second" = second
+  until("the held letters", 3000, fn() { gone() == 42 })
+  until("the pause", 3000, fn() { runtime.quarantined(w.store, 9) != Ok([]) })
+  let assert Ok([runtime.Quarantined(workflow: "letters", reason: "raised", ..)]) =
+    runtime.quarantined(w.store, 9)
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: a receiver took 40 letters beside one that it held, and the next of that name only after it",
+  )
 }

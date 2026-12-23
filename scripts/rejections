@@ -303,7 +303,7 @@ import folio/port
 import folio/runtime
 import folio/workflow
 pub fn bad(s:runtime.Store(port.Postgres),o:workflow.Outlet(Int)){
-  runtime.connect(s,o,fn(_,_,_){Error(error.SchemaChanged)})
+  runtime.connect(s,o,fn(_){""},fn(_,_,_){Error(error.SchemaChanged)})
 }' 'Type mismatch'
 accept 'query of Folio through the rule for its errors' 'import folio/internal/queries/sql as queries
 import folio/internal/sql

@@ -321,12 +321,17 @@ pub fn run(
   let assert Ok(_) = runtime.open(definition, pool)
   let calls = process.new_subject()
   let assert Ok(s) =
-    runtime.connect(store, news, fn(_, _, _) {
-      let reply = process.new_subject()
-      process.send(calls, reply)
-      let assert Ok(answer) = process.receive(reply, 5000)
-      answer
-    })
+    runtime.connect(
+      store,
+      news,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, _, _) {
+        let reply = process.new_subject()
+        process.send(calls, reply)
+        let assert Ok(answer) = process.receive(reply, 5000)
+        answer
+      },
+    )
 
   let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "1", write, "a")
   let assert Ok(#(_, Accepted(1))) = runtime.submit(s, "1", write, "a")

@@ -130,7 +130,13 @@ fn outlet_stop(pool, admin: pog.Connection) -> Nil {
   installed.emptied(pool, "adversity_shutdown")
   let db = installed.open(app.program, pool) |> runtime.checked
   let entered = process.new_subject()
-  let assert Ok(db) = runtime.connect(db, app.pay, gated(entered))
+  let assert Ok(db) =
+    runtime.connect(
+      db,
+      app.pay,
+      one_at_a_time_by: fn(_) { "" },
+      to: gated(entered),
+    )
   let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", app.grant, "user")
   let assert Ok(run) = runtime.start(db, duration.milliseconds(10))
   let assert Ok(#(id, gate)) = process.receive(entered, 10_000)
@@ -154,7 +160,13 @@ fn outlet_kill(pool, admin: pog.Connection) -> Nil {
   installed.emptied(pool, "adversity_shutdown")
   let db = installed.open(app.program, pool) |> runtime.checked
   let entered = process.new_subject()
-  let assert Ok(db) = runtime.connect(db, app.pay, gated(entered))
+  let assert Ok(db) =
+    runtime.connect(
+      db,
+      app.pay,
+      one_at_a_time_by: fn(_) { "" },
+      to: gated(entered),
+    )
   let assert Ok(#(_, runtime.Owed)) = runtime.submit(db, "g", app.grant, "user")
   let assert Ok(run) = runtime.start(db, duration.milliseconds(10))
   let assert Ok(#(first, _)) = process.receive(entered, 10_000)
