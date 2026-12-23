@@ -60,6 +60,7 @@ those modules directly can skip migration, setup or a simulated fault.
 | Application | Start with the behavior | Inspect the evidence |
 | --- | --- | --- |
 | [Case desk](../pilot/README.md) | [Manage and escalate](../pilot/src/pilot/casedesk.gleam) share a case row. A revision protects an extended deadline. | `scripts/check pilot` builds the shipment and exercises roles, upgrades and rollback. |
+| [Energy supplier](../consumers/energy/README.md) | A [switch of tariff](../consumers/energy/contracts/src/contracts/switch.gleam) waits for two other contexts, a person, an outside service and the first of the month. | `scripts/check energy` runs [eleven households](../consumers/energy/supplier/src/scenarios_postgres.gleam), [races](../consumers/energy/supplier/src/races_postgres.gleam), [crashes](../consumers/energy/supplier/src/crash_postgres.gleam) and an upgrade. |
 | [Ledger](../consumers/ledger/FRICTION.md) | [Invoice rules](../consumers/ledger/src/ledger.gleam) share a credit limit. | `scripts/check ledger` exercises the [memory model](../consumers/ledger/src/ledger_memory.gleam) and [database](../consumers/ledger/src/ledger_postgres.gleam). |
 | [Reservations](../consumers/reservations/FRICTION.md) | [Orders](../consumers/reservations/src/reservations/orders.gleam) coordinate with inventory across contexts. | `scripts/check reservations` exercises [schedules](../consumers/reservations/src/reservations_memory.gleam) and [PostgreSQL](../consumers/reservations/src/reservations_postgres.gleam). |
 
