@@ -10,6 +10,7 @@
 #        scripts/planted memory       those of the simulation
 #        scripts/planted ports        what a port writes in `load`, and how it raises
 #        scripts/planted admission    those of a context's places and its queues
+#        scripts/planted lanes        those of a worker's page
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -27,6 +28,7 @@ runtime=src/folio/runtime.gleam
 subscription=src/folio/internal/subscription.gleam
 sql=src/folio/internal/sql.gleam
 poller=src/folio_poller.erl
+page=src/folio/internal/page.gleam
 admission=src/folio_admission.erl
 
 # A loop for each queue of a worker, and one for all of them.
@@ -245,4 +247,27 @@ admission() {
   without "a lost attempt goes in front" a_full_queue_does_not_refuse_an_attempt_that_was_admitted_test "$admission" 'Held ++ [Entry|Waiting]' 'Held ++ Waiting ++ [Entry]'
 }
 
-"${1:?name the guards: erasure, listeners, events, chains, ports, replay, memory or admission}"
+lanes() {
+  server=true
+  module=page_test
+  without "free lanes take the next items" free_lanes_take_the_next_items_test "$page" 'free >= size / 2 ->' 'False ->'
+  without "an instance has one lane" an_instance_has_one_lane_test "$page" 'list.key_find(page.running, instance) != Error(Nil)' 'False'
+  without "what was passed over is next" an_item_that_was_passed_over_is_next_for_its_instance_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { False }'
+  without "any other lane leaves the cursor" only_its_own_end_brings_a_page_back_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { page.passed != [] }'
+  without "a pause after nothing could begin" only_its_own_end_brings_a_page_back_test "$page" 'list.length(page.running) > before' 'before >= 0'
+  without "no more lanes than a page has" there_are_never_more_lanes_than_items_in_a_page_test "$page" 'list.length(lanes) < free' 'list.length(lanes) < size'
+  without "a look at the oldest on the way" the_oldest_come_round_again_test "$page" 'poll.pass >= pass_limit' 'poll.pass < 0'
+  without "a fault ends the intake" a_fault_ends_the_page_with_its_last_lane_test "$page" ' || page.fault != None' ''
+  without "a failed look is a fault" a_failed_look_ends_the_page_with_its_last_lane_test "$page" 'Error(fault) -> Page(..page, fault: Some(fault))' 'Error(_) -> Page(..page, soon: page.late)'
+  without "a lane that raises is a fault" a_lane_that_raises_ends_the_page_test "$page" 'result.unwrap(Error(rules.raised))' 'result.unwrap(Ok(0))'
+  without "a lane can ask for a pause" a_lane_that_asks_for_a_pause_gets_it_test "$page" 'pause: int.max(page.pause, now + delay)' 'pause: page.pause'
+  without "a stop ends the intake" a_stopping_worker_takes_nothing_more_test "$page" 'rules.halted() || page' 'page'
+  without "a stop ends a lane" a_stopping_worker_takes_nothing_more_test "$page" 'case items, rules.halted() {' 'case items, False {'
+  without "a woken page looks" a_woken_page_looks_at_once_and_at_all_test "$page" 'soon: now, late: now))' 'soon: page.soon))'
+  server=start_cluster
+  module=lanes_check
+  without "a running page is woken" followed "$poller" 'Pid ! folio_wake,' ''
+  without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
+}
+
+"${1:?name the guards: erasure, listeners, events, chains, ports, replay, memory, admission or lanes}"

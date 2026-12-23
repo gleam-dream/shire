@@ -1,6 +1,5 @@
-//// How long unrelated work waits behind one item that cannot go on. A worker
-//// joins its page before it reads the next, so an item that keeps trying
-//// keeps the items that became due meanwhile.
+//// How long unrelated work waits beside one item that cannot go on. It keeps
+//// one lane of the worker, and the others take what became due meanwhile.
 ////
 //// One reminder is blocked in one of four ways while another item becomes
 //// due every 50 ms. Printed is how late those others were delivered, by the

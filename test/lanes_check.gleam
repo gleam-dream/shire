@@ -1,0 +1,393 @@
+//// A worker beside work that does not end, on PostgreSQL: one turn that is
+//// held, or more callers than a context takes. `test/page_test.gleam` has the
+//// rules of a page without a database. `scripts/check` runs it, and
+//// `scripts/planted` runs scenarios by name.
+////
+//// It counts what is delivered and in which order, and never how fast. Only
+//// the limit of a stop is a time.
+
+import folio/codec
+import folio/context
+import folio/error
+import folio/port.{type Postgres}
+import folio/runtime.{Accepted}
+import folio/telemetry
+import folio/workflow.{type Address}
+import gleam/erlang/process.{type Name, type Subject}
+import gleam/int
+import gleam/io
+import gleam/list
+import gleam/result
+import gleam/string
+import gleam/time/duration
+import gleam/time/timestamp
+import installed
+import owing_check.{insist, until}
+import pog
+
+type Pool =
+  Name(pog.Message)
+
+type Store =
+  runtime.Store(Postgres)
+
+/// A turn or a receiver that has begun and waits until it is let go.
+type Held {
+  Held(item: String, go: Subject(Nil))
+}
+
+type World {
+  World(
+    pool: Pool,
+    store: Store,
+    /// One instance does one item, now.
+    work: Address(#(String, String), Nil, Nil),
+    /// The item is queued for that instance, or behind a letter if it says so.
+    queue: Address(#(String, String), Nil, Nil),
+    /// The turns of an instance whose name begins with `held`.
+    held: Subject(Held),
+  )
+}
+
+const scenarios = [
+  #("free", free),
+  #("followed", followed),
+  #("stopped", stopped),
+  #("failing", failing),
+  #("crowd", crowd),
+]
+
+pub fn main() -> Nil {
+  let admin = installed.connect("postgres", pog.pool_size(_, 2))
+  let only = scenario()
+  use #(name, run) <- list.each(scenarios)
+  case only == "" || only == name {
+    True ->
+      alone(fn() {
+        installed.execute(admin, "CREATE DATABASE lanes_" <> name)
+        run(world("lanes_" <> name))
+      })
+    False -> Nil
+  }
+}
+
+@external(erlang, "folio_test_ffi", "alone")
+fn alone(scenario: fn() -> Nil) -> Nil
+
+@external(erlang, "folio_test_ffi", "scenario")
+fn scenario() -> String
+
+@external(erlang, "folio_test_ffi", "micros")
+fn micros() -> Int
+
+/// How many turns of a context have a place, and how many wait for one.
+@external(erlang, "folio_test_ffi", "places")
+fn places(scope: #(pog.Connection, String)) -> #(Int, Int)
+
+fn world(database: String) -> World {
+  // More connections than places, so that none waits for one.
+  let pool = installed.connect(database, pog.pool_size(_, 20))
+  installed.new(pool, "lanes", 1, [])
+  let held = process.new_subject()
+  let pair = codec.pair(codec.text, codec.text)
+  let at = fn(ctx, name, key) {
+    workflow.at(
+      ctx,
+      name,
+      command: pair,
+      key:,
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  }
+  let ctx = context.rooted("lanes", codec.text) |> context.revision(1)
+  let #(ctx, work) = at(ctx, "work", fn(c: #(String, String)) { c.0 })
+  // Each item has an instance of its own here: a deadline would take the place
+  // of the one before it.
+  let #(ctx, queue) =
+    at(ctx, "queue", fn(c: #(String, String)) { c.0 <> " " <> c.1 })
+  let #(ctx, letters) = workflow.outlet(ctx, "letters", codec.text)
+  let #(ctx, soon) = workflow.deadline(ctx, "soon", of: queue, to: work)
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(
+      workflow.define(
+        work,
+        port.none(),
+        decide: fn(_, _, c, _) {
+          case c.0 {
+            "held" <> _ -> wait(held, c.1)
+            _ -> Nil
+          }
+          workflow.Accept(Nil, Nil)
+        },
+        evolve: fn(_, _) { Nil },
+        react: fn(_, _) { [] },
+      ),
+    )
+    |> context.workflow(
+      workflow.define(
+        queue,
+        port.none(),
+        decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+        evolve: fn(_, _) { Nil },
+        react: fn(s, now) {
+          let c: #(String, String) = s.command
+          case c.1 {
+            "letter" -> [
+              workflow.in_order([
+                workflow.publish(letters, c.0),
+                workflow.send(work, #(c.0, "behind the letter")),
+              ]),
+            ]
+            _ -> [
+              workflow.arm(
+                soon,
+                c,
+                due: timestamp.add(now, duration.milliseconds(1)),
+              ),
+            ]
+          }
+        },
+      ),
+    )
+    |> context.build
+  let store = installed.open(definition, pool)
+  let assert Ok(store) =
+    runtime.connect(store, letters, fn(_, _, _) { Ok(wait(held, "the letter")) })
+  World(pool, store, work, queue, held)
+}
+
+fn wait(held: Subject(Held), item: String) -> Nil {
+  let go = process.new_subject()
+  process.send(held, Held(item, go))
+  process.receive_forever(go)
+}
+
+fn queued(w: World, instance: String, item: String) -> Nil {
+  let id = instance <> " " <> item
+  let assert Accepted(Nil) = insist(w.store, id, w.queue, #(instance, item))
+  Nil
+}
+
+fn taken(w: World) -> Held {
+  let assert Ok(held) = process.receive(w.held, 60_000) as "no turn is held"
+  held
+}
+
+/// How many items were done.
+fn done(w: World) -> Int {
+  installed.number(
+    w.pool,
+    "SELECT count(*) FROM lanes.folio_journal WHERE machine = 'work'",
+  )
+}
+
+fn waits(w: World) -> Int {
+  installed.number(w.pool, "SELECT count(*) FROM lanes.folio_pending")
+}
+
+fn worker(store: Store, poll_ms: Int) -> runtime.Runner {
+  let assert Ok(started) = runtime.start(store, duration.milliseconds(poll_ms))
+  started.data
+}
+
+/// Let every held turn go until this many items are done. One that was held for
+/// longer than a turn may take comes again.
+fn let_go(w: World, first: Held, all: Int) -> Nil {
+  process.send(first.go, Nil)
+  use <- until("the held turns", 3000)
+  case process.receive(w.held, 0) {
+    Ok(held) -> process.send(held.go, Nil)
+    Error(Nil) -> Nil
+  }
+  done(w) == all
+}
+
+fn numbers(n: Int) -> List(String) {
+  int.range(from: n, to: 0, with: [], run: fn(all, i) {
+    [int.to_string(i), ..all]
+  })
+}
+
+/// More than two pages of other instances are done beside one held turn. Its
+/// instance is entered once, and its next item waits.
+fn free(w: World) -> Nil {
+  queued(w, "held", "first")
+  let worker = worker(w.store, 20)
+  let first = taken(w)
+  let assert "first" = first.item
+  queued(w, "held", "second")
+  list.each(numbers(40), fn(n) {
+    queued(w, "one", n)
+    queued(w, "other" <> n, "x")
+  })
+  until("the others", 3000, fn() { done(w) == 80 })
+  let assert Error(Nil) = process.receive(w.held, 0)
+    as "the held instance was entered twice at once"
+  let_go(w, first, 82)
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: a worker did 80 items of other instances beside a turn that was held, and none of the same one",
+  )
+}
+
+/// The letter goes out by another loop, and only once the held turn runs. What
+/// follows it goes at once, into a page that is not at its end: this worker polls
+/// once a minute.
+fn followed(w: World) -> Nil {
+  queued(w, "held", "first")
+  queued(w, "a", "letter")
+  let worker = worker(w.store, 60_000)
+  let #(letters, turns) =
+    list.partition([taken(w), taken(w)], fn(one) { one.item == "the letter" })
+  let assert [first] = turns
+  let assert 0 = done(w)
+  list.each(letters, fn(one) { process.send(one.go, Nil) })
+  until("what follows the letter", 1000, fn() { done(w) == 1 })
+  let_go(w, first, 2)
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: what followed a letter was done at once beside a turn that was held",
+  )
+}
+
+/// While work keeps coming the page never ends, and a worker stops all the same
+/// before the time is over after which it kills its page.
+fn stopped(w: World) -> Nil {
+  queued(w, "held", "first")
+  let worker = worker(w.store, 5)
+  let first = taken(w)
+  let coming = process.spawn_unlinked(fn() { more(w, 1) })
+  until("a long page", 3000, fn() { done(w) > 80 })
+  let ended = process.new_subject()
+  process.spawn(fn() {
+    let from = micros()
+    let assert Ok(Nil) = runtime.stop(worker)
+    process.send(ended, { micros() - from } / 1000)
+  })
+  process.send(first.go, Nil)
+  let ms = next(w, ended)
+  let assert True = ms < 8000 as { "stopped after " <> int.to_string(ms) }
+  let before = done(w)
+  until("more work", 3000, fn() { waits(w) > 40 })
+  process.kill(coming)
+  let assert True = done(w) == before
+  io.println(
+    "postgres: a worker stopped in the middle of a page that would not have ended",
+  )
+}
+
+/// The next answer, while every held turn goes on. One that was held for longer
+/// than a turn may take is tried again, and would be held for good.
+fn next(w: World, from: Subject(a)) -> a {
+  within(12_000, w, from)
+}
+
+fn within(looks: Int, w: World, from: Subject(a)) -> a {
+  let assert True = looks > 0 as "no answer came"
+  use <- result.lazy_unwrap(process.receive(from, 5))
+  case process.receive(w.held, 0) {
+    Ok(held) -> process.send(held.go, Nil)
+    Error(Nil) -> Nil
+  }
+  within(looks - 1, w, from)
+}
+
+fn more(w: World, n: Int) -> Nil {
+  queued(w, "more" <> int.to_string(n), "x")
+  more(w, n + 1)
+}
+
+/// A look that fails is the last one of its page. The loop waits then, as after
+/// any failed poll, and goes on once it can.
+fn failing(w: World) -> Nil {
+  let events = process.new_subject()
+  queued(w, "held", "first")
+  queued(w, "a", "x")
+  let worker = worker(installed.observed(w.store, process.send(events, _)), 5)
+  let first = taken(w)
+  until("the other", 3000, fn() { done(w) == 1 })
+  installed.execute(w.pool, "ALTER SCHEMA lanes RENAME TO away")
+  until("a failed look", 3000, fn() { failed(events, 0) > 0 })
+  process.sleep(200)
+  // The loop of the letters has no page, and goes on with its own pauses.
+  let looks = failed(events, 0)
+  installed.execute(w.pool, "ALTER SCHEMA away RENAME TO lanes")
+  let assert True = looks < 10 as { int.to_string(looks) <> " failed looks" }
+  queued(w, "b", "x")
+  let_go(w, first, 3)
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: a look that failed ended its page, and the worker went on when it could",
+  )
+}
+
+/// How many calls of the worker's own have failed since.
+fn failed(events: Subject(telemetry.Event), n: Int) -> Int {
+  case process.receive(events, 0) {
+    Ok(telemetry.Called(call: telemetry.Upkeep, ending: telemetry.Done, ..)) ->
+      failed(events, n)
+    Ok(telemetry.Called(call: telemetry.Upkeep, ..)) -> failed(events, n + 1)
+    Ok(_) -> failed(events, n)
+    Error(Nil) -> n
+  }
+}
+
+/// Admission takes as many callers of one context, and at first so many have a
+/// place.
+const callers = 256
+
+const at_once = 8
+
+/// Callers fill the context's queue, and the next one is told `Busy`. The
+/// worker is not: it gets a place long before the callers are through.
+fn crowd(w: World) -> Nil {
+  let events = process.new_subject()
+  let store = installed.observed(w.store, process.send(events, _))
+  let scope = #(pog.named_connection(w.pool), "lanes")
+  let ended = process.new_subject()
+  let ask = fn(instance) {
+    runtime.submit(store, instance, w.work, #(instance, "x"))
+    |> result.replace(Nil)
+  }
+  let calling = fn(name, from, to) {
+    use n <- list.each(list.drop(numbers(to), from))
+    process.spawn(fn() { process.send(ended, ask(name <> n)) })
+  }
+  calling("held", 0, at_once)
+  let held = list.map(list.repeat(Nil, at_once), fn(_) { taken(w) })
+  calling("caller", at_once, callers)
+  let full = #(at_once, callers - at_once)
+  until("a full queue", 3000, fn() { places(scope) == full })
+  let assert Error(error.Busy) = ask("one more") as "the queue takes no more"
+  let worker = worker(store, 20)
+  until("the worker in the queue", 1000, fn() { places(scope).1 > full.1 })
+  list.each(held, fn(one) { process.send(one.go, Nil) })
+  let before = served_before_the_worker(events, 0)
+  let assert True = before < callers / 2
+    as { int.to_string(before) <> " callers were served first" }
+  // How each ends is not in question.
+  list.each(numbers(callers), fn(_) { next(w, ended) })
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: a worker beside "
+    <> int.to_string(callers)
+    <> " callers had its turn after "
+    <> int.to_string(before)
+    <> " of them, and one caller more was told Busy",
+  )
+}
+
+/// How many calls ended before the worker's first look did.
+fn served_before_the_worker(events: Subject(telemetry.Event), n: Int) -> Int {
+  let assert Ok(event) = process.receive(events, 60_000)
+  case event {
+    telemetry.Called(call: telemetry.Upkeep, ending: telemetry.Done, ..) -> n
+    telemetry.Called(call: telemetry.Upkeep, ..) ->
+      panic as { "the worker had " <> string.inspect(event) }
+    telemetry.Called(ending: telemetry.Accepted, ..) ->
+      served_before_the_worker(events, n + 1)
+    _ -> served_before_the_worker(events, n)
+  }
+}

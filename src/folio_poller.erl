@@ -1,13 +1,14 @@
-%% One supervised worker has a loop for each queue it reads, and each delivers
-%% one bounded page at a time, whatever the others wait for. A page runs in its
-%% own process, in lanes it joins before it answers, so the worker stays free
-%% to stop: it halts new polls and new items, waits for its pages within one
-%% shutdown budget, and kills what is left, which stays pending.
+%% One supervised worker has a loop for each queue it reads, and each has at
+%% most one page at a time, whatever the others wait for. A page
+%% (`folio/internal/page`) runs in its own process and ends after its last lane,
+%% which may be never while there is work. So the worker stays free to stop: it
+%% halts new polls and new items, waits for its pages within one shutdown
+%% budget, and kills what is left, which stays pending.
 %% There is no in-process mailbox of business commands. PostgreSQL holds
 %% the backlog.
 -module(folio_poller).
 -behaviour(gen_server).
--export([start/4, stop/1, safe_delivery/1, protect/1, join/2, call_within/2]).
+-export([start/4, stop/1, safe_delivery/1, protect/1, lane/1, event/1, call_within/2]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
 %% How long a stopping worker waits for its pages. Below the ten-second
@@ -18,8 +19,8 @@
 
 %% Lost is run when a page's process died without an answer. Loops are kept
 %% by number. Those of the worker's own context are woken when a message is gone
-%% that another one follows. A loop that has a page then has looked already, so it
-%% looks again after it.
+%% that another one follows. A page is told, and the loop looks again after it
+%% too, because the page may have ended meanwhile.
 -record(loop, {tick, poll, timer, page, own, woken=false}).
 -record(state, {loops, flags, lost}).
 
@@ -50,25 +51,21 @@ protect(Fun) ->
     catch _:_ -> {error,nil}
     end.
 
-%% Run each lane in its own linked, monitored process and wait for every
-%% one of them, in order, before returning: no lane outlives its page. Each
-%% reply carries a fresh reference, so nothing else can be read as it. A
-%% lane that exits without answering answers Died.
-join(Lanes, Died) ->
+%% Run a lane of `folio/internal/page` in its own linked process: neither
+%% outlives the other. It answers with `Work()`, which does not raise.
+lane(Work) ->
     Self = self(),
-    Started = [begin
-                   Tag = make_ref(),
-                   {Pid, Ref} = spawn_opt(fun() -> Self ! {Tag, Lane()} end,
-                                          [link, monitor]),
-                   {Tag, Pid, Ref}
-               end || Lane <- Lanes],
-    [receive
-         {Tag, Result} ->
-             erlang:demonitor(Ref, [flush]),
-             Result;
-         {'DOWN', Ref, process, Pid, _} ->
-             receive {Tag, Result} -> Result after 0 -> Died end
-     end || {Tag, Pid, Ref} <- Started].
+    Tag = make_ref(),
+    spawn_link(fun() -> Self ! {folio_lane, Tag, Work()} end),
+    Tag.
+
+%% What a page hears first: that a lane ended, or that it is woken.
+event(Within) ->
+    receive
+        {folio_lane, Tag, Outcome} -> {ended, Tag, Outcome};
+        folio_wake -> woken
+    after case Within of none -> infinity; {some, Ms} -> Ms end -> quiet
+    end.
 
 %% Run one receiver call in its own linked, monitored process and wait at
 %% most Ms for it: {ok, Result}, or {error, nil} once the deadline passes.
@@ -141,7 +138,9 @@ handle_info({folio_page,Tag,{Next,Delay}},State=#state{loops=Loops}) ->
     end;
 handle_info(folio_wake,State=#state{loops=Loops}) ->
     Wake = fun(N, Loop=#loop{own=true, page=undefined}) -> schedule(N, Loop, 0);
-              (_, Loop=#loop{own=true}) -> Loop#loop{woken=true};
+              (_, Loop=#loop{own=true, page={Pid,_,_}}) ->
+                  Pid ! folio_wake,
+                  Loop#loop{woken=true};
               (_, Loop) -> Loop
            end,
     {noreply,State#state{loops=maps:map(Wake, Loops)}};

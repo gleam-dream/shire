@@ -15,14 +15,13 @@ import folio/error.{type Fault}
 import folio/internal/engine
 import folio/internal/meter
 import folio/internal/moment
+import folio/internal/page
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/internal/sql
 import folio/port.{type Memory, type Postgres}
 import folio/telemetry
 import folio/workflow
-import gleam/bool
-import gleam/dict
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -30,6 +29,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/otp/static_supervisor as supervisor
 import gleam/otp/supervision
+import gleam/pair
 import gleam/result
 import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
@@ -731,144 +731,9 @@ fn safe_delivery(work: fn() -> Result(a, Fault)) -> Result(a, Fault)
 @external(erlang, "folio_poller", "protect")
 fn protect(work: fn() -> a) -> Result(a, Nil)
 
-@external(erlang, "folio_poller", "join")
-fn join(lanes: List(fn() -> a), died: a) -> List(a)
-
-// Tickets per page query. Bounds page staleness and the unstarted tail
-// dropped when a worker stops mid page (those rows stay durable).
-const batch_size = 16
-
-// Deliveries before the scan restarts at the oldest due item, so retried
-// or late-inserted work behind the cursor is reached under a growing backlog.
-const pass_limit = 64
-
-// Periodically visit the oldest due page without losing the scan cursor.
-// A long run of transient failures at the front cannot hide later items.
-type Poll {
-  Poll(
-    cursor: Option(Ticket),
-    batch: List(#(Int, Ticket)),
-    pass: Int,
-    errors: Int,
-  )
-}
-
-const fresh = Poll(None, [], 0, 0)
-
-fn step(
-  store: Store(Postgres),
-  poll: Poll,
-  idle: Int,
-  signs: Signs,
-) -> Result(#(Poll, Int), Fault) {
-  use <- bool.guard(signs.halted(), Ok(#(poll, idle)))
-  case poll.batch {
-    [_, ..] as page -> {
-      use delay <- result.map(deliver_page(store, page, idle, signs))
-      #(Poll(..poll, batch: [], pass: poll.pass + list.length(page)), delay)
-    }
-    [] -> {
-      let revisit = poll.pass >= pass_limit
-      let cursor = case revisit {
-        True -> None
-        False -> poll.cursor
-      }
-      use tickets <- result.map(engine.poll(store, batch_size, cursor))
-      case tickets, cursor {
-        [], Some(_) -> #(fresh, 0)
-        [], None -> #(fresh, idle)
-        _, _ -> {
-          let last =
-            option.map(option.from_result(list.last(tickets)), fn(item) {
-              item.1
-            })
-          case revisit {
-            True -> #(Poll(..poll, batch: tickets, pass: 0), 0)
-            False -> #(Poll(..poll, cursor: last, batch: tickets), 0)
-          }
-        }
-      }
-    }
-  }
-}
-
-// A page is split into lanes, one per workflow instance, in due order.
-// Lanes run concurrently; a lane delivers its items one at a time and
-// stops at its first fault, so within a page an instance never sees a later
-// item after an earlier one failed. Every lane is joined before the page
-// returns, even after one lane fails, so the next poll, or a stop, waits
-// for every turn and receiver call of this page.
-fn deliver_page(
-  store: Store(Postgres),
-  page: List(#(Int, Ticket)),
-  idle: Int,
-  signs: Signs,
-) -> Result(Int, Fault) {
-  lanes(store, page)
-  |> list.map(fn(lane) {
-    fn() {
-      case protect(fn() { run_lane(store, lane, idle, signs) }) {
-        Ok(outcome) -> outcome
-        Error(Nil) -> Error(page_lost)
-      }
-    }
-  })
-  |> join(Error(page_lost))
-  |> list.try_fold(0, fn(delay, outcome) {
-    use lane_delay <- result.map(outcome)
-    int.max(delay, lane_delay)
-  })
-}
-
-// After an item: go on with the lane, or stop it and have the worker wait
-// this long before its next poll.
-type Next {
-  Continue
-  Stop(delay: Int)
-}
-
-fn run_lane(
-  store: Store(Postgres),
-  lane: List(#(Int, Ticket)),
-  idle: Int,
-  signs: Signs,
-) -> Result(Int, Fault) {
-  case lane, signs.halted() {
-    [], _ -> Ok(0)
-    // A stopping worker starts no further item; the rest stays pending.
-    _, True -> Ok(0)
-    [#(t, ticket), ..rest], False -> {
-      use next <- result.try(attempt(store, ticket, t, idle, signs.woken))
-      case next {
-        Continue -> run_lane(store, rest, idle, signs)
-        Stop(delay) -> Ok(delay)
-      }
-    }
-  }
-}
-
-fn lanes(
-  store: Store(Postgres),
-  page: List(#(Int, Ticket)),
-) -> List(List(#(Int, Ticket))) {
-  let #(order, grouped) =
-    list.fold(page, #([], dict.new()), fn(acc, item) {
-      let #(order, grouped) = acc
-      let key = lane_key(store, item.1)
-      case dict.get(grouped, key) {
-        Ok(items) -> #(order, dict.insert(grouped, key, [item, ..items]))
-        Error(Nil) -> #([key, ..order], dict.insert(grouped, key, [item]))
-      }
-    })
-  list.reverse(order)
-  |> list.map(fn(key) {
-    dict.get(grouped, key) |> result.unwrap([]) |> list.reverse
-  })
-}
-
-// A page's lanes: one per workflow instance, and one per ticket whose
-// instance cannot be derived. The tag keeps the two apart, so an unreadable
-// ticket never shares a lane with a real instance.
+// The lanes of `folio/internal/page`: one per workflow instance, and one per
+// ticket whose instance cannot be derived. The tag keeps the two apart, so an
+// unreadable ticket never shares a lane with a real instance.
 type Lane {
   Instance(owner: String)
   Unreadable(work: String)
@@ -945,7 +810,7 @@ fn attempt(
   t: Int,
   idle: Int,
   woken: fn() -> Nil,
-) -> Result(Next, Fault) {
+) -> Result(page.Next, Fault) {
   let delivery =
     safe_delivery(fn() {
       use #(_, saved) <- result.try(engine.deliver(store, ticket))
@@ -958,20 +823,20 @@ fn attempt(
         Some(_) -> woken()
         None -> Nil
       }
-      Ok(Continue)
+      Ok(page.Continue)
     }
     Error(fault) ->
       case handling(fault) {
-        Skip -> Ok(Continue)
+        Skip -> Ok(page.Continue)
         Halt -> Error(fault)
         Postpone(reason) -> postpone(store, ticket, t, reason, idle)
         // Back off, then pause the item, so later work keeps flowing.
         Count(reason) ->
           case failed(store, ticket, t, reason) {
-            Ok(False) -> Ok(Stop(0))
+            Ok(False) -> Ok(page.Stop(0))
             Ok(True) -> {
               quarantined_now(store, ticket, fault)
-              Ok(Stop(0))
+              Ok(page.Stop(0))
             }
             // One failure that cannot be recorded must not end the page.
             Error(_) ->
@@ -1009,10 +874,10 @@ fn postpone(
   t: Int,
   reason: String,
   idle: Int,
-) -> Result(Next, Fault) {
+) -> Result(page.Next, Fault) {
   case defer(store, ticket, t, reason) {
-    Ok(Nil) -> Ok(Stop(0))
-    Error(_) -> Ok(Stop(idle))
+    Ok(Nil) -> Ok(page.Stop(0))
+    Error(_) -> Ok(page.Stop(idle))
   }
 }
 
@@ -1023,12 +888,22 @@ fn turn(
   poll_ms: Int,
   signs: Signs,
 ) -> #(Poll, Int) {
-  let outcome = case protect(fn() { step(store, poll, poll_ms, signs) }) {
-    Ok(outcome) -> outcome
-    Error(Nil) -> Error(page_lost)
-  }
+  let rules =
+    page.Rules(
+      look: fn(after) {
+        engine.poll(store, page.size, option.map(after, pair.second))
+      },
+      lane: fn(item: #(Int, Ticket)) { lane_key(store, item.1) },
+      deliver: fn(item) { attempt(store, item.1, item.0, poll_ms, signs.woken) },
+      raised: page_lost,
+      halted: signs.halted,
+      idle: poll_ms,
+    )
+  let outcome =
+    protect(fn() { page.step(rules, poll) })
+    |> result.unwrap(Error(page_lost))
   case outcome {
-    Ok(#(next, delay)) -> #(Poll(..next, errors: 0), delay)
+    Ok(#(next, delay)) -> #(page.Poll(..next, errors: 0), delay)
     Error(fault) -> {
       case fault == page_lost {
         True -> lost()
@@ -1038,7 +913,7 @@ fn turn(
       let errors = int.min(poll.errors + 1, 10)
       let backoff = poll_ms * int.bitwise_shift_left(1, errors - 1)
       #(
-        Poll(..fresh, errors: errors),
+        page.Poll(..page.fresh, errors:),
         int.min(int.max(poll_ms, 30_000), backoff),
       )
     }
@@ -1050,6 +925,10 @@ fn turn(
 type Signs {
   Signs(halted: fn() -> Bool, woken: fn() -> Nil)
 }
+
+/// Where a loop is, in items with the time at which each was found.
+type Poll =
+  page.Poll(#(Int, Ticket))
 
 type Tick =
   fn(Poll, fn() -> Bool, fn() -> Nil) -> #(Poll, Int)
@@ -1063,10 +942,10 @@ fn start_worker(
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
-/// Each poll delivers its page in concurrent lanes, one per workflow
-/// instance; within a page an instance sees its items one at a time in due
-/// order, and a lane stops at its first fault. Transient faults postpone an
-/// item without counting it; other faults count towards quarantine.
+/// It delivers due items in up to 16 lanes side by side, one per workflow
+/// instance, and lanes that are free take the next. An instance sees its items
+/// one at a time, and a lane stops at its first fault. Transient faults
+/// postpone an item without counting it; other faults count towards quarantine.
 ///
 /// Work of one instance is not always done in due order. While an item is
 /// postponed or quarantined, later items of its instance are delivered and
@@ -1079,9 +958,9 @@ fn start_worker(
 /// nothing in the others. `queues` tells which it is.
 ///
 /// The worker does not use the limit that `within` gave the store. An item
-/// that meets contention keeps the next page of its queue waiting, so the worker
-/// postpones it after five attempts, or when none could begin within 5 s. A turn that
-/// has begun may take its own 5 s.
+/// that meets contention keeps a lane from the others, so the worker postpones it
+/// after five attempts, or when none could begin within 5 s. A turn that has
+/// begun may take its own 5 s.
 ///
 /// To see what the worker does, give it a store that is `observed`.
 ///
@@ -1089,7 +968,7 @@ fn start_worker(
 /// a minute.
 ///
 /// On shutdown the worker starts no new poll or item, waits up to 8 s for
-/// the current page and then kills it; unfinished work stays pending.
+/// what is under way and then kills it; unfinished work stays pending.
 pub fn supervised(
   store: Store(Postgres),
   poll poll: Duration,
@@ -1099,8 +978,8 @@ pub fn supervised(
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
     let lost = fn() { engine.report(store, telemetry.PageLost) }
-    // A page waits for its slowest item. So each receiver has a loop of its
-    // own, and one that is away or slow holds nothing else back.
+    // A page has so many lanes. So each receiver has a loop of its own, and one
+    // that is away or slow for all its instances holds nothing else back.
     let ticking = fn(queue) {
       fn(poll, halted, woken) {
         turn(queue, lost, poll, poll_ms, Signs(halted, woken))
@@ -1108,7 +987,7 @@ pub fn supervised(
     }
     let #(own, others) = engine.loops(store)
     use started <- result.map(start_worker(
-      fresh,
+      page.fresh,
       lost,
       list.map(own, ticking),
       list.map(others, ticking),

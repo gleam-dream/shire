@@ -237,9 +237,8 @@ the limit is not interrupted, and its turn does not commit.
 Two kinds of call have another rule:
 
 - **A worker** gives up on contention after five attempts, and begins none after
-  5 seconds. Its next page waits for this one, so an item that kept trying for
-  10 seconds would hold up every other item for as long. The queue offers the
-  item again anyway.
+  5 seconds. An item that kept trying for 10 seconds would hold one of the
+  worker's 16 lanes for as long. The queue offers the item again anyway.
 - **A turn over a link** has what is left of the delivery that it is part of,
   and the worker's five attempts if a worker delivers. It ends a little before
   the delivery does, so that its answer still arrives.
@@ -366,20 +365,37 @@ cancels it.
 
 ### The worker
 
-The worker ([`folio_poller.erl`](src/folio_poller.erl)) reads due items in pages
-of 16, oldest first. It delivers a page side by side, one lane for each
-instance. Commands for an outlet have one lane for each instance that the other
+The worker ([`folio_poller.erl`](src/folio_poller.erl)) looks for up to 16 due
+items at a time, oldest first, and delivers them side by side in a page
+([`page.gleam`](src/folio/internal/page.gleam)), one lane for each instance. Commands for an outlet have one lane for each instance that the other
 context of a [link](#links) would serve, and one together for a receiver written
 by hand. A lane delivers its items in due order and stops at its first
 failure; it never holds up another lane. After 64 deliveries the worker goes
 back to the oldest item.
 
+**While a lane still runs, those that are free take the next items**, never more
+than 16 at once and never two of one instance. An item of an instance that has a
+lane is passed over. When that lane ends, the next look begins with the oldest
+item, so what was passed over is next in its order. The end of any other lane
+leaves the place in the queue as it is: otherwise the first items of a busy
+instance would be all that the worker sees. It looks again when half of the
+lanes are free, or after its poll interval if any is. A look at which no lane
+could begin also waits for that interval, because a busy instance may have
+thousands of items. So what is due behind them is reached 16 items further each
+time, or once they are done.
+
+So a page may go on for as long as there is work, and what a loop must notice is
+noticed inside the page: a stop and a wake before each item, and a failed look
+or a fault of a lane at once. After a fault it begins nothing more, and its last
+lane ends the page. `test/page_test.gleam` has each of these rules without a
+database.
+
 **There is no guarantee of order between items** for which no rule
-[asked for one](#order). Within one page an instance sees its items in due order,
+[asked for one](#order). Within one lane an instance sees its items in due order,
 but those of one turn are due at the same time and sorted by their IDs, which are
 hashes, and a postponed item can be overtaken by later items of the same instance.
 
-**One listener holds up no other.** A page waits for its slowest item. So the
+**One listener holds up no other.** 16 slow instances fill a page. So the
 worker has one loop for the context's own work, one for each outlet, one for each
 subscriber, and one for
 each other context that may owe it a reply. Each has its own pages, its own way
@@ -387,9 +403,9 @@ back to the oldest item, and its own pauses. What they share is the machine, the
 sender's 16 places and pool, and the 8 seconds in which a worker stops. While a
 receiver is called, its delivery holds no place and no connection of the sender.
 
-Within one outlet an item that keeps failing holds its page for as long as it
-takes, at most about 5 seconds. Then it is postponed, and the pages behind it go
-on.
+Within one outlet an item that keeps failing holds its own lane, at most about
+5 seconds. Then it is postponed. The other instances go on beside it, but a
+receiver written by hand has one lane together.
 
 A page that dies is reported as `PageLost`, and its items stay pending. Its loop
 goes on after a second, and the others do not notice. After a failed poll, also
@@ -417,7 +433,8 @@ middle leaves the last behind the first.
 - **A poll leaves out what waits**, so it takes no place in a page and is never
   tried. An item without a line, and the first of one, is not looked up.
 - **When an item of a line is gone, its worker wakes its other loops**, because
-  the next one may be in the queue of an outlet. If another process serves that
+  the next one may be in the queue of an outlet. A loop with a page tells the
+  page, which looks at once. If another process serves that
   queue, the next one goes at that worker's next poll.
 
 ### Chains
