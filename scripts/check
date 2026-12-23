@@ -471,13 +471,17 @@ part_rehearsal() {
   scripts/rehearsal
 }
 
-# Two independent consumers, each with its own disposable cluster.
+# Three independent consumers, each with its own disposable cluster.
 part_ledger() {
   consumers/ledger/run.sh
 }
 
 part_reservations() {
   consumers/reservations/run.sh
+}
+
+part_energy() {
+  consumers/energy/run.sh
 }
 
 # The programs of `scripts/hosts`, which the gate compiles and does not run.
@@ -537,7 +541,7 @@ fi
 
 # What fails soonest, then the longest first, so that none runs on alone at the
 # end. Each has the seconds that it took in CI, which only say who runs it where.
-beside="library:58 hosts:7 unlaned:459 unshared:436 unguarded:383 unchained:340 planted:297 unheard:240 listeners:177 adversity:118 turns:117 store:107 migrations:105 reservations:102 delivery:82 chains:80 ledger:80 events:73 newcomer:72 rehearsal:69 rejections:49 obligations:40 lanes:39 pilot:39 erasure:36 restart:12"
+beside="library:58 hosts:7 unlaned:459 unshared:436 unguarded:383 unchained:340 planted:297 unheard:240 energy:240 listeners:177 adversity:118 turns:117 store:107 migrations:105 reservations:102 delivery:82 chains:80 ledger:80 events:73 newcomer:72 rehearsal:69 rejections:49 obligations:40 lanes:39 pilot:39 erasure:36 restart:12"
 alone="load:205"
 if [[ "${SHIRE_QUALIFY:-0}" == 1 ]]; then
   if [[ -n "$share" ]]; then
