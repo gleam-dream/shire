@@ -3,8 +3,8 @@
 //// rules of a page without a database. `scripts/check` runs it, and
 //// `scripts/planted` runs scenarios by name.
 ////
-//// It counts what is delivered and in which order, and never how fast. Only
-//// the limit of a stop is a time.
+//// It counts what is delivered and in which order, and never asks that
+//// something is quick enough.
 
 import folio/codec
 import folio/context
@@ -13,7 +13,8 @@ import folio/port.{type Postgres}
 import folio/runtime.{Accepted}
 import folio/telemetry
 import folio/workflow.{type Address}
-import gleam/erlang/process.{type Name, type Subject}
+import gleam/bool
+import gleam/erlang/process.{type Name, type Pid, type Subject}
 import gleam/int
 import gleam/io
 import gleam/list
@@ -33,7 +34,7 @@ type Store =
 
 /// A turn or a receiver that has begun and waits until it is let go.
 type Held {
-  Held(item: String, go: Subject(Nil))
+  Held(item: String, by: Pid, go: Subject(Nil))
 }
 
 type World {
@@ -54,6 +55,7 @@ const scenarios = [
   #("followed", followed),
   #("stopped", stopped),
   #("failing", failing),
+  #("killed", killed),
   #("crowd", crowd),
 ]
 
@@ -160,7 +162,7 @@ fn world(database: String) -> World {
 
 fn wait(held: Subject(Held), item: String) -> Nil {
   let go = process.new_subject()
-  process.send(held, Held(item, go))
+  process.send(held, Held(item, process.self(), go))
   process.receive_forever(go)
 }
 
@@ -252,8 +254,8 @@ fn followed(w: World) -> Nil {
   )
 }
 
-/// While work keeps coming the page never ends, and a worker stops all the same
-/// before the time is over after which it kills its page.
+/// While work keeps coming the page never ends, and a worker stops all the same.
+/// `page_test` holds that it takes nothing more from then on.
 fn stopped(w: World) -> Nil {
   queued(w, "held", "first")
   let worker = worker(w.store, 5)
@@ -268,13 +270,14 @@ fn stopped(w: World) -> Nil {
   })
   process.send(first.go, Nil)
   let ms = next(w, ended)
-  let assert True = ms < 8000 as { "stopped after " <> int.to_string(ms) }
   let before = done(w)
   until("more work", 3000, fn() { waits(w) > 40 })
   process.kill(coming)
   let assert True = done(w) == before
   io.println(
-    "postgres: a worker stopped in the middle of a page that would not have ended",
+    "postgres: a worker stopped in the middle of a page that would not have ended, after "
+    <> int.to_string(ms)
+    <> " ms",
   )
 }
 
@@ -308,13 +311,15 @@ fn failing(w: World) -> Nil {
   let worker = worker(installed.observed(w.store, process.send(events, _)), 5)
   let first = taken(w)
   until("the other", 3000, fn() { done(w) == 1 })
+  let from = micros()
   installed.execute(w.pool, "ALTER SCHEMA lanes RENAME TO away")
-  until("a failed look", 3000, fn() { failed(events, 0) > 0 })
-  process.sleep(200)
-  // The loop of the letters has no page, and goes on with its own pauses.
-  let looks = failed(events, 0)
+  // One look is the page's, and six are of the letters' loop, whose five pauses
+  // begin with 5 ms and double. A page that went on would look without a pause.
+  let looks = failures(events, 7, 0)
+  let took = { micros() - from } / 1000
   installed.execute(w.pool, "ALTER SCHEMA away RENAME TO lanes")
-  let assert True = looks < 10 as { int.to_string(looks) <> " failed looks" }
+  let assert True = took >= 155
+    as { int.to_string(looks) <> " looks in " <> int.to_string(took) <> " ms" }
   queued(w, "b", "x")
   let_go(w, first, 3)
   let assert Ok(Nil) = runtime.stop(worker)
@@ -323,14 +328,47 @@ fn failing(w: World) -> Nil {
   )
 }
 
-/// How many calls of the worker's own have failed since.
-fn failed(events: Subject(telemetry.Event), n: Int) -> Int {
+/// A lane is killed in a page that has done much since it began. The page is
+/// lost with it, which is told, and the next one does the rest.
+fn killed(w: World) -> Nil {
+  let events = process.new_subject()
+  queued(w, "held", "first")
+  let worker = worker(installed.observed(w.store, process.send(events, _)), 20)
+  let first = taken(w)
+  list.each(numbers(40), fn(n) { queued(w, "one", n) })
+  until("the others", 3000, fn() { done(w) == 40 })
+  let assert False = lost(events, False)
+  process.kill(first.by)
+  until("the loss", 1000, fn() { lost(events, False) })
+  queued(w, "b", "x")
+  let_go(w, first, 42)
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: a lane that was killed ended its long page, which was told, and the next page did the rest",
+  )
+}
+
+fn lost(events: Subject(telemetry.Event), seen: Bool) -> Bool {
   case process.receive(events, 0) {
-    Ok(telemetry.Called(call: telemetry.Upkeep, ending: telemetry.Done, ..)) ->
-      failed(events, n)
-    Ok(telemetry.Called(call: telemetry.Upkeep, ..)) -> failed(events, n + 1)
-    Ok(_) -> failed(events, n)
-    Error(Nil) -> n
+    Ok(telemetry.PageLost(..)) -> lost(events, True)
+    Ok(_) -> lost(events, seen)
+    Error(Nil) -> seen
+  }
+}
+
+/// Wait until so many calls of the worker's own have failed.
+fn failures(events: Subject(telemetry.Event), all: Int, seen: Int) -> Int {
+  use <- bool.guard(seen >= all, seen)
+  let assert Ok(event) = process.receive(events, 60_000) as "no failed look"
+  failures(events, all, seen + failure(event))
+}
+
+/// 1 for a call of the worker's own that failed.
+fn failure(event: telemetry.Event) -> Int {
+  case event {
+    telemetry.Called(call: telemetry.Upkeep, ending: telemetry.Done, ..) -> 0
+    telemetry.Called(call: telemetry.Upkeep, ..) -> 1
+    _ -> 0
   }
 }
 

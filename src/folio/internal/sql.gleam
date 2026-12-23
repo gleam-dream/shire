@@ -87,8 +87,8 @@ pub fn within(ms: Int) -> Pace {
   Pace(ms, 0, None)
 }
 
-/// A worker's. Its next page waits for this one, and the queue offers the
-/// item again, so it gives up on contention early: after five attempts, as
+/// A worker's. The item keeps a lane from the others, and the queue offers it
+/// again, so it gives up on contention early: after five attempts, as
 /// many as an item had before calls had a limit, or when 5 s have passed
 /// before one could begin. An attempt that has begun keeps its own 5 s, for a
 /// turn that is slow. `blocked_page` measures how long other items wait.

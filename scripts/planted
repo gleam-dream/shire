@@ -117,7 +117,6 @@ without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(
 listeners() {
   module=apart_check
   without "a loop for each outlet" stopped "$engine" "$apart" "$together"
-  without "a page goes on behind the last one" stubborn "$runtime" 'False -> poll.cursor' 'False -> None'
   module=behind_check
   without "a store is checked at its first call" damaged "$engine" 'use _ <- result.try(opened(store, call))' ''
   without "a queue that nobody serves has its name" queued "$runtime" '!list.contains(known, name)' 'p.target(name) == p.Replies'
@@ -253,6 +252,7 @@ lanes() {
   without "free lanes take the next items" free_lanes_take_the_next_items_test "$page" 'free >= size / 2 ->' 'False ->'
   without "an instance has one lane" an_instance_has_one_lane_test "$page" 'list.key_find(page.running, instance) != Error(Nil)' 'False'
   without "what was passed over is next" an_item_that_was_passed_over_is_next_for_its_instance_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { False }'
+  without "a look goes on behind the last one" only_its_own_end_brings_a_page_back_test "$page" 'False -> #(poll.cursor' 'False -> #(None'
   without "any other lane leaves the cursor" only_its_own_end_brings_a_page_back_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { page.passed != [] }'
   without "a pause after nothing could begin" only_its_own_end_brings_a_page_back_test "$page" 'list.length(page.running) > before' 'before >= 0'
   without "no more lanes than a page has" there_are_never_more_lanes_than_items_in_a_page_test "$page" 'list.length(lanes) < free' 'list.length(lanes) < size'
@@ -266,6 +266,7 @@ lanes() {
   without "a woken page looks" a_woken_page_looks_at_once_and_at_all_test "$page" 'soon: now, late: now))' 'soon: page.soon))'
   server=start_cluster
   module=lanes_check
+  without "a failed look is the last of its page" failing "$page" 'Error(fault) -> Page(..page, fault: Some(fault))' 'Error(_) -> Page(..page, soon: clock() + rules.idle, late: clock() + rules.idle)'
   without "a running page is woken" followed "$poller" 'Pid ! folio_wake,' ''
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
 }

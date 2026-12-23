@@ -49,7 +49,7 @@ fn micros() -> Int
 
 /// The most that anything healthy may be late, in ms. It is a few ms, a busy
 /// machine makes it a second, and behind a listener that is away it is never
-/// less than the 5 s that a page waits for it.
+/// less than the 5 s that its items keep every lane.
 const bound = 4500
 
 type World {
