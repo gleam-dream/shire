@@ -86,7 +86,7 @@ pub fn main() -> Nil {
     as "a wide context serves others beside a slow turn"
   let _ = place(events, "shared")
 
-  // Three conflicts take eight places down to one, which the slow turn has.
+  // Conflicts take eight places down to one, which the slow turn has.
   let conflicts =
     narrowed(events, 0, fn() {
       credit(
@@ -157,20 +157,19 @@ fn place(events: Events, name: String) -> Int {
   spent.place
 }
 
-/// Submit until the context has met three conflicts, and count them. They are
-/// counted over the calls: a slow machine meets one or two in a call, and once
-/// there are three in all no other call has a place to meet one in.
+/// Submit until a call has no place to meet a conflict in, and count those that
+/// the calls before it met.
 fn narrowed(
   events: Events,
   met: Int,
   fight: fn() -> Result(Nil, error.Fault),
 ) -> Int {
   let assert Error(error.Busy) = fight()
-  let assert Ok(#("shared", telemetry.Called(conflicts:, ..))) =
+  let assert Ok(#("shared", telemetry.Called(attempts:, conflicts:, ..))) =
     process.receive(events, 5000)
-  case met + conflicts.serialization {
-    n if n >= 3 -> n
-    n -> narrowed(events, n, fight)
+  case attempts {
+    0 if met > 0 -> met
+    _ -> narrowed(events, met + conflicts.serialization, fight)
   }
 }
 

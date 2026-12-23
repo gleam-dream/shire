@@ -28,7 +28,7 @@ admission_alive() ->
 waiting() ->
     {Lanes, _} = sys:get_state(folio_admission),
     lists:sum([length(Queue) - Running
-               || {{schema, _}, {lane, _, _, Running, Queue}} <- maps:to_list(Lanes)]).
+               || {{schema, _}, {lane, _, _, Running, Queue, _}} <- maps:to_list(Lanes)]).
 
 %% Total VM memory after a full collection of every process.
 settled_memory() ->

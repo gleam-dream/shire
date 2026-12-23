@@ -1,8 +1,25 @@
 -module(folio_test_ffi).
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
--export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1]).
+-export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1, places/1, one/1, wake/1]).
 env(Name) -> list_to_binary(os:getenv(binary_to_list(Name), "")).
+%% Run the test of this module that FOLIO_SCENARIO names.
+one(Module) ->
+    {ok, _} = application:ensure_all_started(folio),
+    apply(binary_to_atom(Module), binary_to_atom(scenario()), []).
+%% As a loop is told that a message is gone which another one follows.
+wake(Page) -> Page ! folio_wake, nil.
+%% How many turns of a context have a place, and how many wait for one. The
+%% record is `lane` in `folio_admission`.
+places(Scope) ->
+    {ok, _} = application:ensure_all_started(folio),
+    {Lanes, _} = sys:get_state(folio_admission, infinity),
+    case Lanes of
+        #{{schema, Scope} := Lane} ->
+            Running = element(4, Lane),
+            {Running, length(element(5, Lane)) - Running};
+        _ -> {0, 0}
+    end.
 exists(Path) -> filelib:is_file(Path).
 read(Path) -> {ok, Text} = file:read_file(Path), Text.
 os_pid() -> list_to_binary(os:getpid()).
@@ -112,7 +129,7 @@ connection_shape(Other, _) -> erlang:error({pog_writes_a_connection_as, Other}).
 other_pool() -> {pool_of_another_version, folio}.
 unknown_pool() -> {folio_unknown_driver, {pool, other_pool()}}.
 
-%% How many attempts run beside each other in a context, after one that ended
+%% How many attempts run beside each other in a context, after six that ended
 %% as First says. One holds its place all the time, so the lane is not a new one.
 granted_after(First) ->
     Scope = {test_scope, make_ref()},
@@ -120,7 +137,7 @@ granted_after(First) ->
     Self = self(),
     Hold = fun() ->
         spawn_link(fun() ->
-            folio_admission:with_slot(Scope, Until, fun() ->
+            folio_admission:with_slot(Scope, caller, false, Until, fun() ->
                 Self ! {Scope, self()},
                 receive go -> {done, {ok, nil}} end
             end)
@@ -132,7 +149,8 @@ granted_after(First) ->
         <<"broken">> -> broken;
         <<"contended">> -> {contended, lock}
     end,
-    Ended = folio_admission:with_slot(Scope, Until, fun() -> Ended end),
+    [Ended = folio_admission:with_slot(Scope, caller, true, Until, fun() -> Ended end)
+     || _ <- lists:seq(1, 6)],
     Others = [Hold() || _ <- lists:seq(1, 12)],
     N = granted(Scope, 1),
     [begin unlink(P), exit(P, kill) end || P <- [Held | Others]],

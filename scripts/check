@@ -182,6 +182,11 @@ part_unchained() {
   scripts/planted chains
 }
 
+# Who gets the places of a context.
+part_unshared() {
+  scripts/planted admission
+}
+
 # Start a cluster for example modules, which run in copies of the database
 # that this makes, and go to their folder.
 examples() {
@@ -561,7 +566,7 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library hosts migrations restart turns store waiting obligations erasure planted listeners unguarded events unheard chains unchained newcomer delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library hosts migrations restart turns store waiting obligations erasure planted listeners unguarded events unheard chains unchained unshared newcomer delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"

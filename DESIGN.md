@@ -181,10 +181,20 @@ need no action.
 
 Admission is local to a VM and comes before a connection is taken
 ([`folio_admission.erl`](src/folio_admission.erl)). An instance runs one turn at
-a time. A context on one pool starts with eight places, halves them after a
-conflict down to one, and adds one after twelve clean attempts up to sixteen.
+a time. A context on one pool starts with eight places and has between one and
+sixteen. It gets fewer only while more than a third of its attempts are lost to
+conflicts, and more while fewer are: one step for each twelve clean attempts,
+of which a lost one takes back two. Turns that share no more than a page of an
+index lose less than that, and narrowing for them costs more than their
+conflicts. Turns that write one row lose half as soon as two run, and end up at
+one or two.
+
 256 callers may use or wait for one instance or context, each until its call's
-limit. When a caller dies, its place is free.
+limit, and the next gets `Busy` at once. The worker has 256 of its own, and
+while both wait, places go to them in turn. So a flood of callers takes at most
+every second place from the worker, and the worker from them. An attempt that
+follows a lost one was admitted before: it goes in front, and no full queue
+refuses it. When a caller dies, its place is free.
 
 This only improves throughput. Correctness between VMs rests on the database. If
 the admission process dies, waiting callers get `Busy` and it starts again.
@@ -218,8 +228,8 @@ end under a living host, that is a lost connection like any other.
 
 The second run after a [named constraint](STORAGE.md#a-rule-that-every-writer-must-keep)
 belongs to the same call and its limit. It begins at once and is not contention:
-it takes none of a worker's attempts and does not halve the context's places. If
-the limit is over before it, the answer is `Busy`.
+it takes none of a worker's attempts and does not count against the context's
+places. If the limit is over before it, the answer is `Busy`.
 
 Nothing stops the application's own code. A port that computes for longer than
 the limit is not interrupted, and its turn does not commit.

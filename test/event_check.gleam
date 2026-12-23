@@ -739,8 +739,9 @@ fn slow(admin: Pool, w: World) -> Nil {
   let assert 160 = seen(s, "shipping").queued.pending
   let assert 0 = seen(s, "shipping").queued.paused
   // Both get the rest once they can.
+  // On a connection of its own: the slow turns may hold all of the pool's.
   installed.execute(
-    pool_of(w, "loyalty"),
+    installed.connect("slow_loyalty", pog.pool_size(_, 1)),
     "DROP TRIGGER slow ON loyalty.folio_journal",
   )
   allowed(admin, "slow_shipping")

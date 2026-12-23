@@ -164,9 +164,9 @@ pub fn the_receipt_names_the_constraint_test() {
 @external(erlang, "folio_test_ffi", "granted_after")
 fn granted_after(first: String) -> Int
 
-/// Contention halves the places of a context. A broken constraint is none: it
-/// says nothing about how many turns fit beside each other.
+/// Six lost attempts in a row take a place from a context. A broken constraint
+/// is none: it says nothing about how many turns fit beside each other.
 pub fn a_broken_constraint_leaves_the_places_test() {
   assert granted_after("broken") == 8
-  assert granted_after("contended") == 4
+  assert granted_after("contended") == 7
 }

@@ -407,10 +407,10 @@ fn connected(
 fn retry(
   call: Call,
   tried: Int,
-  run: fn(Call) -> Attempt(a),
+  run: fn(Call, Bool) -> Attempt(a),
 ) -> Result(a, Fault) {
   meter.stage(call.spent, meter.Place)
-  let ended = run(call)
+  let ended = run(call, tried > 1)
   meter.stage(call.spent, meter.Rest)
   case ended {
     Contended(conflict) -> meter.count(call.spent, counted(conflict))
@@ -441,9 +441,25 @@ fn counted(conflict: Conflict) -> meter.Count {
   }
 }
 
+/// Admission keeps a queue for each. A worker's pace is the one that counts
+/// attempts.
+type Who {
+  Caller
+  Worker
+}
+
+fn who(call: Call) -> Who {
+  case call.attempts {
+    Some(_) -> Worker
+    None -> Caller
+  }
+}
+
 @external(erlang, "folio_admission", "with_slot")
 fn slot(
   scope: #(pog.Connection, String),
+  who: Who,
+  again: Bool,
   until: Int,
   work: fn() -> Attempt(a),
 ) -> Attempt(a)
@@ -451,6 +467,7 @@ fn slot(
 @external(erlang, "folio_admission", "with_key")
 fn queued(
   key: #(pog.Connection, String, String),
+  who: Who,
   until: Int,
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault)
@@ -462,12 +479,12 @@ pub fn instance(
   work: fn() -> Result(a, Fault),
 ) -> Result(a, Fault) {
   meter.stage(call.spent, meter.Instance)
-  queued(#(call.pool, call.schema.name, owner), call.begin, work)
+  queued(#(call.pool, call.schema.name, owner), who(call), call.begin, work)
 }
 
 fn attempts(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
-  use call <- retry(call, 1)
-  use <- slot(#(call.pool, call.schema.name), call.begin)
+  use call, again <- retry(call, 1)
+  use <- slot(#(call.pool, call.schema.name), who(call), again, call.begin)
   transaction(call, work)
 }
 
@@ -565,8 +582,8 @@ pub fn snapshot(
   call: Call,
   run: fn(Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use call <- retry(call, 1)
-  use <- slot(#(call.pool, call.schema.name), call.begin)
+  use call, again <- retry(call, 1)
+  use <- slot(#(call.pool, call.schema.name), who(call), again, call.begin)
   let ended = {
     use tx <- transaction(call)
     use _ <- result.try(begin(tx, "SERIALIZABLE, READ ONLY"))
@@ -994,7 +1011,7 @@ pub fn survey(
   read: fn(Tx) -> Result(List(a), Fault),
 ) -> Result(#(Installed, List(a)), Fault) {
   let schema = call.schema
-  use call <- retry(call, 1)
+  use call, _ <- retry(call, 1)
   use tx <- transaction(call)
   use _ <- result.try(
     exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", []),
@@ -1050,7 +1067,7 @@ pub fn waiting(
   call: Call,
   after: String,
 ) -> Result(List(#(String, String, String, Int)), Fault) {
-  use call <- retry(call, 1)
+  use call, _ <- retry(call, 1)
   use tx <- transaction(call)
   use _ <- result.try(prelude(tx, call.schema))
   query(

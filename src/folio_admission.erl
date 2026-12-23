@@ -2,23 +2,32 @@
 %% VMs. No command payload or pool connection is sent to the queue manager.
 -module(folio_admission).
 -behaviour(gen_server).
--export([start_link/0, with_key/3, with_slot/3, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([start_link/0, with_key/4, with_slot/5, init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 
--record(lane, {limit, clean = 0, running = 0, queue = []}).
+%% The first `running` entries of the queue hold a place, the others wait.
+%% `last` is who got the latest place.
+-record(lane, {limit, score = 0, running = 0, queue = [], last = worker}).
+-define(WAITING, 256).
 
 %% A key lane wraps a Result; a schema lane wraps one transaction attempt,
 %% {done, Result}, contended, whose contention narrows the lane, or lost, a
 %% connection failure before COMMIT, or broken, a constraint that the decision
 %% named. The last two leave the lane as it is.
 %% Until is when the caller's limit ends, in monotonic milliseconds.
-with_key(Key, Until, Work) -> enter({key,Key}, Until, Work, {error,busy}).
-with_slot(Scope, Until, Work) -> enter({schema,Scope}, Until, Work, {done,{error,busy}}).
+%% Who is caller or worker. Each has a queue of its own, and while both wait,
+%% places go to them in turn: a flood of callers cannot shut the worker out.
+%% Again is true for an attempt after a lost one. It was admitted before, so it
+%% goes in front and no full queue refuses it: its work is not thrown away.
+with_key(Key, Who, Until, Work) ->
+    enter({key,Key}, Who, false, Until, Work, {error,busy}).
+with_slot(Scope, Who, Again, Until, Work) ->
+    enter({schema,Scope}, Who, Again, Until, Work, {done,{error,busy}}).
 
-enter(Key, Until, Work, Busy) ->
+enter(Key, Who, Again, Until, Work, Busy) ->
     Token = make_ref(),
-    case acquire(Key,Token,folio_ffi:left(Until)) of
+    case acquire({take,Key,Token,Who,Again},Key,Token,folio_ffi:left(Until)) of
         {ok,Server} ->
             try Work() of
                 Result ->
@@ -48,12 +57,12 @@ manager() ->
         P -> P
     end.
 
-acquire(_,_,0) -> busy;
-acquire(Key,Token,Ms) ->
+acquire(_,_,_,0) -> busy;
+acquire(Take,Key,Token,Ms) ->
     case manager() of
         undefined -> busy;
         Server ->
-            try gen_server:call(Server,{take,Key,Token},Ms) of
+            try gen_server:call(Server,Take,Ms) of
                 granted -> {ok,Server};
                 busy -> busy
             catch exit:_ -> gen_server:cast(Server,{remove,Key,Token,neutral}), busy end
@@ -64,14 +73,19 @@ init([]) -> {ok,{#{},#{}}}.
 initial({key,_}) -> #lane{limit=1};
 initial({schema,_}) -> #lane{limit=8}.
 
-handle_call({take,K,T},From={Pid,_},State={Keys,Refs}) ->
+handle_call({take,K,T,Who,Again},From={Pid,_},State={Keys,Refs}) ->
     Lane = maps:get(K,Keys,initial(K)),
-    Queue = Lane#lane.queue,
-    case length(Queue) >= 256 of
+    #lane{queue=Queue,running=N} = Lane,
+    case not Again andalso length([W || {_,_,_,W} <- Queue, W =:= Who]) >= ?WAITING of
         true -> {reply,busy,State};
         false ->
             M = monitor(process,Pid),
-            Next = grant(Lane#lane{queue=Queue ++ [{T,From,M}]}),
+            Entry = {T,From,M,Who},
+            Queued = case Again of
+                true -> {Held,Waiting} = lists:split(N,Queue), Held ++ [Entry|Waiting];
+                false -> Queue ++ [Entry]
+            end,
+            Next = grant(Lane#lane{queue=Queued}),
             {noreply,{Keys#{K => Next},Refs#{M => {K,T}}}}
     end.
 
@@ -83,26 +97,41 @@ handle_info({'DOWN',M,process,_,_},State={_,Refs}) ->
     end;
 handle_info(_,State) -> {noreply,State}.
 
-%% During a burst, halve admission after an SSI abort and probe one extra
-%% slot after twelve successes. Never interrupt a holder when reducing it.
+%% A place more is worth its conflicts while it brings more turns to an end
+%% than it loses. So the lane narrows only while more than a third of the
+%% attempts are lost to conflicts, and widens while fewer are. Turns that share
+%% a page of an index and no row lose less than that, also at eight at once.
+%% Turns that write one row lose half as soon as two run, and end up at one or
+%% two. A holder is never interrupted.
 adjust({key,_},_,Lane) -> Lane;
-adjust(_,conflict,L=#lane{limit=N}) -> L#lane{limit=max(1,N div 2),clean=0};
-adjust(_,success,L=#lane{clean=11,limit=N}) -> L#lane{limit=min(16,N+1),clean=0};
-adjust(_,success,L=#lane{clean=C}) -> L#lane{clean=C+1};
+adjust(_,conflict,L=#lane{score=S}) -> weigh(L#lane{score=S-2});
+adjust(_,success,L=#lane{score=S}) -> weigh(L#lane{score=S+1});
 adjust(_,neutral,L) -> L.
 
-grant(L=#lane{limit=Limit,running=N,queue=Q}) ->
-    Count = max(0,min(Limit,length(Q))-N),
-    lists:foreach(fun({_,From,_}) -> gen_server:reply(From,granted) end,
-                  lists:sublist(Q,N+1,Count)),
-    L#lane{running=N+Count}.
+weigh(L=#lane{score=S,limit=N}) when S >= 12 -> L#lane{limit=min(16,N+1),score=0};
+weigh(L=#lane{score=S,limit=N}) when S =< -12 -> L#lane{limit=max(1,N-1),score=0};
+weigh(L) -> L.
+
+grant(L=#lane{limit=Limit,running=N,queue=Q,last=Last}) when N < Limit ->
+    case lists:split(N,Q) of
+        {_,[]} -> L;
+        {Held,Waiting=[First|_]} ->
+            Next = case lists:search(fun({_,_,_,W}) -> W =/= Last end,Waiting) of
+                {value,Other} -> Other;
+                false -> First
+            end,
+            {_,From,_,Who} = Next,
+            gen_server:reply(From,granted),
+            grant(L#lane{running=N+1,last=Who,queue=Held ++ [Next|lists:delete(Next,Waiting)]})
+    end;
+grant(L) -> L.
 
 remove(K,T,Feedback,State={Keys,Refs}) ->
     Lane = maps:get(K,Keys,initial(K)),
     #lane{queue=Queue,running=N} = Lane,
     case lists:keytake(T,1,Queue) of
         false -> State;
-        {value,{_,_,M},Rest} ->
+        {value,{_,_,M,_},Rest} ->
             demonitor(M,[flush]),
             New = case lists:keymember(T,1,lists:sublist(Queue,N)) of
                 true -> adjust(K,Feedback,Lane#lane{running=N-1});

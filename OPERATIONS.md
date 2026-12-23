@@ -407,8 +407,9 @@ the application, or revoke its rights.
 ## Pool size and `Busy`
 
 On one VM Folio runs at most 16 transactions at a time per context and pool.
-It starts at eight, halves after a conflict and grows again. A pool larger than
-16 helps only if several contexts share it.
+It starts at eight, and gets fewer only while more than a third of the attempts
+are lost to conflicts. A pool larger than 16 helps if several contexts share it,
+or if the application asks its own queries on it.
 
 A delivery worker takes pages of up to 16 items and delivers them side by side,
 one per workflow instance. It has [a loop with its own
@@ -428,8 +429,8 @@ handler can give each call what is left of its request. With
 Only a port that computes without a query is not interrupted.
 
 - `Busy` means that nothing was committed. The time is used up, or 256 callers
-  already wait for one instance or context. The event of the call says where
-  the time went.
+  already wait for one instance or context. The worker is not one of them. The
+  event of the call says where the time went.
 - `Uncertain` means that COMMIT got no answer in time. Send the same ID and
   command again to learn the outcome. If the first COMMIT is still at work, the
   answer is `Busy`; ask again.
@@ -588,15 +589,16 @@ of the application can do the same.
 ### Conflicts between turns that share nothing
 
 PostgreSQL tracks an index lookup by page. Two turns that each look a row up
-and add one on the same page conflict, although their rows differ. Each
-conflict halves the context's places, so all its callers wait while PostgreSQL
-is nearly idle.
+and add one on the same page conflict, although their rows differ. Each lost
+attempt is work done twice. If more than a third are lost, the context also gets
+fewer places, and all its callers wait while PostgreSQL is nearly idle.
 
 In the [events](#events) it is this pattern, over many calls:
 
 - `conflicts.serialization` is above 0 in several percent of the calls, on
   instances and rows that have nothing in common;
-- `spent.place` holds most of the time, also in calls without a conflict;
+- if it is a third or more, `spent.place` holds most of the time, also in calls
+  without a conflict;
 - `spent.running` and `spent.commit` stay as they are on a quiet day.
 
 If the commands do write the same row, the conflicts are real: the narrowing is

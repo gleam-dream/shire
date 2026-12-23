@@ -9,6 +9,7 @@
 #        scripts/planted replay       how a damaged record is told from other rules
 #        scripts/planted memory       those of the simulation
 #        scripts/planted ports        what a port writes in `load`, and how it raises
+#        scripts/planted admission    those of a context's places and its queues
 set -euo pipefail
 cd "$(dirname "$0")/.."
 source scripts/cluster
@@ -26,6 +27,7 @@ runtime=src/folio/runtime.gleam
 subscription=src/folio/internal/subscription.gleam
 sql=src/folio/internal/sql.gleam
 poller=src/folio_poller.erl
+admission=src/folio_admission.erl
 
 # A loop for each queue of a worker, and one for all of them.
 apart='[taking(own), ..list.map(others, fn(one) { taking([one]) })]'
@@ -232,4 +234,15 @@ memory() {
   without "a repeat is one by the store's receipt" every_cut_and_resumption_test "$simulator" 'before.recorded(saved.id)' 'saved.id == ""'
 }
 
-"${1:?name the guards: erasure, listeners, events, chains, ports, replay or memory}"
+admission() {
+  server=true
+  module=admission_test
+  without "a place is worth some conflicts" a_quarter_lost_keeps_the_context_wide_test "$admission" 'score=S-2' 'score=S-12'
+  without "a place that loses more than it brings goes" half_lost_narrows_the_context_test "$admission" 'limit=max(1,N-1)' 'limit=N'
+  without "a queue for the worker" a_flood_of_callers_leaves_the_worker_its_places_test "$admission" 'W =:= Who' 'is_atom(W)'
+  without "places go to both in turn" a_flood_of_callers_leaves_the_worker_its_places_test "$admission" 'W =/= Last' 'W =:= Last'
+  without "no refusal after a lost attempt" a_full_queue_does_not_refuse_an_attempt_that_was_admitted_test "$admission" 'not Again andalso length' 'length'
+  without "a lost attempt goes in front" a_full_queue_does_not_refuse_an_attempt_that_was_admitted_test "$admission" 'Held ++ [Entry|Waiting]' 'Held ++ Waiting ++ [Entry]'
+}
+
+"${1:?name the guards: erasure, listeners, events, chains, ports, replay, memory or admission}"
