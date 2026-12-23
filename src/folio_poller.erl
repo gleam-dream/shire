@@ -270,6 +270,8 @@ format_status(Status) ->
 
 terminate(_,#state{flags=Flags,loops=Loops}) ->
     atomics:put(Flags, ?HALT, 1),
+    %% A page that waits for a look at the queue ends it now.
+    [Pid ! folio_wake || #loop{page={Pid, _, _}} <- maps:values(Loops)],
     Until = erlang:monotonic_time(millisecond) + ?DRAIN_MS,
     [begin
          Left = max(0, Until - erlang:monotonic_time(millisecond)),

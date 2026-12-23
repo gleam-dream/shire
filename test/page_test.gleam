@@ -520,6 +520,18 @@ pub fn a_stopping_worker_takes_nothing_more_test() {
   Nil
 }
 
+/// A look may take long, and a stop does not wait for it.
+pub fn a_stop_does_not_wait_for_a_look_test() {
+  let loop = worker(60_000)
+  let look = next(loop.looks)
+  let assert Ok(looker) = process.subject_owner(look.answer)
+  let from = clock()
+  let assert Ok(Nil) = stop(loop.pid)
+  let assert True = clock() - from < 4000 as "it waited for the look"
+  let assert False = process.is_alive(looker)
+  Nil
+}
+
 /// A receiver is ended with its delivery, though its code traps exits: when the
 /// delivery is over its limit, when the worker is killed, and when the delivery
 /// is.
@@ -550,6 +562,9 @@ pub fn a_receiver_does_not_outlive_its_delivery_test() {
 
 @external(erlang, "folio_test_ffi", "linked")
 fn linked(pid: Pid) -> List(Pid)
+
+@external(erlang, "folio_ffi", "clock")
+fn clock() -> Int
 
 pub fn nor_one_that_names_a_lane_test() {
   let loop = page([#("traps", 1)], idle, never)

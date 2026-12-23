@@ -357,6 +357,7 @@ fn now_and_never() -> Int {
   without "the place of a lane stays" a_look_does_not_move_the_place_of_a_lane_test "$page" '!at_work(page, owner)
       && !before(rules, known.after, from)' '!before(rules, known.after, from)'
   without "a receiver ends with its delivery" a_receiver_does_not_outlive_its_delivery_test "$poller" 'spawn(fun() -> ends_with(Self, Receiver) end),' ''
+  without "a stop is told to each page" a_stop_does_not_wait_for_a_look_test "$poller" '[Pid ! folio_wake || #loop{page={Pid, _, _}} <- maps:values(Loops)],' ''
   without "a wait has a bound beside a long queue" a_wait_does_not_depend_on_what_others_have_behind_it_test "$page" 'let next = next(rules, page)' 'let next = Error(Nil)'
   server=start_cluster
   module=lanes_check
