@@ -777,6 +777,13 @@ failed last: an old node that lost its connection may have delivered it.
 An address that a subscription has or had is not free for another one, unless
 `event.subscribe_again` says that twice is meant.
 
+**An address does not say which deployment.** It is the names of a context and a
+workflow, and two databases of one listener's context have the same. So if both are to
+hear the event, give each a subscriber's name of its own, the second with
+`event.subscribe_again`. And a link that is given the wrong one of the two databases
+is not refused: that one gets the copies. Check which database `to:` leads to. The
+same is so for an [outlet](#an-outlet-to-another-address).
+
 #### The past of a new listener
 
 `event.import_past` takes it from your own tables, not from the messages of that

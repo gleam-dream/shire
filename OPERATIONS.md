@@ -1240,11 +1240,23 @@ processes](#backup-and-restore) first:
   repeat for a listener that had it.
 - **An event that the backup holds as copied** is not copied for it again. If the
   listener has not had it, [import the past](STORAGE.md#the-past-of-a-new-listener).
+- **An import pauses a row that has changed** since the listener had its event. The
+  copy has the ID of the first one and another text, so it stops with
+  `rejected reused id`. Compare the row with what the listener has. If it is the
+  same thing in a later state, delete the copy's row as the owner, and tell the
+  listener what changed as your application does it on any day. If it is another
+  thing under a key that was used before, such as an order number that the restored
+  database gave a second time, the listener has the first one: give the second a new
+  key, and announce that.
 - **The code must have the name that it had.** While the subscription is there,
   another name is refused. The restored database knows of none, takes a new name
   for a new subscriber, and the listener has each event twice.
 - **`subscribe_again` must still stand in the code.** The restored database does not
   know that twice was meant, and refuses a plain `subscribe` for the second name.
+
+A subscription that was **ended after the backup** is active again, and its copies
+add up until somebody serves them. End it again with `event.unsubscribe`, and delete
+what waits with `event.discard`.
 
 A subscription that was **moved after the backup** has its old address again, and the
 link of the present release is refused. Run
@@ -1290,7 +1302,14 @@ the copy may settle that, and tells nobody, unless a context that is linked to
 the copy sends it the request again. The original's askers are linked to the
 original, so the copy gets no request of theirs. What the original had asked of
 another context is answered to the original. The copy never hears of it, so an
-instance that waits for such a reply waits until its own deadline.
+instance that waits for such a reply waits until its own deadline. In the copy
+`runtime.unanswered` lists such a request, and you can [give it an
+answer](#requests-without-an-answer).
+
+**An import at a detached copy is new to its listeners.** The copy's identity is in
+the IDs of its events. So a listener that has had the past from the original, or a
+copy of it, takes everything a second time from `event.import_past` at the copy. Import
+there only for listeners of the copy's own that begin without that past.
 
 ## On SchemaChanged
 
