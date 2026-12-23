@@ -411,8 +411,8 @@ It starts at eight, and gets fewer only while more than a third of the attempts
 are lost to conflicts. A pool larger than 16 helps if several contexts share it,
 or if the application asks its own queries on it.
 
-A delivery worker takes pages of up to 16 items and delivers them side by side,
-one per workflow instance. It has [a loop with its own
+A delivery worker delivers up to 16 items side by side, one per workflow
+instance, and takes the next as soon as some are done. It has [a loop with its own
 pages](DESIGN.md#the-worker) for the context's own work, for each outlet, and
 for each context that may owe it a reply. All of them compete with callers for
 the same 16 places and for the pool. On a filled database that costs callers
@@ -447,33 +447,46 @@ pools work too: calls then wait for a connection. A pool opens all its
 connections when it starts, so `max_connections` must hold the sizes of all
 pools of all nodes.
 
+**Give your own queries a pool of their own, or make this one larger than 16.**
+Slow turns can hold every connection of a smaller pool for as long as there is
+work. A turn asks again until its limit. A query of your own does not: the driver
+turns it away with `ConnectionUnavailable`.
+
+**Keep the store where a read does not copy it**: open it once, and hold it in
+`persistent_term` or in the state of processes that live long. A store is a
+large value, with every workflow of its context. If each request starts a process
+with a function that holds the store, the VM copies all of it each time.
+
 **Give each listener a pool of its own.** Otherwise a slow one takes the
 connections of the others: its turns hold up to 16 of them for as long as they
 take. If several must share a pool, make it 16 for each.
 
 With many outlets behind at once, a caller of the sender waits behind more
-deliveries for a place. Give the worker [a pool of its
-own](#a-pool-for-the-worker-or-an-import) then. More than 256 waiting calls of
-one context and pool are `Busy`, and 16 outlets with full pages come near that.
+deliveries for a place: while both wait, every second place goes to a delivery.
+Give the worker [a pool of its own](#a-pool-for-the-worker-or-an-import) then.
+More than 256 waiting deliveries of one context and pool are postponed, and 16
+outlets with full pages come near that.
 
 Before calls had a limit, one was measured at 28 seconds until its `Busy`.
 A shorter limit makes `Busy` more frequent under load, and `Uncertain` if COMMIT
 is slow.
 
 A worker does not use this limit. It postpones an item after five attempts that
-met contention, or when none could begin within 5 seconds. Other items of the
-same loop wait meanwhile, because its next page waits. With one item in the way,
-the most that unrelated items of that loop came late was:
+met contention, or when none could begin within 5 seconds. Other instances go on
+meanwhile, as long as one of the loop's 16 lanes is free. With one item in the
+way, unrelated items of that loop came late by, in ms:
 
-| In the way | Before the limit | Now | With a caller's rule |
-| --- | ---: | ---: | ---: |
-| A lock held on its row | 3.8 s | 3.8 s | 10.0 s |
-| A conflict in every attempt | 0.03 s | 0.03 s | 10.0 s |
-| Attempts of 1 s that end in a conflict | 5.1 s | 5.1 s | 9.9 s |
-| Attempts of 4 s, of which the first ends in a conflict | 20.1 s | 8.0 s | 9.8 s |
+| In the way | One page after the other: p95, most | Now: p95, most |
+| --- | ---: | ---: |
+| A lock held on its row | 3,678, 3,812 | 23, 26 |
+| A conflict in every attempt | 29, 52 | 25, 29 |
+| Attempts of 1 s that end in a conflict | 4,812, 5,060 | 24, 26 |
+| Attempts of 4 s, of which the first ends in a conflict | 7,612, 8,024 | 24, 38 |
 
-(`examples/src/blocked_page.gleam`, one item due every 50 ms, each a single run;
-the last column is a worker that kept the caller's limit.) Keep turns short, or give slow workflows a context of their own.
+(`examples/src/blocked_page.gleam`, one item due every 50 ms and a poll of 20 ms;
+[what was run](RESULTS.md#beside-one-slow-item).) 16 slow instances at once still
+hold up the rest, and later items of the same instance wait for the slow one.
+Keep turns short, or give slow workflows a context of their own.
 
 After a restart of PostgreSQL expect several seconds of `Busy`, until the driver
 has connected again. The driver keeps the closed connections in its pool. Folio

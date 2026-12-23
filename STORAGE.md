@@ -225,7 +225,10 @@ caller with a p95 of 587 ms (27 to 2,336 in five runs on a busy machine), and
 
 Use a random key, such as a UUID of version 4, or put a hash of the natural key
 in front. If people need a number in order, keep it in a column that `load`
-does not search. From which rate on it matters was not measured.
+does not search. It matters from about 1,000 such commands a second: at 300
+nothing was to be seen, and at 3,000 eight turns at once lost about a third of
+their attempts, against 1% with a hash in front. The keys of instances and the
+IDs of commands may sort by arrival: Folio's own index is spread.
 [OPERATIONS](OPERATIONS.md#conflicts-between-turns-that-share-nothing) says how
 the events show it.
 

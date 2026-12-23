@@ -306,6 +306,24 @@ and 5% with the old key, whose p95 was 1.6 ms (1.5–3.7).
 | the same pool | 0.9 / 1.4 (1.3–1.5) / 1.9 | 0% | 2,410 |
 | a pool of its own | 11.9 / 238 (63–375) / 309 | 21% | 2,276 |
 
+### Beside one slow item
+
+How late unrelated items of the same loop were, in ms: medians of the runs, with
+the range of the p95. `examples/src/blocked_page.gleam`, one item due every 50
+ms for 6 to 9 s, a poll of 20 ms. The two versions took turns, ten runs before
+and nine after, at a load average of 5 to 28 on 12 cores that other programs
+used too:
+
+| In the way | One page after the other: p50 / p95 / most | Free lanes go on: p50 / p95 / most |
+| --- | --- | --- |
+| A held lock | 2,172 / 3,678 (3,660–3,713) / 3,812 | 15 / 23 (22–28) / 26 |
+| A conflict in every attempt | 16 / 29 (25–63) / 52 | 15 / 25 (20–26) / 29 |
+| Attempts of 1 s that end in a conflict | 2,108 / 4,812 (4,780–4,933) / 5,060 | 15 / 24 (22–28) / 26 |
+| A turn of 4 s that first ends in a conflict | 3,549 / 7,612 (7,597–7,624) / 8,024 | 15 / 24 (22–44) / 38 |
+
+The most of all nine runs after was 183 ms. In them no unrelated item lost more
+than one attempt.
+
 ### What the journal's key costs
 
 One caller, one small command after the other, on ten million receipts: 30
@@ -343,5 +361,6 @@ million. `scripts/migrations` adopts four million, up and down, on every run.
 
 Hosts of their own, a real network, clocks that drift or step, power loss,
 schemas of production size, runs longer than a minute, several workers under
-sustained load, and any comparison with another implementation. Containers of
+sustained load, more commands than a context serves for longer than a few
+seconds, and any comparison with another implementation. Containers of
 one machine share its kernel, its clock and its disk.
