@@ -143,8 +143,20 @@ pub fn parse(s: String) -> Result(String, Nil) {
   bit_array.to_string(bytes)
 }
 
+/// The text before and after the first `.`. `string.split_once` goes by
+/// graphemes, and a `.` with a combining character behind it is another one.
+pub fn split_once(s: String) -> Result(#(String, String), Nil) {
+  case split(s, ".") {
+    [before, after] -> Ok(#(before, after))
+    _ -> Error(Nil)
+  }
+}
+
+@external(erlang, "binary", "split")
+fn split(s: String, at: String) -> List(String)
+
 pub fn unpack(s: String) -> Result(#(String, String), Nil) {
-  use #(a, b) <- result.try(string.split_once(s, "."))
+  use #(a, b) <- result.try(split_once(s))
   use a <- result.try(parse(a))
   use b <- result.map(parse(b))
   #(a, b)

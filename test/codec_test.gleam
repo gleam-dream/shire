@@ -133,6 +133,22 @@ pub fn variants_round_trip_test() -> Nil {
   Nil
 }
 
+/// The `.` after the tag and a combining character are one grapheme.
+pub fn a_payload_may_begin_with_a_combining_character_test() -> Nil {
+  let label = codec.variant("label", codec.text, fn(s) { s })
+  let c = codec.variants([codec.case_of(label)], codec.tag(label, _))
+  use text <- list.each([
+    "\u{301}abc", "\u{fe0f}hello", "\u{200d}hello", "\u{93f}x", "\u{1f3fd}",
+  ])
+  round_trips(codec.text, text)
+  let assert Ok(written) = codec.encode(c, text)
+  assert written == "label." <> text
+  round_trips(c, text)
+  round_trips(codec.option(codec.text), Some(text))
+  round_trips(codec.list(c), [text, text])
+  round_trips(codec.pair(c, codec.text), #(text, text))
+}
+
 pub fn variants_refuse_unlisted_value_test() -> Nil {
   let c = shape()
   let assert Error(Nil) = codec.encode(c, Ghost)

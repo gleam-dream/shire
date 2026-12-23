@@ -239,7 +239,7 @@ pub fn variants(cases: List(Case(a)), encode: fn(a) -> Tagged(a)) -> Codec(a) {
     fn(s) {
       // An empty payload is written without the separator, so `tag.` is
       // not a second spelling of `tag`.
-      use #(tag, body) <- result.try(case string.split_once(s, ".") {
+      use #(tag, body) <- result.try(case coding.split_once(s) {
         Ok(#(_, "")) -> Error(Nil)
         Ok(split) -> Ok(split)
         Error(Nil) -> Ok(#(s, ""))

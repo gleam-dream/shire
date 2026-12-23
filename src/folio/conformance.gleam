@@ -499,7 +499,7 @@ fn words(store: Store(mode), message: p.Envelope) -> String {
 /// the port knows the codec, so this goes by the text: what does not decode as
 /// a part is a tag.
 fn opened(text: String) -> String {
-  case string.split(text, ".") {
+  case parts(text) {
     [_] -> text
     parts -> {
       let parts = {
@@ -508,6 +508,13 @@ fn opened(text: String) -> String {
       }
       "(" <> string.join(parts, ", ") <> ")"
     }
+  }
+}
+
+fn parts(text: String) -> List(String) {
+  case coding.split_once(text) {
+    Ok(#(part, rest)) -> [part, ..parts(rest)]
+    Error(Nil) -> [text]
   }
 }
 

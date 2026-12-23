@@ -412,6 +412,12 @@ what they hold
     )
   compared(pool, pair(sorted), commands)
   |> reports(["at two:", "the state it loaded\n", "(x, y, )", "(y, x, )"])
+  // A `.` before a combining character parts a text too.
+  compared(pool, pair(sorted), fn(change) {
+    use id <- list.map(["one", "two"])
+    call(id, change, Change("a", 7, ["y", "t.\u{301}"]))
+  })
+  |> reports(["at two:", "((t, \u{301}), y, )", "(y, (t, \u{301}), )"])
 
   // PostgreSQL counts the row of the SELECT, so `port.wrote` is content.
   let lost =
