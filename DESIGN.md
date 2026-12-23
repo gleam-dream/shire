@@ -379,6 +379,8 @@ than 16 at once and never two of one instance. An item of an instance that has a
 lane is passed over. When that lane ends, one look at the oldest items finds what
 is next in its order, and the page goes on from where it was. What it meets there
 of an instance that it has passed over is later in order, and is passed over too.
+Between two such looks there is one from the page's place. Otherwise more than 16
+instances whose items fail and are due again at once would keep every lane.
 It looks again when half of the lanes are free, or after its poll interval if any
 is.
 

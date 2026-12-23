@@ -91,7 +91,7 @@ fn never() -> Bool {
 }
 
 fn next(from: Subject(a)) -> a {
-  let assert Ok(one) = process.receive(from, 60_000) as "nothing came"
+  let assert Ok(one) = process.receive(from, 20_000) as "nothing came"
   one
 }
 
@@ -273,6 +273,31 @@ pub fn a_later_item_does_not_begin_before_one_passed_over_test() {
   let assert Some(#("z", 16)) = looked(loop, Ok(of_k(17)))
   let assert [Held(#("k", 17), _)] = begun(loop, 1)
   Nil
+}
+
+/// Else instances that fail and are due again at once keep every lane.
+pub fn a_look_from_the_cursor_is_between_two_at_the_oldest_test() {
+  let loop = page([#("k", 1), ..others(2, 14)], idle, never)
+  let assert [k, other, ..] = begun(loop, 15)
+  wake(loop.pid)
+  let assert Some(#(_, 15)) = looked(loop, Ok([#("k", 16), #("new", 17)]))
+  let assert [_] = begun(loop, 1)
+  end(k, Ok(Continue))
+  let assert None = looked(loop, Ok(of_k(1)))
+  // Now all lanes are taken again, by what is always the oldest.
+  end(first_of(begun(loop, 1)), Ok(Stop(0)))
+  let assert Some(#("new", 17)) = looked(loop, Ok(others(18, 16)))
+  let assert [Held(#(_, 18), _)] = begun(loop, 1)
+  // Its turn comes with the next lane, though that is of another instance.
+  end(other, Ok(Continue))
+  let assert None = looked(loop, Ok(of_k(1)))
+  let assert [Held(#("k", 1), _)] = begun(loop, 1)
+  Nil
+}
+
+fn first_of(held: List(Held)) -> Held {
+  let assert [first, ..] = held
+  first
 }
 
 pub fn a_page_goes_through_the_queue_again_after_a_pause_test() {
