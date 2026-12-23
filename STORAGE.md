@@ -1092,6 +1092,10 @@ step: there is no third form.
   must come back byte for byte.
 - **Treat a key's format as permanent.** To change it, let every deadline run
   out first.
+- **What the second column says of a command and of a key is for callers.** A
+  message that comes again over a link has its old outcome there too, because it is
+  known by the text that its sender published. What it says of an answer holds
+  for both.
 
 #### A client that retries across the release
 

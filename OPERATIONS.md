@@ -1174,6 +1174,9 @@ After a restore:
   are installed. Delete their rows by name, and `cigogne all` creates them.
 - Restore the roles and grants. Deploy the release that the schema is at, or
   apply the later ones.
+- **Run `ANALYZE`.** A dump holds no statistics, and the planner reads the large
+  tables in a slower way until it has them. An erasure over a million receipts
+  took 15 seconds without them and 5 with them.
 - Work that fell due during the outage is delivered at once.
 - Everything after the backup is gone, receipts included. An ID from that
   period is decided again, and an outlet may be called again. Receivers should
