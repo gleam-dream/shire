@@ -177,7 +177,11 @@ chains() {
   module=chains_check
   without "a turn looks for what comes before its item" early "$engine" 'use _ <- result.try(its_turn(on, work))' ''
   without "a page leaves out what waits" early "$queries" '($4 OR place = 0 OR NOT EXISTS' '(true OR $4 OR place = 0 OR NOT EXISTS'
-  without "a worker leaves out what waits" behind "$queries" 'AND (place = 0 OR NOT EXISTS' 'AND (true OR place = 0 OR NOT EXISTS'
+  without "a backlog counts what waits as not due" behind "$queries" 'AND (place = 0 OR NOT EXISTS' 'AND (true OR place = 0 OR NOT EXISTS'
+  # The line before it tells the worker's query from the backlog's.
+  without "a worker leaves out what waits" behind "$queries" 'AND machine = ANY ($4::text[])
+  AND (place = 0 OR NOT EXISTS' 'AND machine = ANY ($4::text[])
+  AND (true OR place = 0 OR NOT EXISTS'
   without "a look that is not tracked" untracked "$engine" 'On(call, _) -> sql.aside(call, pg.waits(_, work))' 'On(call, _) -> sql.serial(call, pg.waits(_, work))'
   without "other loops are woken" at_once "$runtime" 'Some(_) -> woken()' 'Some(_) -> Nil'
   without "a loop that is looking looks again" woken "$poller" 'Wait = case Loop#loop.woken of true' 'Wait = case false of true'
