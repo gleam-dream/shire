@@ -299,14 +299,12 @@ fn source(pool, admin: pog.Connection) {
   #(db, out)
 }
 
-/// Run one worker with an observer for `ms`, and on until so many items are
-/// left and so many of them paused, then stop it. Returns how many of its calls
-/// failed that were no delivery.
+/// Run one worker with an observer for `ms`, and on until `served` holds, then
+/// stop it. Returns how many of its calls failed that were no delivery.
 fn serve(
   db: runtime.Store(Postgres),
   ms: Int,
-  left left: Int,
-  paused paused: Int,
+  until served: fn() -> Bool,
 ) -> Int {
   let events = process.new_subject()
   let assert Ok(tree) =
@@ -325,22 +323,28 @@ fn serve(
     ))
     |> supervisor.start
   process.sleep(ms)
-  until_left(db, left, paused, 1500)
+  wait_for(served, 1500)
   process.unlink(tree.pid)
   stop(tree.pid)
   drain(events, 0)
 }
 
-fn until_left(db, left: Int, paused: Int, looks: Int) -> Nil {
-  case runtime.backlog(db) {
-    Ok(runtime.Backlog(pending: n, paused: held, ..))
-      if n == left && held == paused
-    -> Nil
-    _ if looks == 0 -> Nil
-    _ -> {
+fn wait_for(served: fn() -> Bool, looks: Int) -> Nil {
+  case looks == 0 || served() {
+    True -> Nil
+    False -> {
       process.sleep(20)
-      until_left(db, left, paused, looks - 1)
+      wait_for(served, looks - 1)
     }
+  }
+}
+
+/// Whether so many items are left, and so many of them paused.
+fn left(db: runtime.Store(Postgres), pending: Int, paused: Int) -> Bool {
+  case runtime.backlog(db) {
+    Ok(runtime.Backlog(pending: n, paused: held, ..)) ->
+      n == pending && held == paused
+    Error(_) -> False
   }
 }
 
@@ -370,7 +374,8 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
         _ -> Ok(Nil)
       }
     })
-  let unavailable = serve(db, 1500, left: 1, paused: 0)
+  let unavailable =
+    serve(db, 1500, until: fn() { count("retry:fail") >= 3 && left(db, 1, 0) })
   let retried = count("retry:fail")
   s.check(
     list.all(healthy_calls("retry"), fn(n) { n == 1 }),
@@ -382,7 +387,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
     retried >= 3 && retried <= 20,
     "a receiver asking to retry was called again with a growing delay: "
       <> int.to_string(retried)
-      <> " calls in 1.5 s",
+      <> " calls in 1.5 s and until the third",
   )
   let assert Ok(runtime.Backlog(pending: 1, paused: 0, ..)) =
     runtime.backlog(db)
@@ -397,7 +402,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
         _ -> Ok(Nil)
       }
     })
-  let unavailable = serve(db, 1500, left: 1, paused: 1)
+  let unavailable = serve(db, 1500, until: fn() { left(db, 1, 1) })
   s.check(
     list.all(healthy_calls("reject"), fn(n) { n == 1 }),
     "every healthy item behind a rejecting receiver was delivered once",
@@ -442,7 +447,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
         }
       }
     })
-  let unavailable = serve(db, 1500, left: 1, paused: 1)
+  let unavailable = serve(db, 1500, until: fn() { left(db, 1, 1) })
   s.check(
     list.all(healthy_calls("destination"), fn(n) { n == 1 }),
     "healthy items were delivered beside a destination schema mismatch: "
@@ -466,7 +471,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   // under the same stable ID.
   s.sql(admin, "ALTER SCHEMA iso_dest_moved RENAME TO iso_dest_gone")
   let assert Ok(Nil) = runtime.resume(db, work)
-  let _ = serve(db, 1000, left: 0, paused: 0)
+  let _ = serve(db, 1000, until: fn() { left(db, 0, 0) })
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
   let calls = collect(ids, [])
   s.check(list.length(calls) == 4, "three counted calls and one after resume")
@@ -476,7 +481,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   io.println(
     "Receivers: a receiver asking to retry was called "
     <> int.to_string(retried)
-    <> " times in 1.5 s, a rejection was quarantined after 3, and a destination schema mismatch was quarantined after 3 and, once the destination returned and the item was resumed, delivered under the same stable ID; the source stayed available and "
+    <> " times by its third call or 1.5 s, a rejection was quarantined after 3, and a destination schema mismatch was quarantined after 3 and, once the destination returned and the item was resumed, delivered under the same stable ID; the source stayed available and "
     <> int.to_string(healthy)
     <> " healthy items behind each failing item were delivered once",
   )

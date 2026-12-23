@@ -1181,10 +1181,10 @@ fn checks(
   let assert Ok(store) = runtime.open(app.definition, pool)
   let assert Ok(reference) = ledger.new(memory.ports())
   let model = runtime.memory(reference.definition, dict.new())
-  // The invoices fall due a second after the start, so its commands all run
-  // first.
+  // The invoices fall due so long after the start that its commands all run
+  // first, on a busy machine too.
   let assert Ok(now) = runtime.now(store) |> result.map(moment.unix)
-  let base = now + 1000
+  let base = now + 10_000
   let #(steps, outcomes) = list.unzip(scenario.steps(app, base))
   let #(same, _) = list.unzip(scenario.steps(reference, base))
   let books = fn(read) {

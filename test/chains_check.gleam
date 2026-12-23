@@ -185,13 +185,20 @@ fn line(w: World) -> Nil {
   )
 }
 
-/// The worker polls once a minute, so only a loop that is woken can go on.
+/// The worker polls once a minute, so only a loop that is woken can go on. By
+/// luck a loop looks just when the other is done, but not 40 times.
 fn at_once(w: World) -> Nil {
   go(w, "a", "across")
   go(w, "b", "line")
+  go(w, "c", "to and fro")
   use <- working(w.here, 60_000)
-  until("the last step", 1000, fn() { list.length(noted(w)) == 6 })
-  let assert 0 = installed.number(w.pool, disordered)
+  until("the last step", 3000, fn() { list.length(noted(w)) == 46 })
+  let texts = noted(w)
+  let of = fn(id) { list.filter(texts, string.starts_with(_, id <> " ")) }
+  let assert ["a 1", "a 2", "a 3"] = of("a")
+  let assert ["b 1", "b 2", "b 3"] = of("b")
+  let assert True =
+    of("c") == list.flat_map(numbers(20), fn(i) { ["c " <> i, "c " <> i] })
   io.println(
     "postgres: what followed went out at once, also from the queue of another loop",
   )

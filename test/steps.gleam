@@ -172,6 +172,15 @@ pub fn near(notes: Notes(mode)) -> Near(mode) {
               workflow.publish(out, id <> " 3"),
             ]),
           ]
+          // Each waits for one in the other queue.
+          "to and fro" -> {
+            let all = {
+              use all, i <- int.range(from: 20, to: 0, with: [])
+              let text = id <> " " <> int.to_string(i)
+              [workflow.publish(out, text), workflow.send(step, text), ..all]
+            }
+            [workflow.in_order(all)]
+          }
           // Nobody takes the first of these, `there` or here.
           "stuck there" -> [
             workflow.in_order([
