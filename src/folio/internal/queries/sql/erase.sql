@@ -6,7 +6,7 @@
 -- With an answer goes the request: without the answer's digest it would have none.
 -- What one of them settled for another receipt stays, and names it by the digest.
 -- Each row says whether it was named here, or goes with one that was.
-WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks
+WITH asking AS (SELECT name, since FROM folio_links WHERE event = '' AND asks
 ), chosen AS (
   SELECT j.shard, j.id
   FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS named (id, machine, command, moment)
@@ -21,7 +21,7 @@ WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks
       WHERE starts_with(j.id, $5) AND right(j.id, 6) = ':reply'::text
         AND q.id = substr(j.id, length($5) + 1, greatest(length(j.id) - length($5) - 6, 0))
         AND q.machine IN (SELECT name FROM asking))
-    AND (j.machine NOT IN (SELECT name FROM asking)
+    AND (NOT EXISTS (SELECT FROM asking a WHERE a.name = j.machine AND a.since <= j.moment)
       OR EXISTS (SELECT FROM folio_journal r
         WHERE r.shard = get_byte(sha256(decode(replace($5 || j.id || ':reply', '\'::text, '\\'::text), 'escape'::text)), 0)
           AND r.id = $5 || j.id || ':reply')

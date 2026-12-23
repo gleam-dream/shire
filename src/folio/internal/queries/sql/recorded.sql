@@ -3,10 +3,11 @@
 -- the one who asked has not taken, or the request that this one answers and whose
 -- delivery is not recorded. `$3` and the ID of a request begin the ID of its
 -- answer. The receipt of a reply that was taken goes with its request.
-WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks)
+-- What an outlet delivered before its first link asked for no answer.
+WITH asking AS (SELECT name, since FROM folio_links WHERE event = '' AND asks)
 SELECT j.shard, j.id, j.machine, j.command, j.moment,
   coalesce(CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END, q.id,
-    CASE WHEN j.machine IN (SELECT name FROM asking)
+    CASE WHEN EXISTS (SELECT FROM asking a WHERE a.name = j.machine AND a.since <= j.moment)
       AND NOT EXISTS (SELECT FROM folio_journal r
         WHERE r.shard = get_byte(sha256(decode(replace($3 || j.id || ':reply', '\'::text, '\\'::text), 'escape'::text)), 0)
           AND r.id = $3 || j.id || ':reply')

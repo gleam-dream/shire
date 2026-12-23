@@ -563,7 +563,7 @@ pub fn erase(
 -- With an answer goes the request: without the answer's digest it would have none.
 -- What one of them settled for another receipt stays, and names it by the digest.
 -- Each row says whether it was named here, or goes with one that was.
-WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks
+WITH asking AS (SELECT name, since FROM folio_links WHERE event = '' AND asks
 ), chosen AS (
   SELECT j.shard, j.id
   FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS named (id, machine, command, moment)
@@ -578,7 +578,7 @@ WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks
       WHERE starts_with(j.id, $5) AND right(j.id, 6) = ':reply'::text
         AND q.id = substr(j.id, length($5) + 1, greatest(length(j.id) - length($5) - 6, 0))
         AND q.machine IN (SELECT name FROM asking))
-    AND (j.machine NOT IN (SELECT name FROM asking)
+    AND (NOT EXISTS (SELECT FROM asking a WHERE a.name = j.machine AND a.since <= j.moment)
       OR EXISTS (SELECT FROM folio_journal r
         WHERE r.shard = get_byte(sha256(decode(replace($5 || j.id || ':reply', '\\'::text, '\\\\'::text), 'escape'::text)), 0)
           AND r.id = $5 || j.id || ':reply')
@@ -1326,6 +1326,7 @@ pub type RecordedRow {
 /// the one who asked has not taken, or the request that this one answers and whose
 /// delivery is not recorded. `$3` and the ID of a request begin the ID of its
 /// answer. The receipt of a reply that was taken goes with its request.
+/// What an outlet delivered before its first link asked for no answer.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1358,10 +1359,11 @@ pub fn recorded(
 -- the one who asked has not taken, or the request that this one answers and whose
 -- delivery is not recorded. `$3` and the ID of a request begin the ID of its
 -- answer. The receipt of a reply that was taken goes with its request.
-WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks)
+-- What an outlet delivered before its first link asked for no answer.
+WITH asking AS (SELECT name, since FROM folio_links WHERE event = '' AND asks)
 SELECT j.shard, j.id, j.machine, j.command, j.moment,
   coalesce(CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END, q.id,
-    CASE WHEN j.machine IN (SELECT name FROM asking)
+    CASE WHEN EXISTS (SELECT FROM asking a WHERE a.name = j.machine AND a.since <= j.moment)
       AND NOT EXISTS (SELECT FROM folio_journal r
         WHERE r.shard = get_byte(sha256(decode(replace($3 || j.id || ':reply', '\\'::text, '\\\\'::text), 'escape'::text)), 0)
           AND r.id = $3 || j.id || ':reply')
@@ -1708,7 +1710,7 @@ pub type UnansweredRow {
 /// The requests of an outlet that were delivered and have no answer here, neither
 /// the receipt of its turn nor the digest of an erased one. The ID of that turn is
 /// `$4`, the request's, and `:reply`. An outlet that asks for no answer has none
-/// that is missing.
+/// that is missing, nor has what it delivered before its first link.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1728,10 +1730,11 @@ pub fn unanswered(
   "-- The requests of an outlet that were delivered and have no answer here, neither
 -- the receipt of its turn nor the digest of an erased one. The ID of that turn is
 -- `$4`, the request's, and `:reply`. An outlet that asks for no answer has none
--- that is missing.
+-- that is missing, nor has what it delivered before its first link.
 SELECT j.id FROM folio_journal j
 WHERE j.shard BETWEEN $2 AND $3 AND j.machine = $1
-  AND EXISTS (SELECT FROM folio_links l WHERE l.event = '' AND l.name = $1 AND l.asks)
+  AND EXISTS (SELECT FROM folio_links l WHERE l.event = '' AND l.name = $1 AND l.asks
+    AND l.since <= j.moment)
   AND NOT EXISTS (SELECT FROM folio_journal r
     WHERE r.shard = get_byte(sha256(decode(replace($4 || j.id || ':reply', '\\'::text, '\\\\'::text), 'escape'::text)), 0)
       AND r.id = $4 || j.id || ':reply')

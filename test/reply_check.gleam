@@ -37,6 +37,7 @@ pub fn main() -> Nil {
   bereft(admin, hub)
   copied(admin, opened(north, hub, owing.shared))
   forgotten(admin)
+  adopted(admin)
 }
 
 pub fn database(admin: Pool, name: String) -> Pool {
@@ -397,6 +398,42 @@ fn asked(w: World, desk: Pool, id: String) -> String {
     )
   let assert True = item == runtime.id(ticket)
   item
+}
+
+/// An outlet had a receiver that the application wrote, and later its first link.
+/// What that receiver took asked nobody for an answer: it is not listed as open,
+/// where the recipe for a restore would have the office do it again, and it can
+/// be erased.
+fn adopted(admin: Pool) -> Nil {
+  installed.create(admin, "adopted")
+  let desk = few("adopted")
+  installed.new(desk, "desk", 1, [owing.told_table])
+  installed.create(admin, "adopted_hub")
+  let hub = few("adopted_hub")
+  installed.new(hub, "office", 1, [owing.case_table])
+  let plain = owing.desk(owing.told_postgres())
+  let assert Ok(by_hand) =
+    runtime.connect(
+      installed.open(plain.definition, desk),
+      plain.questions,
+      one_at_a_time_by: fn(_) { "" },
+      to: fn(_, _, _) { Ok(Nil) },
+    )
+  let assert Accepted(Nil) = insist(by_hand, "old", plain.ask, #("old", 0))
+  let assert Ok([ticket]) = runtime.ready(by_hand, 10)
+  let assert Ok(_) = runtime.deliver(by_hand, ticket)
+  let w = opened(desk, hub, owing.shared)
+  let item = asked(w, desk, "new")
+  let assert Ok([open]) = runtime.unanswered(w.asking, w.desk.questions)
+  let assert True = open == item
+  let everybody = fn(_, _, _) { Ok(True) }
+  // What the desk did for the old question goes, and the open request stays.
+  let assert Ok(runtime.Erasure(erased: 3, waiting: [left], ..)) =
+    runtime.erase(w.asking, everybody)
+  let assert True = left == item
+  io.println(
+    "postgres: what an outlet delivered before its first link was no open request, and was erased",
+  )
 }
 
 /// The office is restored to before a request came. The desk holds it for
