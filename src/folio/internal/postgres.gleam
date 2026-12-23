@@ -201,6 +201,7 @@ fn saved() -> d.Decoder(p.Saved) {
   use result <- d.field(9, d.string)
   use detail <- d.field(10, d.string)
   use trace <- d.field(11, d.string)
+  use sent <- d.field(12, d.optional(d.string))
   d.success(p.Saved(
     id:,
     owner:,
@@ -209,6 +210,7 @@ fn saved() -> d.Decoder(p.Saved) {
     result:,
     detail:,
     trace:,
+    sent:,
   ))
 }
 
@@ -226,7 +228,7 @@ fn with_receipt(
 ) -> Result(a, Fault) {
   sql.beside(
     call,
-    ",(SELECT id FROM folio_deployment),EXISTS(SELECT FROM folio_erased WHERE digest=$2),j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text",
+    ",(SELECT id FROM folio_deployment),EXISTS(SELECT FROM folio_erased WHERE digest=$2),j.id,j.owner,j.machine,j.command,j.moment,j.result,j.detail,j.trace::text,j.sent",
     " LEFT JOIN folio_journal j ON j.shard=get_byte(sha256(decode(replace($1, '\\'::text, '\\\\'::text), 'escape'::text)), 0) AND j.id=$1",
     [pog.text(id), pog.text(p.digest(id))],
     {
@@ -298,6 +300,7 @@ fn record(tx: Tx, e: p.Saved, commands: Option(Int)) -> Result(Nil, Fault) {
       e.result,
       e.detail,
       e.trace,
+      slot(e.sent),
     ))
     |> result.map_error(fn(fault) {
       case fault {
@@ -416,10 +419,17 @@ pub fn transact(
   }
 }
 
-fn owe(tx: Tx, receipt: p.Saved, asker: Option(String)) -> Result(Nil, Fault) {
+fn owe(tx: Tx, receipt: p.Saved, asker: Option(p.Asker)) -> Result(Nil, Fault) {
+  let part = fn(of) { slot(option.map(asker, of)) }
   case p.reply(receipt) {
     Ok(p.Later) ->
-      sql.count(tx, queries.owe(_, receipt.id, receipt.owner, slot(asker)))
+      sql.count(tx, queries.owe(
+        _,
+        receipt.id,
+        receipt.owner,
+        part(fn(asker) { asker.queue }),
+        part(fn(asker) { asker.sent }),
+      ))
       |> result.replace(Nil)
     _ -> Ok(Nil)
   }
@@ -431,12 +441,12 @@ fn owe(tx: Tx, receipt: p.Saved, asker: Option(String)) -> Result(Nil, Fault) {
 fn ask_again(
   tx: Tx,
   receipt: p.Saved,
-  asker: Option(String),
+  asker: Option(p.Asker),
 ) -> Result(p.Saved, Fault) {
   case asker, p.reply(receipt) {
-    Some(asker), Ok(p.Later) -> {
+    Some(p.Asker(queue:, sent:)), Ok(p.Later) -> {
       use rows <- result.try(
-        sql.rows(tx, queries.ask_again(_, receipt.id, asker)),
+        sql.rows(tx, queries.ask_again(_, receipt.id, queue, sent)),
       )
       case rows {
         [] -> Error(error.Corrupt("obligation"))
@@ -482,7 +492,12 @@ fn settle(
       case rows {
         [] -> Error(error.Invalid(p.unsettled(receipt)))
         _ ->
-          list.map(rows, fn(row) { #(row.id, row.asker) })
+          list.map(rows, fn(row) {
+            #(row.id, {
+              use queue <- option.then(row.asker)
+              option.map(row.sent, p.Asker(queue, _))
+            })
+          })
           |> p.late(receipt, list.length(actions) - 1, reply, depth, _)
           |> replied(tx, _)
       }
@@ -502,13 +517,13 @@ fn replied(
   sql.count(tx, queries.replied(_, owed, ids)) |> result.replace(works)
 }
 
-/// The command of an outlet's item, by the item's ID.
-pub fn asked(tx: Tx, id: String) -> Result(Option(String), Fault) {
+/// The message of an outlet's item, by the item's ID.
+pub fn asked(tx: Tx, id: String) -> Result(Option(p.Envelope), Fault) {
   use rows <- result.try(sql.rows(tx, queries.asked(_, id, p.digest(id))))
   case rows {
     [] -> Ok(None)
     [queries.AskedRow(erased: True, ..), ..] -> Error(error.Erased)
-    [row, ..] -> Ok(Some(row.command))
+    [row, ..] -> Ok(Some(p.Envelope(row.machine, row.command)))
   }
 }
 
@@ -546,6 +561,7 @@ pub fn latest(tx: Tx, limit: Int) -> Result(List(p.Saved), Fault) {
     result: row.result,
     detail: row.detail,
     trace: row.trace,
+    sent: row.sent,
   )
 }
 

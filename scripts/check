@@ -55,18 +55,21 @@ part_store() {
   gleam run -m replay_restored
 }
 
-# Requests whose answer is owed: who fetches a reply, and a race of three ends
-# during which the server is stopped at once.
+# Requests whose answer is owed: who fetches a reply, what tells one message of a
+# link from another, and a race of three ends during which the server is stopped
+# at once.
 part_obligations() {
-  local race
+  local race module
   disposable
   start_cluster
   # The driver logs each connection that the server ends, so keep it aside.
-  if ! gleam run -m reply_check > "$tmp/reply.log" 2>&1; then
-    tail -n 80 "$tmp/reply.log"
-    exit 1
-  fi
-  grep "^postgres:" "$tmp/reply.log"
+  for module in reply_check sent_check; do
+    if ! gleam run -m "$module" > "$tmp/$module.log" 2>&1; then
+      tail -n 80 "$tmp/$module.log"
+      exit 1
+    fi
+    grep "^postgres:" "$tmp/$module.log"
+  done
   gleam run -m named_check
   gleam run -m owing_check > "$tmp/owing.log" 2>&1 & race=$!
   while kill -0 "$race" 2> /dev/null; do
@@ -100,6 +103,7 @@ part_erasure() {
 # The same scenarios, each on a copy of the library without what it proves.
 part_planted() {
   scripts/planted erasure
+  scripts/planted links
 }
 
 # What one listener of a sender does to the others, and what an operator sees

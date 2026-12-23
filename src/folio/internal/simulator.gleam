@@ -38,7 +38,7 @@ pub opaque type Context(w) {
     arrives: fn(Link) -> Bool,
     unlinked: fn(List(Link)) -> List(String),
     accept: fn(String, engine.Message, p.Cause) -> Result(Turn(w), Fault),
-    asked: fn(String) -> Result(Option(String), Fault),
+    asked: fn(String) -> Result(Option(p.Envelope), Fault),
     recorded: fn(String) -> Bool,
     hears: fn(Link) -> Result(String, Nil),
     hear: fn(Link, String) -> Result(Context(w), Fault),
@@ -82,7 +82,7 @@ pub fn context(
     accept: fn(id, message, cause) {
       turned(engine.accept(store, id, message, cause))
     },
-    asked: engine.command_of(store, _),
+    asked: engine.asked(store, _),
     recorded: engine.recorded(store, _),
     hears: engine.hears(store, _),
     hear: fn(link, listener) {
@@ -337,7 +337,7 @@ fn index(work: p.Work, parent: String, from: Int) -> Int {
     p.target(work.message.target),
     p.read_late(work.message.body)
   {
-    p.Replies, Ok(#(owed, _)) -> owed
+    p.Replies, Ok(late) -> late.owed
     _, _ -> ""
   }
   case p.child_id(origin, parent, from) == work.id {
@@ -428,17 +428,17 @@ fn deliver(
       let body = engine.work(item.ticket).message.body
       let found = {
         use answered <- result.try(engine.answered_item(asking.name, body))
-        use leg <- result.map(engine.late_leg(
+        use turn <- result.map(engine.late_leg(
           link,
           asking.name,
           body,
           asking.asked,
         ))
-        #(answered, leg)
+        #(answered, turn)
       }
       case found {
         Error(fault) -> Error(Stop(Faulted(fault), []))
-        Ok(#(answered, #(id, message))) -> {
+        Ok(#(answered, turn)) -> {
           // A store that was given with a past may have delivered the request
           // before. The reply then has only its own name.
           let name =
@@ -449,7 +449,7 @@ fn deliver(
             state,
             name <> ":reply",
             [],
-            asking.accept(id, message, p.Asked(depth, None)),
+            crossed(asking, turn, depth, None),
           )
           use <- bool.guard(budget <= 1, Ok(#(state, commits)))
           // The reply's turn may have changed this context too.
@@ -479,6 +479,16 @@ fn deliver(
   }
 }
 
+/// A turn that a link makes in this context.
+fn crossed(
+  context: Context(w),
+  turn: engine.Crossing,
+  depth: Int,
+  asker: Option(String),
+) -> Result(Turn(w), Fault) {
+  context.accept(turn.id, turn.message, engine.cause(turn, depth, asker))
+}
+
 /// The steps of `engine.link`, over stores that change.
 fn travel(
   sim: Simulation(w),
@@ -504,14 +514,14 @@ fn travel(
   }
   case leg {
     Error(fault) -> Error(Stop(Faulted(fault), commits))
-    Ok(engine.There(id, message) as leg) -> {
-      let assert Ok(target) = find(state, fn(c) { c.declares(message) })
+    Ok(engine.There(turn) as leg) -> {
+      let assert Ok(target) = find(state, fn(c) { c.declares(turn.message) })
       let asker = engine.asker(link, source.name, "")
-      let done = target.accept(id, message, p.Asked(depth, asker))
+      let done = crossed(target, turn, depth, asker)
       on(item.name, leg, done, engine.handed)
     }
-    Ok(engine.Back(id, message) as leg) -> {
-      let done = source.accept(id, message, p.Asked(depth + 1, None))
+    Ok(engine.Back(turn) as leg) -> {
+      let done = crossed(source, turn, depth + 1, None)
       on(item.name <> ":reply", leg, done, fn(_) { handed })
     }
     Ok(engine.Consume) ->

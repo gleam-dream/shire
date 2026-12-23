@@ -273,6 +273,37 @@ pub fn questions(desk: Desk(m), office: Office(n)) -> Link {
   )
 }
 
+/// The same link in a later release: it asks another case for something else, and
+/// words the answer in another way.
+pub fn reworded(desk: Desk(m), office: Office(n)) -> Link {
+  link.request(
+    from: desk.questions,
+    to: office.cases,
+    command: fn(q: #(String, Int)) { Open(q.0 <> " later", q.1 + 1) },
+    reply: desk.told,
+    with: fn(q, outcome) {
+      #(q.0, case outcome {
+        Ok(end) | Error(end) -> "later " <> end
+      })
+    },
+  )
+}
+
+/// A link that asks the same of the office for two requests that differ.
+pub fn vague(desk: Desk(m), office: Office(n)) -> Link {
+  link.request(
+    from: desk.questions,
+    to: office.cases,
+    command: fn(q: #(String, Int)) { Open(q.0, 4_000_000_000_000) },
+    reply: desk.told,
+    with: fn(q, outcome) {
+      #(q.0, case outcome {
+        Ok(end) | Error(end) -> end
+      })
+    },
+  )
+}
+
 pub fn case_memory() -> CasePort(Memory(Rows)) {
   port.memory(
     load: fn(rows, c: Command) {

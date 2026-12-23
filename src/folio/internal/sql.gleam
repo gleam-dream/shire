@@ -753,7 +753,7 @@ const system_tables = [
   ),
   #(
     "folio_journal",
-    "id:text/C,owner:text/default,machine:text/default,command:text/default,moment:bigint,result:text/default,detail:text/default,trace:json,recorded_at:timestamp with time zone=statement_timestamp(),shard:smallint=get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)!s",
+    "id:text/C,owner:text/default,machine:text/default,command:text/default,moment:bigint,result:text/default,detail:text/default,trace:json,sent:text?/default,recorded_at:timestamp with time zone=statement_timestamp(),shard:smallint=get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)!s",
     ["shard", "id"],
   ),
   #("folio_erased", "digest:text/C,recorded_at:timestamp with time zone", [
@@ -761,7 +761,7 @@ const system_tables = [
   ]),
   #(
     "folio_obligations",
-    "id:text/C,owner:text/C,asker:text?/C,turn:text?/C,result:text?/default,detail:text?/default,reply:text?/C",
+    "id:text/C,owner:text/C,asker:text?/C,sent:text?/default,turn:text?/C,result:text?/default,detail:text?/default,reply:text?/C",
     ["id"],
   ),
   #(

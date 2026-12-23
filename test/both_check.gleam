@@ -396,10 +396,15 @@ fn hand_over(w: World, link: Link, ticket: Ticket) {
     })
   use <- bool.guard(!waits, #(w.far, p.Taken))
   let id = engine.outward("feed", work.id)
-  let assert Ok(engine.There(id, message)) =
+  let assert Ok(engine.There(turn)) =
     engine.first_leg(link, id, work.message.body)
   let assert Ok(#(far, saved)) =
-    engine.accept(w.far, id, message, p.Asked(work.depth, None))
+    engine.accept(
+      w.far,
+      turn.id,
+      turn.message,
+      engine.cause(turn, work.depth, None),
+    )
   #(far, engine.handed(saved))
 }
 

@@ -52,7 +52,8 @@ pub type AskAgainRow {
 }
 
 /// What became of an obligation, for a request that comes again. If it is open
-/// and nobody is to hear of it, `$2` is from now on.
+/// and nobody is to hear of it, `$2` is from now on, with the
+/// digest of what they asked.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -60,7 +61,8 @@ pub type AskAgainRow {
 pub fn ask_again(
   db: pog.Connection,
   id: String,
-  asker: String,
+  arg_2: String,
+  sent: String,
 ) -> Result(pog.Returned(AskAgainRow), pog.QueryError) {
   let decoder = {
     use result <- decode.field(0, decode.optional(decode.string))
@@ -69,16 +71,18 @@ pub fn ask_again(
   }
 
   "-- What became of an obligation, for a request that comes again. If it is open
--- and nobody is to hear of it, `$2` is from now on.
+-- and nobody is to hear of it, `$2` is from now on, with the
+-- digest of what they asked.
 WITH heard AS (
-  UPDATE folio_obligations SET asker = $2
+  UPDATE folio_obligations SET asker = $2, sent = $3
   WHERE id = $1 AND turn IS NULL AND asker IS NULL
 )
 SELECT result, detail FROM folio_obligations WHERE id = $1
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
-  |> pog.parameter(pog.text(asker))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(sent))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -90,10 +94,10 @@ SELECT result, detail FROM folio_obligations WHERE id = $1
 /// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
 ///
 pub type AskedRow {
-  AskedRow(command: String, erased: Bool)
+  AskedRow(machine: String, command: String, erased: Bool)
 }
 
-/// The command of an outlet's item, delivered or still pending. `$2` is the
+/// The message of an outlet's item, delivered or still pending. `$2` is the
 /// digest of its ID.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
@@ -105,17 +109,18 @@ pub fn asked(
   digest: String,
 ) -> Result(pog.Returned(AskedRow), pog.QueryError) {
   let decoder = {
-    use command <- decode.field(0, decode.string)
-    use erased <- decode.field(1, decode.bool)
-    decode.success(AskedRow(command:, erased:))
+    use machine <- decode.field(0, decode.string)
+    use command <- decode.field(1, decode.string)
+    use erased <- decode.field(2, decode.bool)
+    decode.success(AskedRow(machine:, command:, erased:))
   }
 
-  "-- The command of an outlet's item, delivered or still pending. `$2` is the
+  "-- The message of an outlet's item, delivered or still pending. `$2` is the
 -- digest of its ID.
-SELECT ''::text AS command, true AS \"erased!\" FROM folio_erased WHERE digest = $2
-UNION ALL SELECT command, false FROM folio_journal
+SELECT ''::text AS machine, ''::text AS command, true AS \"erased!\" FROM folio_erased WHERE digest = $2
+UNION ALL SELECT machine, command, false FROM folio_journal
   WHERE shard = get_byte(sha256(decode(replace($1, '\\'::text, '\\\\'::text), 'escape'::text)), 0) AND id = $1
-UNION ALL SELECT command, false FROM folio_pending WHERE id = $1
+UNION ALL SELECT machine, command, false FROM folio_pending WHERE id = $1
 LIMIT 1
 "
   |> pog.query
@@ -685,7 +690,8 @@ pub fn forget_askers(
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Whoever asked the original hears from the original.
-UPDATE folio_obligations SET asker = NULL WHERE turn IS NULL AND asker IS NOT NULL
+UPDATE folio_obligations SET asker = NULL, sent = NULL
+WHERE turn IS NULL AND asker IS NOT NULL
 "
   |> pog.query
   |> pog.returning(decoder)
@@ -739,6 +745,7 @@ pub type LatestRow {
     result: String,
     detail: String,
     trace: String,
+    sent: Option(String),
   )
 }
 
@@ -760,6 +767,7 @@ pub fn latest(
     use result <- decode.field(5, decode.string)
     use detail <- decode.field(6, decode.string)
     use trace <- decode.field(7, decode.string)
+    use sent <- decode.field(8, decode.optional(decode.string))
     decode.success(LatestRow(
       id:,
       owner:,
@@ -769,11 +777,12 @@ pub fn latest(
       result:,
       detail:,
       trace:,
+      sent:,
     ))
   }
 
   "-- The latest receipts that still have a trace, newest first.
-SELECT id, owner, machine, command, moment, result, detail, trace::text AS \"trace!\"
+SELECT id, owner, machine, command, moment, result, detail, trace::text AS \"trace!\", sent
 FROM folio_journal WHERE trace::text <> 'null'::text
 ORDER BY recorded_at DESC, id DESC LIMIT $1
 "
@@ -819,7 +828,7 @@ pub fn obligation(
 }
 
 /// Open the obligation of a turn that owes its answer. `$3` holds who is to
-/// hear of its settlement, or nothing.
+/// hear of its settlement, and `$4` the digest of what they asked, or nothing.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -829,17 +838,20 @@ pub fn owe(
   arg_1: String,
   arg_2: String,
   arg_3: List(String),
+  arg_4: List(String),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Open the obligation of a turn that owes its answer. `$3` holds who is to
--- hear of its settlement, or nothing.
-INSERT INTO folio_obligations (id, owner, asker) VALUES ($1, $2, ($3::text[])[1])
+-- hear of its settlement, and `$4` the digest of what they asked, or nothing.
+INSERT INTO folio_obligations (id, owner, asker, sent)
+VALUES ($1, $2, ($3::text[])[1], ($4::text[])[1])
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
   |> pog.parameter(pog.text(arg_2))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1161,7 +1173,8 @@ pub type RecordRow {
 
 /// Write the receipt, unless the port has ended the turn's transaction:
 /// `folio.turn` was set for that transaction only. Gives how many commands of
-/// the transaction wrote before this one, the claim among them.
+/// the transaction wrote before this one, the claim among them. `$9` holds the
+/// digest of the message at its sender, or nothing.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1176,6 +1189,7 @@ pub fn record(
   arg_6: String,
   arg_7: String,
   arg_8: String,
+  arg_9: List(String),
 ) -> Result(pog.Returned(RecordRow), pog.QueryError) {
   let decoder = {
     use commands <- decode.field(0, decode.int)
@@ -1184,9 +1198,10 @@ pub fn record(
 
   "-- Write the receipt, unless the port has ended the turn's transaction:
 -- `folio.turn` was set for that transaction only. Gives how many commands of
--- the transaction wrote before this one, the claim among them.
-INSERT INTO folio_journal (id, owner, machine, command, moment, result, detail, trace)
-SELECT $1, $2, $3, $4, $5, $6, $7, $8::text::json
+-- the transaction wrote before this one, the claim among them. `$9` holds the
+-- digest of the message at its sender, or nothing.
+INSERT INTO folio_journal (id, owner, machine, command, moment, result, detail, trace, sent)
+SELECT $1, $2, $3, $4, $5, $6, $7, $8::text::json, ($9::text[])[1]
 WHERE current_setting('folio.turn'::text, true) = 'on'
 ON CONFLICT (shard, id) DO NOTHING
 RETURNING cmin::text::bigint AS \"commands!\"
@@ -1200,6 +1215,7 @@ RETURNING cmin::text::bigint AS \"commands!\"
   |> pog.parameter(pog.text(arg_6))
   |> pog.parameter(pog.text(arg_7))
   |> pog.parameter(pog.text(arg_8))
+  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_9))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1393,7 +1409,7 @@ SELECT count(*) AS \"resumed!\", max(id) AS \"last?\" FROM resumed
 /// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
 ///
 pub type SettleRow {
-  SettleRow(id: String, asker: Option(String))
+  SettleRow(id: String, asker: Option(String), sent: Option(String))
 }
 
 /// Settle what the instance owes, once: a settled row is never written again.
@@ -1411,13 +1427,14 @@ pub fn settle(
   let decoder = {
     use id <- decode.field(0, decode.string)
     use asker <- decode.field(1, decode.optional(decode.string))
-    decode.success(SettleRow(id:, asker:))
+    use sent <- decode.field(2, decode.optional(decode.string))
+    decode.success(SettleRow(id:, asker:, sent:))
   }
 
   "-- Settle what the instance owes, once: a settled row is never written again.
 UPDATE folio_obligations SET turn = $2, result = $3, detail = $4
 WHERE owner = $1 AND turn IS NULL
-RETURNING id, asker
+RETURNING id, asker, sent
 "
   |> pog.query
   |> pog.parameter(pog.text(owner))

@@ -15,7 +15,7 @@ pub opaque type State {
     entries: Dict(String, p.Saved),
     pending: Dict(String, p.Work),
     /// What turns owed, by receipt, each with who is to hear of it.
-    owed: Dict(String, #(p.Obligation, Option(String))),
+    owed: Dict(String, #(p.Obligation, Option(p.Asker))),
     /// Empty, unless the store stands for a deployment on PostgreSQL.
     origin: String,
     subscriptions: List(Subscription),
@@ -188,9 +188,9 @@ pub fn transact(
 
 /// As `ask_again` in `postgres`.
 fn ask_again(
-  owed: Dict(String, #(p.Obligation, Option(String))),
+  owed: Dict(String, #(p.Obligation, Option(p.Asker))),
   receipt: p.Saved,
-  asker: Option(String),
+  asker: Option(p.Asker),
 ) {
   case asker, dict.get(owed, receipt.id) {
     Some(_), Ok(#(obligation, heard_by)) -> #(
@@ -205,7 +205,7 @@ fn ask_again(
 }
 
 fn settle(
-  owed: Dict(String, #(p.Obligation, Option(String))),
+  owed: Dict(String, #(p.Obligation, Option(p.Asker))),
   receipt: p.Saved,
   depth: Int,
   actions: List(p.Action),

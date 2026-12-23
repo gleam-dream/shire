@@ -450,7 +450,9 @@ shows `request`.
   nothing any more: a refusal is recorded and ends the delivery. The receipt here
   then says that it was refused, and not why.
 - **A mapping is pure and total.** It runs again on every attempt, and if it
-  raises, the third attempt pauses the item.
+  raises, the third attempt pauses the item. You may change it, or the wording of
+  a reply, in any release: what the other side has taken already it knows by the
+  text that you published, and takes for a repeat.
 - **A `request` may be owed its answer.** The delivery is done, and the reply
   comes [when the other context settles](#an-answer-that-comes-later).
 

@@ -38,7 +38,8 @@ PostgreSQL:
 - **One outcome for each message ID.** If the ID has a receipt with the same
   workflow, instance and command, the recorded outcome is returned. Nothing is
   loaded and the rule does not run, even if the facts have changed. The same ID
-  with anything else is `ReusedId`.
+  with anything else is `ReusedId`. A message over a [link](#links) is the same if
+  its sender's text is.
 - **Refusals are durable.** `Refuse(reason)` records the refusal and consumes
   the item. It saves nothing and queues nothing. So does a constraint that the
   decision [names](STORAGE.md#a-rule-that-every-writer-must-keep), if the save
@@ -263,9 +264,9 @@ to the versions whose pool and connection it knows, and
 
 | Table | Holds |
 | --- | --- |
-| `folio_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. |
+| `folio_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. Of a turn over a [link](#links) also the digest of the message at its sender. |
 | `folio_instances` | One row for each instance: the receipt of its latest turn. A turn writes it first, so two turns of one instance conflict. |
-| `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
+| `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also who asked, the digest of what they asked, and the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
 | `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
 | `folio_subscriptions` | One row for each subscriber of an event: its name, the addresses that its listener has had, since when, and when it ended. |
@@ -521,7 +522,27 @@ obligation queues one reply for each request, under a name that holds the
 asker's context, deployment and outlet. The worker of the asker reads the other
 context's queue for that name, submits the reply as in 2, under the ID that it
 would have had at once, and consumes the item there. If the asker has lost its
-request, the reply is paused in the other context's quarantine.
+request, or has another one under its ID, the reply is paused in the other
+context's quarantine.
+
+**A message is the same if its sender's text is the same.** The receipt in the
+other context keeps a digest of the text that stands in the sender's queue, before
+the mapping, with the name of the outlet or subscriber. Under the same ID and
+digest the recorded turn is returned, whatever address, instance and command the
+link would make of the message today: a release may change the mapping while
+messages are on their way. Another digest is `ReusedId`, also where the mapping
+makes the same command of both: one who types a request in again with another
+amount must hear of it. The digest is no part of the ID, or the two would both
+run.
+
+The receipt of a reply's turn keeps a digest too: of the request's digest and what
+came of it. So a reply that is worded in another way today is still a repeat, and
+one that says something else is not. A reply that was owed carries the request's
+digest back, and the asker takes it only for the request that has it. The digest
+waits beside the asker's name in `folio_obligations`, so the turn that settles
+reads nothing more, and it goes with the request when that is erased. If one of
+two messages came without a link, both have only their commands, and those are
+compared.
 
 A request may come again when its reply was taken long ago, from a sender that
 was restored to a time before. So the first turn, when it finds a receipt that

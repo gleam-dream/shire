@@ -7,7 +7,7 @@ CREATE SCHEMA IF NOT EXISTS "adv_memory";
 CREATE TABLE "adv_memory".folio_journal (
   id text COLLATE "C" NOT NULL, owner text NOT NULL, machine text NOT NULL,
   command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
-  detail text NOT NULL, trace json NOT NULL,
+  detail text NOT NULL, trace json NOT NULL, sent text,
   recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
   shard smallint NOT NULL GENERATED ALWAYS AS (
     get_byte(sha256(decode(replace(id, '\'::text, '\\'::text), 'escape'::text)), 0)) STORED,
@@ -40,8 +40,9 @@ CREATE TABLE "adv_memory".folio_formats (
   workflow text COLLATE "C" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
 CREATE TABLE "adv_memory".folio_obligations (
   id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
-  asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
-  reply text COLLATE "C",
+  asker text COLLATE "C", sent text, turn text COLLATE "C",
+  result text, detail text, reply text COLLATE "C",
+  CONSTRAINT folio_asked_whole CHECK (num_nulls(asker, sent) IN (0, 2)),
   CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
 CREATE INDEX folio_owed ON "adv_memory".folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE "adv_memory".folio_deployment (

@@ -3,6 +3,7 @@
 # of it, and the scenario that holds the guard must fail. `scripts/check` runs
 # the scenarios on the library as it is.
 # Usage: scripts/planted erasure      the guards of an erasure
+#        scripts/planted links        those that tell the messages of a link apart
 #        scripts/planted listeners    those that keep listeners apart
 #        scripts/planted events       those of events and their subscribers
 #        scripts/planted chains       those of an order, a chain and a refusal
@@ -83,8 +84,8 @@ without "an obligation names its reply" late "$postgres" 'sql.count(tx, queries.
 without "a worker sets the item aside" worker "$runtime" 'error.Erased -> Count(reason)' 'error.Erased -> Skip'
 without "the asker knows that it erased the request" orphaned "$postgres" 'erased: True' 'erased: False'
 without "a message without a reply is done" linked "$engine" 'Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(p.Taken)' 'Error(error.Obsolete), Some(Route(reply: None, ..)) -> Ok(p.Taken)'
-without "a reply taken and erased is done" linked "$engine" 'case accept(from, id, message, p.Asked(depth + 1, None)) {
-        Error(error.Erased)' 'case accept(from, id, message, p.Asked(depth + 1, None)) {
+without "a reply taken and erased is done" linked "$engine" 'case accept(from, turn.id, turn.message, cause) {
+        Error(error.Erased)' 'case accept(from, turn.id, turn.message, cause) {
         Error(error.Obsolete)'
 without "a late reply taken and erased is done" taken "$engine" '// Taken before, and erased since.
         Error(error.Erased)' '// Taken before, and erased since.
@@ -110,6 +111,15 @@ without "a page that changed is judged again" reused "$engine" '_ if changed ->'
 without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(call)
       sql.rows(tx, queries.erase' '      use tx <- sql.serial(call)
       sql.rows(tx, queries.erase'
+}
+
+links() {
+  module=sent_check
+  protocol=src/folio/internal/protocol.gleam
+  without "a repeat is known by the text of its sender" changed "$protocol" 'Some(Over(sent:, ..)), Some(before) -> sent == before' ''
+  without "another text is no repeat" another "$protocol" 'Some(Over(sent:, ..)), Some(before) -> sent == before' ''
+  without "an answer is known by the request" changed "$engine" 'p.answered(asked.sent, outcome)' 'p.sent(p.Envelope(message.to.name, message.body))'
+  without "a late reply is for one request" another "$engine" 'p.sent(request) != late.sent' 'False'
 }
 
 listeners() {
@@ -194,9 +204,9 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
           False -> next' 'case due > input.now {
           True -> 0
           False -> 0'
-  without "a link hands on how long a chain is" circle "$engine" 'accept(to, id, message, p.Asked(depth, asker))' 'accept(to, id, message, p.Asked(0, asker))'
-  without "an answer goes on with the chain" circle "$engine" 'case accept(from, id, message, p.Asked(depth + 1, None))' 'case accept(from, id, message, p.Asked(0, None))'
-  without "a late answer does too" circle "$engine" 'p.Asked(offer.depth, None)' 'p.Asked(0, None)'
+  without "a link hands on how long a chain is" circle "$engine" 'cause(turn, depth, asker)' 'cause(turn, 0, asker)'
+  without "an answer goes on with the chain" circle "$engine" 'cause(turn, depth + 1, None)' 'cause(turn, 0, None)'
+  without "a late answer does too" circle "$engine" 'cause(turn, offer.depth, None)' 'cause(turn, 0, None)'
   without "the copy of an event does too" circle "$engine" 'None, None, input.depth + 1)' 'None, None, 0)'
   without "a receiver's refusal is told" told "$engine" 'Ok(p.No(_)) -> p.Refused' 'Ok(p.No(_)) -> p.Taken'
   without "a replay knows a refusal" told "$engine" 'Input(..input, refused: True)' 'Input(..input, refused: False)'
@@ -263,9 +273,9 @@ memory() {
   without "a cut reads nothing after its commit" unread_reply_test "$simulator" 'use <- bool.guard(budget <= 1, Ok(#(state, commits)))
     let next' 'let next'
   without "what follows another item waits here too" in_line_test "$simulator" '&& c.may_go(item.ticket) != Error(error.TooEarly)' ''
-  without "a link hands on how long a chain is here too" chain_test "$simulator" 'target.accept(id, message, p.Asked(depth, asker))' 'target.accept(id, message, p.Asked(0, asker))'
-  without "an answer goes on with the chain here too" chain_test "$simulator" 'p.Asked(depth + 1, None)' 'p.Asked(0, None)'
-  without "a late answer does here too" chain_test "$simulator" 'asking.accept(id, message, p.Asked(depth, None))' 'asking.accept(id, message, p.Asked(0, None))'
+  without "a link hands on how long a chain is here too" chain_test "$simulator" 'crossed(target, turn, depth, asker)' 'crossed(target, turn, 0, asker)'
+  without "an answer goes on with the chain here too" chain_test "$simulator" 'crossed(source, turn, depth + 1, None)' 'crossed(source, turn, 0, None)'
+  without "a late answer does here too" chain_test "$simulator" 'crossed(asking, turn, depth, None)' 'crossed(asking, turn, 0, None)'
   module=event_test
   without "a repeat takes its item from the queue here too" one_key_twice_test "$memory" 'State(..state, pending: remaining, owed:)' 'State(..state, owed:)'
   without "and no other item" a_ticket_used_again_test "$memory" 'dict.get(pending, work.id) == Ok(work)' 'dict.has_key(pending, work.id)'
@@ -335,4 +345,4 @@ lanes() {
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
 }
 
-"${1:?name the guards: erasure, listeners, events, chains, twins, ports, replay, memory, admission or lanes}"
+"${1:?name the guards: erasure, links, listeners, events, chains, twins, ports, replay, memory, admission or lanes}"

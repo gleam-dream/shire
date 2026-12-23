@@ -18,11 +18,35 @@ pub type Dispatch {
 
 /// What a turn comes from.
 pub type Cause {
-  /// A command from outside, or from another context over a link, with who is
-  /// to hear of it if the turn owes its answer. `depth` is as in `Work`.
-  Asked(depth: Int, asker: Option(String))
+  /// A command from outside, or from another context over a link. `depth` is as
+  /// in `Work`.
+  Asked(depth: Int, over: Option(Over))
   /// An item of the queue, with what became of it before its turn.
   Item(Work, Handed)
+}
+
+/// What a turn over a link knows of its sender: the digest of the message as the
+/// sender holds it, by `sent` or `answered`, and the queue of the one who is to
+/// hear of a settlement, if anybody is.
+pub type Over {
+  Over(sent: String, asker: Option(String))
+}
+
+/// Who hears of a settlement, and the digest of what they asked.
+pub type Asker {
+  Asker(queue: String, sent: String)
+}
+
+/// The digest of a message that leaves a context, before any link maps it. The
+/// name of its outlet or subscriber is part of it: two may have equal texts.
+pub fn sent(message: Envelope) -> String {
+  digest(coding.pack(message.target, message.body))
+}
+
+/// The digest of an answer: of what was asked, by `sent`, and what came of it.
+pub fn answered(sent: String, reply: Reply) -> String {
+  let #(result, detail) = written(reply)
+  digest(coding.pack(sent, coding.pack(result, detail)))
 }
 
 pub type Handed {
@@ -42,11 +66,17 @@ pub fn source(cause: Cause) -> Option(Work) {
   }
 }
 
-pub fn asker_of(cause: Cause) -> Option(String) {
+pub fn over(cause: Cause) -> Option(Over) {
   case cause {
-    Asked(asker:, ..) -> asker
+    Asked(over:, ..) -> over
     Item(..) -> None
   }
+}
+
+pub fn asker_of(cause: Cause) -> Option(Asker) {
+  use Over(sent:, asker:) <- option.then(over(cause))
+  use queue <- option.map(asker)
+  Asker(queue:, sent:)
 }
 
 pub fn depth(cause: Cause) -> Int {
@@ -173,7 +203,8 @@ pub fn copied(event: String, subscriber: String) -> String {
 pub fn child_id(origin: String, parent: String, index: Int) -> String
 
 /// The replies to queue in the turn that settles: one for each asker, after
-/// the turn's own effects. Each comes with the obligation that it answers.
+/// the turn's own effects. Each comes with the obligation that it answers, and
+/// holds the digest of the request, so that no other one takes it.
 /// `depth` is the turn's.
 ///
 /// The ID names that obligation besides the turn: a turn's ID that was erased and
@@ -183,7 +214,7 @@ pub fn late(
   effects: Int,
   reply: Reply,
   depth: Int,
-  settled: List(#(String, Option(String))),
+  settled: List(#(String, Option(Asker))),
 ) -> List(#(String, Work)) {
   let #(result, detail) = written(reply)
   settled
@@ -193,25 +224,34 @@ pub fn late(
   })
   |> list.index_map(fn(one, i) {
     let #(owed, asker) = one
-    let body = coding.pack(owed, coding.pack(result, detail))
+    let Asker(queue:, sent:) = asker
+    let body = coding.pack(owed, coding.pack(sent, coding.pack(result, detail)))
     let id = child_id(owed, receipt.id, effects + i)
     #(
       owed,
-      Work(id, receipt.time, Envelope(asker, body), None, None, depth + 1),
+      Work(id, receipt.time, Envelope(queue, body), None, None, depth + 1),
     )
   })
 }
 
-/// The receipt that owed, and its settlement, of a queued reply.
-pub fn read_late(body: String) -> Result(#(String, Reply), Fault) {
+/// A queued reply: the receipt that owed it, the digest of the request, and the
+/// settlement.
+pub type Late {
+  Late(owed: String, sent: String, reply: Reply)
+}
+
+pub fn read_late(body: String) -> Result(Late, Fault) {
   let read = {
-    use #(id, rest) <- result.try(coding.unpack(body))
+    use #(owed, rest) <- result.try(coding.unpack(body))
+    use #(sent, rest) <- result.try(coding.unpack(rest))
     use #(result, detail) <- result.map(coding.unpack(rest))
-    #(id, result, detail)
+    #(owed, sent, result, detail)
   }
   case read {
-    Ok(#(id, result, detail)) ->
-      result.map(read_reply(result, detail), fn(reply) { #(id, reply) })
+    Ok(#(owed, sent, result, detail)) -> {
+      use reply <- result.map(read_reply(result, detail))
+      Late(owed:, sent:, reply:)
+    }
     Error(Nil) -> Error(error.Corrupt("reply"))
   }
 }
@@ -268,6 +308,7 @@ pub type Schema {
 }
 
 /// A receipt. `result` and `detail` are the reply as the journal keeps it.
+/// `sent` is the digest of `Over`, for a turn that came over a link.
 pub type Saved {
   Saved(
     id: String,
@@ -277,7 +318,19 @@ pub type Saved {
     result: String,
     detail: String,
     trace: String,
+    sent: Option(String),
   )
+}
+
+/// Whether this dispatch is the message of a receipt that has its ID. Over a
+/// link the sender's text says it, whatever address, instance and command the
+/// link makes of it today. Without a link on both sides only those can.
+pub fn repeats(dispatch: Dispatch, receipt: Saved) -> Bool {
+  case over(dispatch.cause), receipt.sent {
+    Some(Over(sent:, ..)), Some(before) -> sent == before
+    _, _ ->
+      receipt.message == dispatch.command && receipt.owner == dispatch.owner
+  }
 }
 
 pub fn receipt(
@@ -289,7 +342,7 @@ pub fn receipt(
   trace: String,
 ) -> Saved {
   let #(result, detail) = written(reply)
-  Saved(id, owner, message, time, result, detail, trace)
+  Saved(id, owner, message, time, result, detail, trace, None)
 }
 
 pub fn written(reply: Reply) -> #(String, String) {
@@ -331,9 +384,10 @@ pub fn unsettled(receipt: Saved) -> String {
   "settlement of " <> receipt.message.target
 }
 
-/// What is kept of the ID of an erased receipt. It is looked up beside the ID.
+/// SHA-256 in hexadecimal. The digest of its ID is what is kept of an erased
+/// receipt, and is looked up beside the ID.
 @external(erlang, "folio_ffi", "digest")
-pub fn digest(id: String) -> String
+pub fn digest(text: String) -> String
 
 pub fn bounded(s: String) -> Bool {
   !string.contains(s, "\u{0000}") && string.code_unit_size(s) <= 512

@@ -174,6 +174,8 @@ pub fn depth_test() -> Nil {
   let receipt =
     p.receipt("input:a", "w:a", p.Envelope("w", ""), 0, p.Yes(""), "null")
   let assert [#("input:b", reply)] =
-    p.late(receipt, 0, p.Yes(""), 7, [#("input:b", Some("somebody"))])
+    p.late(receipt, 0, p.Yes(""), 7, [
+      #("input:b", Some(p.Asker("somebody", ""))),
+    ])
   assert reply.depth == 8
 }

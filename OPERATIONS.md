@@ -667,7 +667,7 @@ what Folio knows:
 | `mismatch <what>` | The work names something this definition does not have: `mismatch deadline approval of order`. |
 | `unbound <name>` | An outlet with no receiver. |
 | `internal <what>` | Folio could not complete the delivery for a reason of its own, which the text says. |
-| `reused id` | Another message has a receipt under this ID. This can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. Over a [link](#links) only the new ID helps, because the other context answers `rejected reused id`. |
+| `reused id` | Another message has a receipt under this ID. This can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. Over a [link](#links) only the new ID helps: the other context knows a message by its text here, and answers `rejected reused id` for as long as it has a receipt with the ID. |
 | `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`. Or the other context of a [link](#links) met a lasting fault, whose reason from this table follows: `rejected storage 42501`. `rejected erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
 | `erased` | The item's turn was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
 | `chain of more than 100 turns` | So many turns led to the item, one after the other, without a wait. It was paused before its first try: see [below](#a-chain-without-an-end). |
@@ -854,11 +854,16 @@ its own.
 - **It waits there while the asker has no worker**, or no longer has the link. It
   counts in the `backlog` of the context that owed. In events its workflow is
   `folio_reply`, and they are events of the store given as `to:`.
-- **`rejected Internal("nothing here asked for this reply")`**: the asker's
+- **`rejected internal nothing here asked for this reply`**: the asker's
   database does not have the request, as after the restore of an older backup.
   Let it submit the command that asked again, under the same ID. That brings the answer, and
   `resume` then clears the paused reply, which is a repeat. In events a request
   that is repeated after its settlement ends as the settlement, not as `Owed`.
+- **`rejected internal the request here with this ID is not the one that this
+  reply answers`**: the asker was restored to before its request, and has given the
+  ID to another one since. That one is paused at the asker as `rejected reused id`,
+  and the other context knows nothing of it. Delete both rows as the owner, and let
+  the asker submit its request again under a new message ID.
 - **`rejected erased`**: the asker has erased the request, and nobody waits for
   this reply. See [below](#what-waits-and-what-was-not-read).
 - **The poll costs the other context little.** With a poll of 100 ms one took

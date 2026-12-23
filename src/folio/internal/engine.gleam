@@ -1245,11 +1245,10 @@ fn attempt(
 ) -> Result(p.Attempt(mode), Fault) {
   use previous <- result.try(session.receipt())
   case previous {
-    Some(e) if e.message != dispatch.command || e.owner != dispatch.owner ->
-      Error(error.ReusedId)
-    // An item can be queued again after its turn: its sender was forgotten and
-    // ran again. The turn that is known stands for it, so the item goes.
-    Some(e) ->
+    Some(e) -> {
+      use <- bool.guard(!p.repeats(dispatch, e), Error(error.ReusedId))
+      // An item can be queued again after its turn: its sender was forgotten and
+      // ran again. The turn that is known stands for it, so the item goes.
       case option.map(p.source(dispatch.cause), session.take) {
         None
         | Some(Ok(Nil))
@@ -1257,6 +1256,7 @@ fn attempt(
         | Some(Error(error.TooEarly)) -> Ok(p.Replay(e))
         Some(Error(fault)) -> Error(fault)
       }
+    }
     None -> {
       use refused <- result.try(case dispatch.cause {
         p.Asked(..) -> Ok(False)
@@ -1279,7 +1279,7 @@ fn attempt(
           depth: p.depth(dispatch.cause),
         )
       use #(turn, data) <- result.map(member.run(session, input, check))
-      p.Commit(
+      let receipt =
         p.receipt(
           dispatch.id,
           dispatch.owner,
@@ -1287,11 +1287,9 @@ fn attempt(
           session.now,
           turn.reply,
           turn.trace,
-        ),
-        turn.actions,
-        data,
-        turn.locked,
-      )
+        )
+      let sent = option.map(p.over(dispatch.cause), fn(over) { over.sent })
+      p.Commit(p.Saved(..receipt, sent:), turn.actions, data, turn.locked)
     }
   }
 }
@@ -1372,9 +1370,7 @@ pub fn submit(
   }
 }
 
-/// `submit` for a command that is text already, with what it comes from: how
-/// many turns led to it, and who is to hear of the settlement if the answer is
-/// owed.
+/// `submit` for a command that is text already, with what it comes from.
 pub fn accept(
   store: Store(mode),
   id: String,
@@ -1739,7 +1735,9 @@ fn decide_again(program: Program(mode), e: p.Saved) -> Result(Replayed, Fault) {
       let input = input(program, e.id, owner, e.time, e.message, kept.origin)
       use turn <- result.try(member.rerun(input, kept))
       let same = fn(turn: Turn) {
-        p.receipt(e.id, owner, e.message, e.time, turn.reply, turn.trace) == e
+        let again =
+          p.receipt(e.id, owner, e.message, e.time, turn.reply, turn.trace)
+        p.Saved(..again, sent: e.sent) == e
       }
       case option.map(turn, same) {
         None -> Ok(InsufficientEvidence)
@@ -2412,15 +2410,36 @@ fn route_to(
 /// one commit; after `Consume` the source records the delivery, a commit too.
 /// Whoever runs the steps may stop after any of them and start again.
 pub type Leg {
-  There(id: String, message: Message)
-  Back(id: String, message: Message)
+  There(Crossing)
+  Back(Crossing)
   Consume
+}
+
+/// The turn that a leg makes in the other context, or in the one that asked.
+/// `sent` is the digest that its receipt keeps.
+pub type Crossing {
+  Crossing(id: String, message: Message, sent: String)
+}
+
+pub fn cause(of: Crossing, depth: Int, asker: Option(String)) -> p.Cause {
+  p.Asked(depth, Some(p.Over(of.sent, asker)))
 }
 
 pub fn first_leg(link: Link, id: String, body: String) -> Result(Leg, Fault) {
   case link.route {
     None -> Ok(Consume)
-    Some(route) -> result.map(route.carry(body), There(id, _))
+    Some(route) -> {
+      use message <- result.map(route.carry(body))
+      There(Crossing(id, message, p.sent(p.Envelope(queue(link), body))))
+    }
+  }
+}
+
+/// The queue of the messages that go over this link.
+fn queue(link: Link) -> String {
+  case link.heard {
+    None -> link.outlet.name
+    Some(heard) -> p.copies(link.outlet.name, heard.name)
   }
 }
 
@@ -2434,11 +2453,16 @@ pub fn next_leg(
   saved: p.Saved,
 ) -> Result(Leg, Fault) {
   case done, link.route {
-    There(..), Some(Route(reply: Some(reply), ..)) -> {
+    There(asked), Some(Route(reply: Some(reply), ..)) -> {
       use outcome <- result.try(p.reply(saved))
       use message <- result.map(reply.answer(body, outcome))
       case message {
-        Some(message) -> Back(id <> ":reply", message)
+        Some(message) ->
+          Back(Crossing(
+            id <> ":reply",
+            message,
+            p.answered(asked.sent, outcome),
+          ))
         // The request is accepted. The reply comes with the settlement.
         None -> Consume
       }
@@ -2456,22 +2480,32 @@ pub fn asker(link: Link, context: String, origin: String) -> Option(String) {
   }
 }
 
-/// The turn that a queued reply is for, in the context that asked: its ID, the
-/// same as that of a reply at once, and its command. `asked` finds the command
-/// of an outlet's item by the item's ID.
+/// The turn that a queued reply is for, in the context that asked: the same
+/// as for a reply at once. `asked` finds the message of an outlet's item by the
+/// item's ID.
+///
+/// A restored context can have given the ID to another request. The reply is not
+/// for that one, however alike they are: only its text tells.
 pub fn late_leg(
   link: Link,
   context: String,
   body: String,
-  asked: fn(String) -> Result(Option(String), Fault),
-) -> Result(#(String, Message), Fault) {
-  use #(receipt, outcome) <- result.try(p.read_late(body))
-  let work = item_of(context, receipt)
-  use sent <- result.try(asked(work))
-  case link.route, sent {
-    Some(Route(reply: Some(reply), ..)), Some(sent) -> {
-      use message <- result.try(reply.answer(sent, outcome))
-      option.map(message, fn(m) { #(outward(context, work) <> ":reply", m) })
+  asked: fn(String) -> Result(Option(p.Envelope), Fault),
+) -> Result(Crossing, Fault) {
+  use late <- result.try(p.read_late(body))
+  let work = item_of(context, late.owed)
+  use request <- result.try(asked(work))
+  case link.route, request {
+    Some(Route(reply: Some(reply), ..)), Some(request) -> {
+      use <- bool.guard(
+        p.sent(request) != late.sent,
+        Error(error.Internal(
+          "the request here with this ID is not the one that this reply answers",
+        )),
+      )
+      use message <- result.try(reply.answer(request.body, late.reply))
+      let id = outward(context, work) <> ":reply"
+      option.map(message, Crossing(id, _, p.answered(late.sent, late.reply)))
       |> option.to_result(error.Corrupt("reply"))
     }
     // This context has lost the request: it was restored to a time before.
@@ -2481,25 +2515,26 @@ pub fn late_leg(
 
 /// The item of the outlet that a queued reply answers.
 pub fn answered_item(context: String, body: String) -> Result(String, Fault) {
-  use #(receipt, _) <- result.map(p.read_late(body))
-  item_of(context, receipt)
+  use late <- result.map(p.read_late(body))
+  item_of(context, late.owed)
 }
 
 fn item_of(context: String, receipt: String) -> String {
   string.drop_start(receipt, string.length("input:" <> outward(context, "")))
 }
 
-pub fn command_of(
+/// The message of an outlet's item, by the item's ID.
+pub fn asked(
   store: Store(mode),
   work: String,
-) -> Result(Option(String), Fault) {
+) -> Result(Option(p.Envelope), Fault) {
   case store.db {
     Snapshot(state, _, _) ->
       Ok(case mem.entry(state, work) {
-        Some(saved) -> Some(saved.message.body)
+        Some(saved) -> Some(saved.message)
         None ->
           list.find(mem.pending(state), fn(w) { w.id == work })
-          |> result.map(fn(w) { w.message.body })
+          |> result.map(fn(w) { w.message })
           |> option.from_result
       })
     Pool(pool, _) -> {
@@ -2568,11 +2603,8 @@ pub fn end_of(link: Link) -> #(Identity, Option(String)) {
   #(link.outlet, option.map(link.heard, fn(heard) { heard.name }))
 }
 
-pub fn serves(link: Link, queue: String) -> Bool {
-  case link.heard {
-    None -> link.outlet.name == queue
-    Some(heard) -> p.copies(link.outlet.name, heard.name) == queue
-  }
+pub fn serves(link: Link, name: String) -> Bool {
+  queue(link) == name
 }
 
 pub fn name(store: Store(mode)) -> String {
@@ -2637,7 +2669,7 @@ pub fn link(
       // One lane for each instance that the other context would serve.
       let lane = fn(work: p.Work) {
         case first_leg(link, "", work.message.body) {
-          Ok(There(_, message)) -> {
+          Ok(There(Crossing(message:, ..))) -> {
             use member <- result.try(resolve(to.program, message.to.name))
             member.owner(message.body)
           }
@@ -2670,10 +2702,11 @@ fn returning(
     }
     {
       let context = store.program.schema.name
-      use #(id, message) <- result.try(
-        late_leg(link, context, offer.body, command_of(within(), _)),
+      use turn <- result.try(
+        late_leg(link, context, offer.body, asked(within(), _)),
       )
-      case accept(within(), id, message, p.Asked(offer.depth, None)) {
+      let cause = cause(turn, offer.depth, None)
+      case accept(within(), turn.id, turn.message, cause) {
         // Taken before, and erased since.
         Error(error.Erased) -> Ok(p.Taken)
         done -> result.map(done, fn(done) { handed(done.1) })
@@ -2748,19 +2781,21 @@ fn travel(
     travel(link, from, to, asker, offer, next, came_to(saved))
   }
   case leg {
-    There(id, message) -> {
+    There(turn) -> {
       let to = Store(..to, pace: rest(from.pace, to.pace.begin, end))
-      case accept(to, id, message, p.Asked(depth, asker)), link.route {
+      let done = accept(to, turn.id, turn.message, cause(turn, depth, asker))
+      case done, link.route {
         // Taken there, and erased since: there is nothing left to do.
         Error(error.Erased), Some(Route(reply: None, ..)) -> Ok(p.Taken)
-        done, _ -> on(result.map_error(done, answered), handed)
+        _, _ -> on(result.map_error(done, answered), handed)
       }
     }
     // This context's own turn, so its faults are its own. Its receipt says what
     // it came to, and the item's what the other context said.
-    Back(id, message) -> {
+    Back(turn) -> {
       let from = Store(..from, pace: rest(from.pace, from.pace.begin, end))
-      case accept(from, id, message, p.Asked(depth + 1, None)) {
+      let cause = cause(turn, depth + 1, None)
+      case accept(from, turn.id, turn.message, cause) {
         Error(error.Erased) -> Ok(came_to)
         done -> on(done, fn(_) { came_to })
       }

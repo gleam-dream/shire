@@ -323,7 +323,7 @@ fn restored(admin: Pool, hub: Pool) -> Nil {
   approve(w, "waiting")
   installed.execute(
     w.pool,
-    "UPDATE office.folio_obligations SET asker = NULL WHERE owner = 'cases:unheard'",
+    "UPDATE office.folio_obligations SET asker = NULL, sent = NULL WHERE owner = 'cases:unheard'",
   )
   // The original is gone.
   let w = opened(backup, w.pool, owing.shared)
