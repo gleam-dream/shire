@@ -59,4 +59,8 @@ compare STORAGE.md consumers/reservations/priv/migrations/*-release_inventory_1.
   examples/src/announced.gleam examples/src/handoff.gleam \
   examples/src/ordered.gleam examples/src/new_case.gleam \
   examples/src/asking.gleam
+compare consumers/energy/README.md consumers/energy/contracts/src/contracts.gleam \
+  consumers/energy/contracts/src/contracts/{switch,postgres,formats}.gleam \
+  consumers/energy/contracts/src/contracts/sql/switch.sql \
+  consumers/energy/supplier/src/supplier/links.gleam
 exit "$status"
