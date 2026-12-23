@@ -500,6 +500,7 @@ Examples to read, in [`examples/src/`](examples/src/):
 | `bank`, `booking`, `roster`, `billing` | Two rows changed together, a pinned fact, a rule over many rows, a total kept in one row |
 | `announced` | An event with two listeners, in memory |
 | `handoff`, `payout` | A link to another context, in memory and on PostgreSQL; a receiver written by hand. In both an acknowledgement is lost |
+| `asking` | An outside service that is asked, and its answer from the receiver or by a webhook |
 | `automatic` | The worker, quarantine, repair and resume |
 | `new_case` | A command that gets another case, twice, and a client that retries across the release |
 | `formats`, `replies`, `upgrade_safety` | Changed message formats; a release beside open nodes |

@@ -785,7 +785,9 @@ comes. So if two calls for one account at once do harm, the other system has to
 refuse the second. An exception in the function counts as a failure of
 the item, as one in a link's mapping does, and the receiver is not called.
 
-If the receiver is another Folio context, do not write one: use a link.
+If the receiver is another Folio context, do not write one: use a link. For
+an outside service, [STORAGE.md](STORAGE.md#asking-an-outside-service) has a
+receiver that also records what the service said.
 
 To reconcile with the other system, compare the IDs it accepted with those that
 Folio still lists as pending: an ID it accepted twice was acted on once if it

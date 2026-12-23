@@ -424,8 +424,9 @@ lost connection. Use it:
 ## Sending to another context
 
 There are two ways. An [event](#events-what-others-may-want-to-know) tells
-whoever listens what happened. An outlet sends a request to one receiver. Both
-queue their message in the turn's own transaction, and a worker delivers it.
+whoever listens what happened. An outlet sends a request to one receiver: another
+context, or [an outside service](#asking-an-outside-service). Both queue their
+message in the turn's own transaction, and a worker delivers it.
 
 ### An outlet: a request to one context
 
@@ -445,6 +446,117 @@ shows `request`.
   raises, the third attempt pauses the item.
 - **A `request` may be owed its answer.** The delivery is done, and the reply
   comes [when the other context settles](#an-answer-that-comes-later).
+
+### Asking an outside service
+
+A payment is made by a service that is no Folio context. The workflow publishes
+the order to an outlet, and a **receiver written by hand** calls the service. What
+the service said comes back as a command of its own. From
+[`asking.gleam`](examples/src/asking.gleam):
+
+```gleam
+fn receiver(
+  service: Service,
+  store: Store(Postgres),
+  payments: Address(Command, Status, Problem),
+) -> fn(String, Order, Timestamp) -> Result(Nil, Declined) {
+  // The whole call has 5 seconds: 3 for the service, and 1.5 for this turn.
+  let store = runtime.within(store, duration.milliseconds(1500))
+  fn(id, order: Order, _now) {
+    case service(id, order) {
+      // Perhaps it paid. The next call has the same key.
+      Error(reason) -> Error(RetryLater(reason))
+      Ok(Later) -> Ok(Nil)
+      Ok(Now(answer)) -> {
+        let answered = Answered(order.payment, answer)
+        case runtime.submit(store, id <> ":answer", payments, answered) {
+          // Refused is recorded too: the webhook was first.
+          Ok(_) -> Ok(Nil)
+          Error(Busy)
+          | Error(Uncertain)
+          | Error(Standby)
+          | Error(SchemaChanged)
+          | Error(Storage("53" <> _)) ->
+            Error(RetryLater("the answer is not recorded"))
+          // Somebody has to look. The third time pauses the item.
+          Error(fault) -> Error(Rejected(string.inspect(fault)))
+        }
+      }
+    }
+  }
+}
+```
+
+The receiver gets the store as `runtime.open` gave it, and `connect` returns the
+one for the worker:
+
+```gleam
+let assert Ok(store) = runtime.open(app.definition, pool)
+let assert Ok(serving) =
+  runtime.connect(
+    store,
+    app.bank,
+    one_at_a_time_by: fn(order: Order) { order.payment },
+    to: receiver(service(db), store, app.payments),
+  )
+```
+
+- **Give the service the `id` as its key for repeats.** The receiver is called
+  again after a crash or a lost answer, and the service must then pay nothing and
+  **say the same again**. If it says "already done" instead, ask it for the first
+  answer. Another answer under the same ID is `ReusedId`, and pauses the item.
+- **Record the answer before `Ok(Nil)`**, under an ID made from the item's. After
+  a crash in between, the repeat finds the receipt and changes nothing. A refusal
+  from the service is an answer too: it is `Ok(Nil)`, not `Rejected`.
+- **Everything fits into 5 seconds.** Then the call is killed and made again,
+  without an end if the service is always slower. So give the HTTP client less
+  than that, and leave time for the turn. A service that takes longer has to
+  answer later.
+- **Say what may run side by side** with `one_at_a_time_by`. With the payment as
+  the name one slow call holds up nothing else, and up to 16 run at once
+  ([Outlets](OPERATIONS.md#outlets)).
+- **Give the wait a deadline.** Until the answer comes, the state is `Asked`. If
+  none comes, the deadline makes it `Unknown`, and somebody asks the service. Do
+  not take silence for a refusal: it may have paid. An answer that comes
+  afterwards still counts.
+- **If your caller waits for the answer**, `decide` returns
+  [`Owe`](#an-answer-that-comes-later), and the turn that records it `Settle`.
+
+**The answer comes by webhook.** The service takes the order (`Later`), and the
+delivery is done. Hand the payment's name over with the order, so that the webhook
+brings it back:
+
+```gleam
+fn webhook(
+  store: Store(Postgres),
+  payments: Address(Command, Status, Problem),
+  event: String,
+  payment: String,
+  answer: Answer,
+) -> Int {
+  let answered = Answered(payment, answer)
+  case runtime.submit(store, "bank:" <> event, payments, answered) {
+    // Refused is recorded too, and the service need not send it again.
+    Ok(_) -> 200
+    Error(_) -> 503
+  }
+}
+```
+
+- **Check its signature first.** Whoever can call the address can say that
+  something was paid.
+- **The ID is the service's own for this message**, the same when it is sent
+  again. Then a repeat changes nothing.
+- **Answer 200 only after `submit` has returned `Ok`.** After any other status the
+  service sends it again. A fault that does not pass by itself is in the
+  [`Called` events](OPERATIONS.md#events).
+- **Expect both ways, and any order.** The webhook can arrive while the receiver
+  still waits, and some services answer both ways. The first answer is recorded,
+  and `decide` refuses the second. The payment itself is always there: the
+  receiver is called only after its turn has committed.
+
+In memory and in a [simulation](#a-simulation) no receiver runs. Submit the
+answers there as commands of their own.
 
 ### Messages that keep their order
 
