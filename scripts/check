@@ -341,8 +341,10 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 SQL
   export PGUSER=desk_app
-  logged() { # logged <text> <log>: a server writes the text within 20 seconds
-    for _ in {1..400}; do
+  # A server that is stopped here has minutes to serve, and what it does has one
+  # to come: on a busy machine each start of a program takes seconds.
+  logged() { # logged <text> <log>: a server writes the text within a minute
+    for _ in {1..1200}; do
       if grep -q "$1" "$2"; then return; fi
       sleep 0.05
     done
@@ -361,7 +363,7 @@ SQL
   "$pilot" run serve 1
   "$pilot" run inspect test-case | grep 'status=escalated revision=2'
   "$pilot" run submit next resolve test-case | grep '^accepted'
-  "$pilot" run serve 15 > "$tmp/serve.log" 2>&1 & server=$!
+  "$pilot" run serve 300 > "$tmp/serve.log" 2>&1 & server=$!
   if logged '^serving' "$tmp/serve.log"; then kill -TERM "$server"; fi
   wait "$server" || { cat "$tmp/serve.log"; exit 1; }
   grep 'stopping (SIGTERM)' "$tmp/serve.log"
@@ -371,7 +373,7 @@ SQL
   "$pilot" run submit held open held-case 100 | grep '^accepted'
   "$pilot" run submit wide open wide-case 100 | grep '^accepted'
   psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U folio_test -c "REVOKE UPDATE ON casedesk.cases FROM desk_app"
-  "$pilot" run serve 60 > "$tmp/held.log" 2>&1 & server=$!
+  "$pilot" run serve 300 > "$tmp/held.log" 2>&1 & server=$!
   for _ in {1..400}; do
     held=$("$pilot" run inspect | sed -n 's/^quarantined id=\([^ ]*\) .* reason=storage 42501$/\1/p')
     if [[ "$held" == work:*work:* ]]; then break; fi
@@ -418,7 +420,7 @@ SQL
   next="$tmp/next/shipment/entrypoint.sh"
   other='the schema casedesk is missing or at another release than this program'
   "$pilot" run submit before open next-case 600000 | grep '^accepted'
-  "$pilot" run serve 60 > "$tmp/old.log" 2>&1 & old=$!
+  "$pilot" run serve 300 > "$tmp/old.log" 2>&1 & old=$!
   logged '^serving' "$tmp/old.log"
   # Each program asks about the other's release before it goes there.
   "$next" run compare | grep '^differs Revision(1)'
