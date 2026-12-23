@@ -527,8 +527,9 @@ fi
 
 # --- Every part -------------------------------------------------------------
 
-# What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library hosts migrations restart turns store obligations erasure planted listeners unguarded events unheard chains unchained lanes unshared newcomer delivery adversity pilot rehearsal reservations ledger rejections"
+# What fails soonest, then the longest first, so that none runs on alone at the
+# end. The order is by the time that each part took in CI.
+beside="library hosts unshared unguarded unchained planted unheard listeners adversity turns store migrations reservations delivery chains ledger events newcomer rehearsal rejections obligations lanes pilot erasure restart"
 alone="load"
 if [[ "${SHIRE_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"
