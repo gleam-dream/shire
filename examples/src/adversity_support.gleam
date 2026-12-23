@@ -59,6 +59,9 @@ pub type Expected {
   /// Callers racing for keys or lanes: a conflict that outlasted the
   /// engine's own retries, or admission refused, surfaces as `Busy`.
   Contention
+  /// Hundreds of callers at once, on a machine that may stand still: the time of
+  /// a call can also end while its COMMIT is outstanding, which is `Uncertain`.
+  Crowd
   /// The database restarting or dropping connections: `Busy`, `Uncertain`
   /// for a commit whose acknowledgement was lost, and a statement refused
   /// with a connection (08) or shutdown (57P) SQLSTATE.
@@ -68,7 +71,7 @@ pub type Expected {
 pub fn expected(fault: error.Fault, kind: Expected) -> Bool {
   case kind, fault {
     _, error.Busy -> True
-    Outage, error.Uncertain -> True
+    Crowd, error.Uncertain | Outage, error.Uncertain -> True
     Outage, error.Storage(code) ->
       string.starts_with(code, "08") || string.starts_with(code, "57P")
     _, _ -> False

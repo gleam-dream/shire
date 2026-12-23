@@ -122,7 +122,7 @@ pub fn main() -> Nil {
             s.settle_for(
               fn() { runtime.submit(store, pair.0, app.credit, #(key(w), 1)) },
               30_000,
-              s.Contention,
+              s.Crowd,
             )
           case pair.1 {
             Ok(#(_, runtime.Accepted(m))) ->
