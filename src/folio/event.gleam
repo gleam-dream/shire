@@ -167,7 +167,7 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
 /// `Obsolete` if there is none of this name, or it has ended.
 ///
 /// This, `resubscribe`, `retarget` and `discard` need the right to `UPDATE`
-/// `folio_subscriptions`, which is the operator's and not the application's.
+/// `folio_links`, which is the operator's and not the application's.
 pub fn unsubscribe(
   store: Store(Postgres),
   event: Event(c),

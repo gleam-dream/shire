@@ -41,7 +41,7 @@ pub opaque type Context(w) {
     asked: fn(String) -> Result(Option(p.Envelope), Fault),
     recorded: fn(String) -> Bool,
     hears: fn(Link) -> Result(String, Nil),
-    hear: fn(Link, String) -> Result(Context(w), Fault),
+    keep: fn(Link, String) -> Result(Context(w), Fault),
     may_go: fn(engine.Ticket) -> Result(Nil, Fault),
     deliver: fn(engine.Ticket, p.Handed) -> Result(Turn(w), Fault),
   )
@@ -85,8 +85,8 @@ pub fn context(
     asked: engine.asked(store, _),
     recorded: engine.recorded(store, _),
     hears: engine.hears(store, _),
-    hear: fn(link, listener) {
-      engine.hear(store, link, listener) |> result.map(context(_, see))
+    keep: fn(link, address) {
+      engine.keep_in_memory(store, link, address) |> result.map(context(_, see))
     },
     may_go: engine.may_go(store, _),
     deliver: fn(ticket, handed) {
@@ -167,12 +167,13 @@ pub fn new(
     }),
   )
   use <- unique(list.map(links, engine.end_of), "link")
-  // Every link to an event is a subscription from the start.
+  // Every link to an event is a subscription from the start, and that of an outlet
+  // is the one that its store has had.
   use contexts <- result.try(
     list.try_fold(links, contexts, fn(all, link) {
       case list.find_map(all, fn(c) { c.hears(link) }) {
         Error(Nil) -> Ok(all)
-        Ok(listener) -> list.try_map(all, fn(c) { c.hear(link, listener) })
+        Ok(address) -> list.try_map(all, fn(c) { c.keep(link, address) })
       }
     }),
   )

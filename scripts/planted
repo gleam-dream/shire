@@ -119,6 +119,7 @@ links() {
   without "a repeat is known by the text of its sender" changed "$protocol" 'Some(Over(sent:, ..)), Some(before) -> sent == before' ''
   without "another text is no repeat" another "$protocol" 'Some(Over(sent:, ..)), Some(before) -> sent == before' ''
   without "an answer is known by the request" changed "$engine" 'p.answered(asked.sent, outcome)' 'p.sent(p.Envelope(message.to.name, message.body))'
+  without "an outlet keeps its link" fixed src/folio/internal/subscription.gleam 'Some(before) if before == link -> Ok(False)' 'Some(_) -> Ok(False)'
   without "a late reply is for one request" another "$engine" 'p.sent(request) != late.sent' 'False'
 }
 
@@ -148,8 +149,8 @@ events() {
   without "an ended subscription gets no copy" ended "$subscription" 'one.ended == None' 'True'
   without "an ended subscription gets no import" ended "$engine" 'use <- bool.guard(one.ended != None, Error(error.Obsolete))' ''
   without "a discard is for one ending" restarted "$engine" 'use <- bool.guard(found != Some(ending), Error(error.Obsolete))' ''
-  without "a subscription does not begin again beside a page" restarted "$queries" 'AND subscriber = $2
-FOR SHARE' 'AND subscriber = $2'
+  without "a subscription does not begin again beside a page" restarted "$queries" 'AND name = $2
+FOR SHARE' 'AND name = $2'
   without "a subscriber is served by its link" fan "$engine" 'p.Copies(event, name) -> Ok(ASubscriber(event, name, queue))' 'p.Copies(_, _) -> Error(Nil)'
   without "a loop for each subscriber" slow "$engine" "$apart" "$together"
   without "a copied database holds events back" clone "$engine" 'm.id.kind == Decides })

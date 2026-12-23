@@ -129,7 +129,7 @@ The rest takes both.
 | `Corrupt(resource)` | Stored text or a stored row cannot be read: `"refusal of order"` |
 | `CallbackFailed` | The application's code raised in a delivery |
 | `SchemaChanged` | The database is at another release than the definition |
-| `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written (`"answer of order"`), an address or ticket of another definition or store, an outlet without a receiver |
+| `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written (`"answer of order"`), another link than the outlet has had, an address or ticket of another definition or store, an outlet without a receiver |
 | `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet or follows other work, or its trace was pruned |
 | `LongChain` | More than 100 turns led to the work without a wait |
 | `Erased` | The ID was decided before, and its receipt was erased |
@@ -161,7 +161,9 @@ compiler refuses to publish one or to give it a receiver by hand.
 | `forward` → `Link` | What an outlet publishes is a command for an address of another context |
 | `request` → `Link` | The same, and what came of it, at once or when it is settled, is a command for the context that asked |
 
-`Link` has no type parameters, so one list holds the links of any contexts.
+`Link` has no type parameters, so one list holds the links of any contexts. The
+first one that serves an outlet is fixed in the sender's database: `runtime.link`
+answers `Invalid` to one with another address, or of the other kind.
 
 ## `folio/simulation`
 

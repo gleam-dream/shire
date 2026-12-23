@@ -500,7 +500,7 @@ pub type EndingRow {
 pub fn ending(
   db: pog.Connection,
   event: String,
-  subscriber: String,
+  name: String,
 ) -> Result(pog.Returned(EndingRow), pog.QueryError) {
   let decoder = {
     use ended <- decode.field(0, decode.optional(decode.int))
@@ -509,13 +509,13 @@ pub fn ending(
 
   "-- When a subscription ended. It cannot begin again until this transaction is
 -- over, and a transaction that began before it did so fails here.
-SELECT ended FROM folio_subscriptions
-WHERE event = $1 AND subscriber = $2
+SELECT ended FROM folio_links
+WHERE event = $1 AND name = $2
 FOR SHARE
 "
   |> pog.query
   |> pog.parameter(pog.text(event))
-  |> pog.parameter(pog.text(subscriber))
+  |> pog.parameter(pog.text(name))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -647,6 +647,33 @@ RETURNING paused
   |> pog.parameter(pog.text(id))
   |> pog.parameter(pog.int(arg_2))
   |> pog.parameter(pog.text(reason))
+  |> pog.parameter(pog.int(arg_4))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// Runs the `fix_outlet` query
+/// defined in `./src/folio/internal/queries/sql/fix_outlet.sql`.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn fix_outlet(
+  db: pog.Connection,
+  arg_1: String,
+  arg_2: String,
+  arg_3: Bool,
+  arg_4: Int,
+) -> Result(pog.Returned(Nil), pog.QueryError) {
+  let decoder = decode.map(decode.dynamic, fn(_) { Nil })
+
+  "INSERT INTO folio_links (event, name, addresses, asks, since)
+VALUES ('', $1, ARRAY[$2::text], $3, $4)
+"
+  |> pog.query
+  |> pog.parameter(pog.text(arg_1))
+  |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.bool(arg_3))
   |> pog.parameter(pog.int(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
@@ -823,6 +850,40 @@ pub fn obligation(
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `outlet` query
+/// defined in `./src/folio/internal/queries/sql/outlet.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type OutletRow {
+  OutletRow(address: String, asks: Bool)
+}
+
+/// Where the messages of an outlet go, and whether an answer comes back.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn outlet(
+  db: pog.Connection,
+  name: String,
+) -> Result(pog.Returned(OutletRow), pog.QueryError) {
+  let decoder = {
+    use address <- decode.field(0, decode.string)
+    use asks <- decode.field(1, decode.bool)
+    decode.success(OutletRow(address:, asks:))
+  }
+
+  "-- Where the messages of an outlet go, and whether an answer comes back.
+SELECT addresses[1] AS \"address!\", asks FROM folio_links WHERE event = '' AND name = $1
+"
+  |> pog.query
+  |> pog.parameter(pog.text(name))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1315,7 +1376,7 @@ FROM unnest($1::text[], $2::text[]) AS r (id, reply) WHERE o.id = r.id
 pub fn resubscribe(
   db: pog.Connection,
   event: String,
-  subscriber: String,
+  name: String,
   arg_3: List(String),
   arg_4: Int,
   arg_5: List(Int),
@@ -1323,12 +1384,12 @@ pub fn resubscribe(
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Write a changed subscription. `$5` holds when it ended, or nothing.
-UPDATE folio_subscriptions SET listeners = $3::text[], since = $4, ended = ($5::bigint[])[1]
-WHERE event = $1 AND subscriber = $2
+UPDATE folio_links SET addresses = $3::text[], since = $4, ended = ($5::bigint[])[1]
+WHERE event = $1 AND name = $2
 "
   |> pog.query
   |> pog.parameter(pog.text(event))
-  |> pog.parameter(pog.text(subscriber))
+  |> pog.parameter(pog.text(name))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
   |> pog.parameter(pog.int(arg_4))
   |> pog.parameter(pog.array(fn(value) { pog.int(value) }, arg_5))
@@ -1460,7 +1521,7 @@ pub fn subscribe(
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "INSERT INTO folio_subscriptions (event, subscriber, listeners, since)
+  "INSERT INTO folio_links (event, name, addresses, since)
 VALUES ($1, $2, $3::text[], $4)
 "
   |> pog.query
@@ -1481,15 +1542,14 @@ VALUES ($1, $2, $3::text[], $4)
 pub type SubscriptionsRow {
   SubscriptionsRow(
     event: String,
-    subscriber: String,
-    listeners: List(String),
+    name: String,
+    addresses: List(String),
     since: Int,
     ended: Option(Int),
   )
 }
 
-/// Runs the `subscriptions` query
-/// defined in `./src/folio/internal/queries/sql/subscriptions.sql`.
+/// The subscriptions to these events. An outlet's link has no event.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1500,21 +1560,16 @@ pub fn subscriptions(
 ) -> Result(pog.Returned(SubscriptionsRow), pog.QueryError) {
   let decoder = {
     use event <- decode.field(0, decode.string)
-    use subscriber <- decode.field(1, decode.string)
-    use listeners <- decode.field(2, decode.list(decode.string))
+    use name <- decode.field(1, decode.string)
+    use addresses <- decode.field(2, decode.list(decode.string))
     use since <- decode.field(3, decode.int)
     use ended <- decode.field(4, decode.optional(decode.int))
-    decode.success(SubscriptionsRow(
-      event:,
-      subscriber:,
-      listeners:,
-      since:,
-      ended:,
-    ))
+    decode.success(SubscriptionsRow(event:, name:, addresses:, since:, ended:))
   }
 
-  "SELECT event, subscriber, listeners, since, ended FROM folio_subscriptions
-WHERE event = ANY ($1::text[]) ORDER BY event, subscriber
+  "-- The subscriptions to these events. An outlet's link has no event.
+SELECT event, name, addresses, since, ended FROM folio_links
+WHERE event = ANY ($1::text[]) ORDER BY event, name
 "
   |> pog.query
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_1))

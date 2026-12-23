@@ -53,8 +53,8 @@ knows waits in the queue, counted by `backlog`, until a new node takes it. To
 go back, deploy the older release; it opens as before. Before you remove a
 workflow or an outlet, let its pending work run out, because nothing takes it
 afterwards. `runtime.queues` shows what is left as `Unserved(name)`. A new
-subscriber needs only its link; an event needs the grants on
-`folio_subscriptions`.
+subscriber needs only its link. The first event or linked outlet of a context needs
+the grants on `folio_links`.
 `examples/src/deployment.gleam` runs these cases.
 
 ### A release that raises the revision
@@ -209,7 +209,7 @@ For a context `casedesk` with one table, `cases`:
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
 GRANT SELECT ON casedesk.folio_engine_1, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
-GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_subscriptions TO desk_app;
+GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_links TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
@@ -228,9 +228,10 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
   `folio_journal`, `folio_instances` and `folio_obligations`, and `INSERT` on
   `folio_erased`. `runtime.forget` needs `UPDATE` and `DELETE` on `folio_erased`.
   Run them as the owner or a maintenance role.
-- `folio_subscriptions` belongs to contexts that declare [events](#subscribers).
-  With `SELECT` the application's role copies events, and with `INSERT` it
-  subscribes and imports. It cannot end a subscription. `event.unsubscribe`,
+- `folio_links` belongs to contexts that declare [events](#subscribers), or have an
+  outlet that a [link](#links) serves. With `SELECT` the application's role copies
+  events and starts with its links, and with `INSERT` it makes a new one and
+  imports. It cannot end a subscription. `event.unsubscribe`,
   `resubscribe`, `retarget` and `discard` need `UPDATE` there, and so does `runtime.erase` for
   a context with events. Give that to the operator's role only.
 
@@ -819,6 +820,12 @@ deduplicated.
 context. The node that runs the sender's worker needs a pool on the other
 context's database, and there the [rights](#database-roles) of an application role.
 
+**An outlet keeps its first link.** The first `runtime.link` of an outlet writes to
+the sender's `folio_links` where it goes and whether it wants an answer. A release
+that links it to another address, or as the other of `forward` and `request`, does
+not start: `Invalid` names both. The nodes of the release before go on. Give the new
+address [an outlet of its own](STORAGE.md#an-outlet-to-another-address).
+
 What the worker does with a fault of the other context:
 
 | Fault there | The item | Because |
@@ -881,7 +888,7 @@ database is the exception until you [detach it](#a-copy-beside-the-original).
 
 ### Subscribers
 
-A subscription is a row of `folio_subscriptions` in the sender's database. The
+A subscription is a row of `folio_links` in the sender's database. The
 first `runtime.link` that names a subscriber writes it, and no later start writes
 there. **It ends only by hand.** STORAGE.md says how to
 [add](STORAGE.md#a-listener-more) and [remove](STORAGE.md#a-listener-less) one.
@@ -917,7 +924,7 @@ sender's `folio_journal` under the `machine` `<event>/<name>`.
 A copy waits as an outlet's item does, and is paused and resumed like one. An
 event that waits to be copied stands in the context's own work. If its copying is
 paused, no listener has it. A cause is the missing `SELECT` on
-`folio_subscriptions` (`storage 42501`): grant it, then `resume_all`.
+`folio_links` (`storage 42501`): grant it, then `resume_all`.
 
 ## Time
 

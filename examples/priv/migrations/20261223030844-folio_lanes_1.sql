@@ -47,11 +47,13 @@ CREATE TABLE "lanes".folio_obligations (
 CREATE INDEX folio_owed ON "lanes".folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE "lanes".folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE TABLE "lanes".folio_subscriptions (
-  event text COLLATE "C" NOT NULL, subscriber text COLLATE "C" NOT NULL,
-  listeners text[] COLLATE "C" NOT NULL,
+CREATE TABLE "lanes".folio_links (
+  event text COLLATE "C" NOT NULL, name text COLLATE "C" NOT NULL,
+  addresses text[] COLLATE "C" NOT NULL, asks boolean NOT NULL DEFAULT false,
   since bigint NOT NULL, ended bigint,
-  PRIMARY KEY (event, subscriber));
+  PRIMARY KEY (event, name),
+  CONSTRAINT folio_outlet_fixed CHECK (CASE event WHEN ''
+    THEN cardinality(addresses) = 1 AND ended IS NULL ELSE NOT asks END));
 CREATE VIEW "lanes".folio_engine_1 AS SELECT 1 AS engine;
 CREATE VIEW "lanes".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -62,11 +64,11 @@ SET LOCAL idle_in_transaction_session_timeout = '4s';
 DROP VIEW "lanes".folio_engine_1, "lanes".folio_revision_0;
 DO $folio$ BEGIN
   IF EXISTS (SELECT FROM "lanes".folio_journal) OR EXISTS (SELECT FROM "lanes".folio_erased)
-    OR EXISTS (SELECT FROM "lanes".folio_pending) OR EXISTS (SELECT FROM "lanes".folio_subscriptions) THEN
+    OR EXISTS (SELECT FROM "lanes".folio_pending) OR EXISTS (SELECT FROM "lanes".folio_links WHERE event <> '') THEN
     RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
   END IF;
 END $folio$;
 DROP TABLE "lanes".folio_instances, "lanes".folio_pending, "lanes".folio_journal, "lanes".folio_formats,
-  "lanes".folio_erased, "lanes".folio_obligations, "lanes".folio_deployment, "lanes".folio_subscriptions;
+  "lanes".folio_erased, "lanes".folio_obligations, "lanes".folio_deployment, "lanes".folio_links;
 DROP FUNCTION "lanes".folio_recorded();
 --- migration:end

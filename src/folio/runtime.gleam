@@ -1086,6 +1086,10 @@ pub fn connect(
 /// counts towards quarantine. The two may share a database and a pool: a
 /// delivery holds no connection while it waits for the other side.
 ///
+/// The first link of an outlet writes to the database of `store` where it goes
+/// and whether it wants an answer. Another one is `Invalid` from then on, in
+/// every process: declare a new outlet for it.
+///
 /// If a `link.request` is owed its answer, the worker of `store` also polls the
 /// other context's queue for the reply, in a loop of its own.
 pub fn link(
@@ -1137,7 +1141,7 @@ pub type Erasure {
 /// Then each call begins by waiting for the pages of `event.import_past` that
 /// are open: one that read the person has queued them, and this call finds that;
 /// a later one does not read them. The wait needs the right to `UPDATE`
-/// `folio_subscriptions`. It gives `Busy` if a page stays open.
+/// `folio_links`. It gives `Busy` if a page stays open.
 ///
 /// Call it again until it gives `Erasure(0, [], [])`: then nothing that was
 /// recorded or queued before that call is left. It may be interrupted, and run

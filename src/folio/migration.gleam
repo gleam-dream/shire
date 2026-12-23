@@ -87,11 +87,13 @@ CREATE TABLE {schema}.folio_obligations (
 CREATE INDEX folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE {schema}.folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE TABLE {schema}.folio_subscriptions (
-  event text COLLATE \"C\" NOT NULL, subscriber text COLLATE \"C\" NOT NULL,
-  listeners text[] COLLATE \"C\" NOT NULL,
+CREATE TABLE {schema}.folio_links (
+  event text COLLATE \"C\" NOT NULL, name text COLLATE \"C\" NOT NULL,
+  addresses text[] COLLATE \"C\" NOT NULL, asks boolean NOT NULL DEFAULT false,
   since bigint NOT NULL, ended bigint,
-  PRIMARY KEY (event, subscriber));
+  PRIMARY KEY (event, name),
+  CONSTRAINT folio_outlet_fixed CHECK (CASE event WHEN ''
+    THEN cardinality(addresses) = 1 AND ended IS NULL ELSE NOT asks END));
 CREATE VIEW {schema}.folio_engine_1 AS SELECT 1 AS engine;
 CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 "
@@ -102,12 +104,12 @@ const first_down =
   "DROP VIEW {schema}.folio_engine_1, {schema}.folio_revision_0;
 DO $folio$ BEGIN
   IF EXISTS (SELECT FROM {schema}.folio_journal) OR EXISTS (SELECT FROM {schema}.folio_erased)
-    OR EXISTS (SELECT FROM {schema}.folio_pending) OR EXISTS (SELECT FROM {schema}.folio_subscriptions) THEN
+    OR EXISTS (SELECT FROM {schema}.folio_pending) OR EXISTS (SELECT FROM {schema}.folio_links WHERE event <> '') THEN
     RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
   END IF;
 END $folio$;
 DROP TABLE {schema}.folio_instances, {schema}.folio_pending, {schema}.folio_journal, {schema}.folio_formats,
-  {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment, {schema}.folio_subscriptions;
+  {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment, {schema}.folio_links;
 DROP FUNCTION {schema}.folio_recorded();
 "
 

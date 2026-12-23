@@ -268,7 +268,7 @@ fn untracked(w: World) -> Nil {
   let assert [] =
     list.filter(relations, fn(name) {
       string.contains(name, "folio_instances")
-      || string.contains(name, "folio_subscriptions")
+      || string.contains(name, "folio_links")
       || string.contains(name, "folio_pending")
     })
   io.println(
@@ -720,7 +720,7 @@ fn together(w: World) -> Nil {
       })
     }
     use _ <- list.each(list.repeat(Nil, 20))
-    installed.execute(w.pool, "DELETE FROM shop.folio_subscriptions")
+    installed.execute(w.pool, "DELETE FROM shop.folio_links")
     starts(first, "loyalty")
     starts(second.0, second.1)
     let assert Ok(one) = process.receive(done, 10_000)
@@ -1097,7 +1097,7 @@ fn imported(w: World) -> Nil {
     !process.is_alive(eraser)
     || installed.number(
       w.pool,
-      "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'shop.folio_subscriptions'::regclass",
+      "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'shop.folio_links'::regclass",
     )
     == 1
   })
@@ -1353,9 +1353,9 @@ fn granted(admin: Pool, w: World) -> Nil {
   let assert True =
     runtime.deliver(seller, ticket) |> result.replace(Nil) == Error(denied)
   let assert True = link(seller) |> result.replace(Nil) == Error(denied)
-  run("GRANT SELECT ON shop.folio_subscriptions TO seller")
+  run("GRANT SELECT ON shop.folio_links TO seller")
   let assert True = link(seller) |> result.replace(Nil) == Error(denied)
-  run("GRANT INSERT ON shop.folio_subscriptions TO seller")
+  run("GRANT INSERT ON shop.folio_links TO seller")
   let assert Ok(s) = link(seller)
   let assert [] = work(s)
   let assert [#("a", 1)] = heard(w, "billing")
@@ -1373,7 +1373,7 @@ fn granted(admin: Pool, w: World) -> Nil {
   let assert True = event.unsubscribe(s, placed, "billing") == Error(denied)
   let link = shop.heard_by(w.selling, "billing", there)
   let assert True = event.retarget(s, link, to: other) == Error(denied)
-  run("GRANT UPDATE ON shop.folio_subscriptions TO operator")
+  run("GRANT UPDATE ON shop.folio_links TO operator")
   let operator = opened("operator")
   let assert Ok(Nil) = event.unsubscribe(operator, placed, "billing")
   let assert Error(error.Storage("42501")) = event.discard(s, placed, "billing")

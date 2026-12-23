@@ -47,11 +47,13 @@ CREATE TABLE "ledger".folio_obligations (
 CREATE INDEX folio_owed ON "ledger".folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE "ledger".folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE TABLE "ledger".folio_subscriptions (
-  event text COLLATE "C" NOT NULL, subscriber text COLLATE "C" NOT NULL,
-  listeners text[] COLLATE "C" NOT NULL,
+CREATE TABLE "ledger".folio_links (
+  event text COLLATE "C" NOT NULL, name text COLLATE "C" NOT NULL,
+  addresses text[] COLLATE "C" NOT NULL, asks boolean NOT NULL DEFAULT false,
   since bigint NOT NULL, ended bigint,
-  PRIMARY KEY (event, subscriber));
+  PRIMARY KEY (event, name),
+  CONSTRAINT folio_outlet_fixed CHECK (CASE event WHEN ''
+    THEN cardinality(addresses) = 1 AND ended IS NULL ELSE NOT asks END));
 CREATE VIEW "ledger".folio_engine_1 AS SELECT 1 AS engine;
 CREATE VIEW "ledger".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -62,11 +64,11 @@ SET LOCAL idle_in_transaction_session_timeout = '4s';
 DROP VIEW "ledger".folio_engine_1, "ledger".folio_revision_0;
 DO $folio$ BEGIN
   IF EXISTS (SELECT FROM "ledger".folio_journal) OR EXISTS (SELECT FROM "ledger".folio_erased)
-    OR EXISTS (SELECT FROM "ledger".folio_pending) OR EXISTS (SELECT FROM "ledger".folio_subscriptions) THEN
+    OR EXISTS (SELECT FROM "ledger".folio_pending) OR EXISTS (SELECT FROM "ledger".folio_links WHERE event <> '') THEN
     RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
   END IF;
 END $folio$;
 DROP TABLE "ledger".folio_instances, "ledger".folio_pending, "ledger".folio_journal, "ledger".folio_formats,
-  "ledger".folio_erased, "ledger".folio_obligations, "ledger".folio_deployment, "ledger".folio_subscriptions;
+  "ledger".folio_erased, "ledger".folio_obligations, "ledger".folio_deployment, "ledger".folio_links;
 DROP FUNCTION "ledger".folio_recorded();
 --- migration:end

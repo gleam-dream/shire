@@ -3,7 +3,9 @@ import folio/internal/meter
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
 import folio/internal/sql.{type Tx}
-import folio/internal/subscription.{type Subscription, Subscription}
+import folio/internal/subscription.{
+  type Fixed, type Subscription, Fixed, Subscription,
+}
 import gleam/bool
 import gleam/dynamic/decode as d
 import gleam/list
@@ -140,8 +142,8 @@ pub fn subscriptions(
   use row <- list.map(rows)
   Subscription(
     event: row.event,
-    subscriber: row.subscriber,
-    listeners: row.listeners,
+    subscriber: row.name,
+    listeners: row.addresses,
     since: row.since,
     ended: row.ended,
   )
@@ -165,6 +167,23 @@ pub fn resubscribe(tx: Tx, changed: Subscription) -> Result(Nil, Fault) {
     since,
     ended,
   ))
+  |> result.replace(Nil)
+}
+
+/// Where an outlet's messages go since its first use.
+pub fn outlet(tx: Tx, name: String) -> Result(Option(Fixed), Fault) {
+  use rows <- result.map(sql.rows(tx, queries.outlet(_, name)))
+  use row <- option.map(option.from_result(list.first(rows)))
+  Fixed(address: row.address, asks: row.asks)
+}
+
+pub fn fix_outlet(
+  tx: Tx,
+  name: String,
+  to: Fixed,
+  since: Int,
+) -> Result(Nil, Fault) {
+  sql.count(tx, queries.fix_outlet(_, name, to.address, to.asks, since))
   |> result.replace(Nil)
 }
 

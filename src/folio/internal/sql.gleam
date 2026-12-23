@@ -585,7 +585,7 @@ fn lock(tx: Tx, schema: p.Schema, mode: String, ms: Int) -> Result(Nil, Fault) {
   use _ <- result.try(
     exec(tx, "SET LOCAL lock_timeout = " <> int.to_string(limit), []),
   )
-  let table = quoted(schema.name) <> ".folio_subscriptions"
+  let table = quoted(schema.name) <> ".folio_links"
   exec(tx, "LOCK TABLE " <> table <> " IN " <> mode <> " MODE", [])
   |> result.replace(Nil)
   |> result.map_error(absent)
@@ -765,9 +765,9 @@ const system_tables = [
     ["id"],
   ),
   #(
-    "folio_subscriptions",
-    "event:text/C,subscriber:text/C,listeners:text[]/C,since:bigint,ended:bigint?",
-    ["event", "subscriber"],
+    "folio_links",
+    "event:text/C,name:text/C,addresses:text[]/C,asks:boolean=false,since:bigint,ended:bigint?",
+    ["event", "name"],
   ),
   #("folio_deployment", "one:boolean,id:text/default,copy:text?/default", [
     "one",

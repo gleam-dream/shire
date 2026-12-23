@@ -151,10 +151,10 @@ pub fn another_address_test() -> Nil {
   let link = shop.heard_by(selling, "billing", billing)
   let assert Ok(store) =
     runtime.memory(selling.definition, dict.new())
-    |> engine.hear(link, "billing.hear")
-  let assert Ok(_) = engine.hear(store, link, "billing.hear")
+    |> engine.keep_in_memory(link, "billing.hear")
+  let assert Ok(_) = engine.keep_in_memory(store, link, "billing.hear")
   let assert Error(error.Invalid(_)) =
-    engine.hear(store, link, "loyalty.hear") |> result.replace(Nil)
+    engine.keep_in_memory(store, link, "loyalty.hear") |> result.replace(Nil)
   Nil
 }
 

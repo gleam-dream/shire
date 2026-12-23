@@ -525,7 +525,7 @@ fn linked(pool: Pool, named: List(rooms.Named)) {
 fn over_links(pool: Pool) -> Nil {
   installed.execute(
     pool,
-    "TRUNCATE asker.folio_journal, asker.folio_instances, asker.folio_pending",
+    "TRUNCATE asker.folio_journal, asker.folio_instances, asker.folio_pending, asker.folio_links",
   )
   let #(app, s) = opened(pool, rooms.postgres())
   let assert Ok(#(_, Accepted(1))) =

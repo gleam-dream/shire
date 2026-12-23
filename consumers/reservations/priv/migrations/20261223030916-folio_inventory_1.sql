@@ -47,11 +47,13 @@ CREATE TABLE "inventory".folio_obligations (
 CREATE INDEX folio_owed ON "inventory".folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE "inventory".folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE TABLE "inventory".folio_subscriptions (
-  event text COLLATE "C" NOT NULL, subscriber text COLLATE "C" NOT NULL,
-  listeners text[] COLLATE "C" NOT NULL,
+CREATE TABLE "inventory".folio_links (
+  event text COLLATE "C" NOT NULL, name text COLLATE "C" NOT NULL,
+  addresses text[] COLLATE "C" NOT NULL, asks boolean NOT NULL DEFAULT false,
   since bigint NOT NULL, ended bigint,
-  PRIMARY KEY (event, subscriber));
+  PRIMARY KEY (event, name),
+  CONSTRAINT folio_outlet_fixed CHECK (CASE event WHEN ''
+    THEN cardinality(addresses) = 1 AND ended IS NULL ELSE NOT asks END));
 CREATE VIEW "inventory".folio_engine_1 AS SELECT 1 AS engine;
 CREATE VIEW "inventory".folio_revision_0 AS SELECT true AS released;
 --- migration:down
@@ -62,11 +64,11 @@ SET LOCAL idle_in_transaction_session_timeout = '4s';
 DROP VIEW "inventory".folio_engine_1, "inventory".folio_revision_0;
 DO $folio$ BEGIN
   IF EXISTS (SELECT FROM "inventory".folio_journal) OR EXISTS (SELECT FROM "inventory".folio_erased)
-    OR EXISTS (SELECT FROM "inventory".folio_pending) OR EXISTS (SELECT FROM "inventory".folio_subscriptions) THEN
+    OR EXISTS (SELECT FROM "inventory".folio_pending) OR EXISTS (SELECT FROM "inventory".folio_links WHERE event <> '') THEN
     RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
   END IF;
 END $folio$;
 DROP TABLE "inventory".folio_instances, "inventory".folio_pending, "inventory".folio_journal, "inventory".folio_formats,
-  "inventory".folio_erased, "inventory".folio_obligations, "inventory".folio_deployment, "inventory".folio_subscriptions;
+  "inventory".folio_erased, "inventory".folio_obligations, "inventory".folio_deployment, "inventory".folio_links;
 DROP FUNCTION "inventory".folio_recorded();
 --- migration:end

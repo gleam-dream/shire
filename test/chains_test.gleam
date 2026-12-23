@@ -163,7 +163,11 @@ pub fn depth_test() -> Nil {
   let listener = shop.listener("billing", shop.heard_memory())
   let store = runtime.memory(selling.definition, shop.none())
   let assert Ok(store) =
-    engine.hear(store, shop.heard_by(selling, "billing", listener), "b.hear")
+    engine.keep_in_memory(
+      store,
+      shop.heard_by(selling, "billing", listener),
+      "b.hear",
+    )
   let assert Ok(#(store, Accepted(Nil))) =
     runtime.submit(store, "a", selling.place, Order("a", 1))
   let assert [event] = engine.pending(store)

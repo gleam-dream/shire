@@ -269,7 +269,7 @@ to the versions whose pool and connection it knows, and
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also who asked, the digest of what they asked, and the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
 | `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
-| `folio_subscriptions` | One row for each subscriber of an event: its name, the addresses that its listener has had, since when, and when it ended. |
+| `folio_links` | One row for each outlet that a [link](#links) has served: its address, and whether an answer comes back. One row for each subscriber of an event: its name, the addresses that its listener has had, since when, and when it ended. |
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet and of events, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
@@ -525,6 +525,16 @@ would have had at once, and consumes the item there. If the asker has lost its
 request, or has another one under its ID, the reply is paused in the other
 context's quarantine.
 
+**An outlet's link is fixed from its first use.** What the outlet has sent, what
+still waits in it, and who owes it an answer all belong to one address: behind
+another one a message that was sent before would be new, and an owed answer would
+wait where nobody asks for it. So the first `runtime.link` writes the address, and
+whether an answer comes back, to the sender's database. A link to another address,
+or of the other kind, is refused at the start. Of two processes that link at once
+one writes and the other is held to it. Nothing moves an outlet: another address is
+another outlet. A receiver written by hand is not recorded, so one may finish what
+waits for an address that is gone.
+
 **A message is the same if its sender's text is the same.** The receipt in the
 other context keeps a digest of the text that stands in the sender's queue, before
 the mapping, with the name of the outlet or subscriber. Under the same ID and
@@ -605,7 +615,7 @@ one of the two is a repeat.
 
 **An erasure waits for the imports under way.** An import that had read a person and
 not yet queued the event would bring them back after the erasure looked. So an
-import takes a lock on `folio_subscriptions` before its snapshot, and an erasure
+import takes a lock on `folio_links` before its snapshot, and an erasure
 first takes one that waits for it. An import that begins later reads the
 application's tables after the person's rows went. A copying needs no such lock: it
 moves an item from one queue to others in one transaction, and `erase` finds

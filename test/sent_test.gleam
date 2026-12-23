@@ -12,6 +12,8 @@ import folio/schedule.{
 import folio/simulation
 import gleam/dict
 import gleam/list
+import gleam/result
+import gleam/string
 import owing.{type Desk, type Office, type Rows, Approve}
 import pair
 
@@ -148,3 +150,32 @@ pub fn another_request_under_the_same_id_test() {
 
 const not_asked =
   "the request here with this ID is not the one that this reply answers"
+
+/// An outlet goes where its first link went, in a later simulation too.
+pub fn another_address_test() {
+  let assert Ok(used) = run(empty(), owing.questions, #("a", 100), [])
+  let World(desk:, office:, ..) = used.world
+  let simulated = fn(linked) {
+    simulation.new(
+      world: Nil,
+      contexts: [
+        simulation.context(used.world.asking, fn(w, _) { w }),
+        simulation.context(used.world.cases, fn(w, _) { w }),
+      ],
+      links: [linked],
+      calls: [],
+      always: fn(_) { Ok(Nil) },
+      idle: fn(_) { Ok(Nil) },
+      settled: fn(_) { Ok(Nil) },
+    )
+    |> result.replace(Nil)
+  }
+  assert simulated(owing.reworded(desk, office)) == Ok(Nil)
+  let assert Error(error.Invalid(text)) =
+    simulated(
+      link.forward(from: desk.questions, to: office.cases, command: fn(q) {
+        Approve(q.0)
+      }),
+    )
+  assert string.contains(text, "a forward to office.cases")
+}

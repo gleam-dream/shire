@@ -2,25 +2,32 @@
 //// after its code has changed, after a restore, and when the other context is
 //// gone. `scripts/check` runs it.
 
-import folio/error.{Rejected, Unacknowledged}
+import folio/error.{type Fault, Invalid, Rejected, Unacknowledged}
 import folio/link.{type Link}
 import folio/port.{type Postgres}
 import folio/runtime.{type Store, Accepted}
 import gleam/erlang/process
 import gleam/io
 import gleam/list
+import gleam/result
+import gleam/string
 import installed
 import owing.{type Desk, type Office, Approve}
 import owing_check.{type World, World, insist, now, rows, until, working}
 import pair
 import pog
-import reply_check.{database, owed, quiet, told, until_idle}
+import reply_check.{cloned, database, few, owed, quiet, told, until_idle}
 
 type Pool =
   process.Name(pog.Message)
 
 /// `scripts/planted` runs them by name, each with one guard taken out.
-const scenarios = [#("changed", changed), #("another", another)]
+const scenarios = [
+  #("changed", changed),
+  #("another", another),
+  #("fixed", fixed),
+  #("raced", raced),
+]
 
 pub fn main() -> Nil {
   let admin = installed.connect("postgres", pog.pool_size(_, 2))
@@ -188,5 +195,151 @@ fn another(admin: Pool) -> Nil {
   let assert [#(_, "exists")] = told(pools.0, "a")
   io.println(
     "postgres: a restored desk gave the ID of a lost request to another one; the office refused it, though the link makes the same of both, and the answer to the first one was set aside",
+  )
+}
+
+/// Two contexts for messages, each in a database of its own.
+fn helped(admin: Pool, name: String) -> #(Pool, Pool) {
+  let asker = database(admin, name <> "_asker")
+  let helper = database(admin, name <> "_helper")
+  installed.new(asker, "asker", 1, [])
+  list.each(["helper", "other"], installed.new(helper, _, 1, []))
+  #(asker, helper)
+}
+
+/// The asker, linked to the context of this name.
+fn linked(
+  asker: pair.Asker(Postgres),
+  pools: #(Pool, Pool),
+  name: String,
+  linking: fn(pair.Helper(Postgres)) -> Link,
+) -> Result(Store(Postgres), Fault) {
+  let helper = pair.helper_in(name)
+  installed.open(asker.definition, pools.0)
+  |> runtime.link(
+    linking(helper),
+    to: installed.open(helper.definition, pools.1),
+  )
+}
+
+/// The link is refused with a text that has all of these.
+fn refused(link: Result(Store(Postgres), Fault), words: List(String)) -> Nil {
+  let assert Error(Invalid(text)) = link
+  use word <- list.each(words)
+  let assert True = string.contains(text, word) as text
+}
+
+fn held_links(asker: Pool) -> List(#(String, String)) {
+  rows(
+    asker,
+    "SELECT event || name, addresses::text || ' ' || asks FROM asker.folio_links ORDER BY 1",
+  )
+}
+
+/// An outlet goes where its first link went.
+fn fixed(admin: Pool) -> Nil {
+  let pools = helped(admin, "fixed")
+  let asker = pair.asker()
+  let news = pair.news(asker, _)
+  let questions = pair.questions(asker, _)
+  let onward = fn(helper: pair.Helper(Postgres)) {
+    link.forward(from: asker.questions, to: helper.answer, command: fn(text) {
+      text
+    })
+  }
+  let _ = installed.open(asker.definition, pools.0)
+  let backup = cloned(admin, "fixed_asker", "fixed_backup")
+  let pools = #(few("fixed_asker"), pools.1)
+  let assert Ok(_) = linked(asker, pools, "helper", news)
+  let assert Ok(_) = linked(asker, pools, "helper", questions)
+  // The next start of the same code, and one of a release that words it otherwise.
+  let assert Ok(s) = linked(asker, pools, "helper", questions)
+  let first = [
+    #("news", "{helper.answer} false"),
+    #("questions", "{helper.answer} true"),
+  ]
+  let assert True = held_links(pools.0) == first
+  refused(linked(asker, pools, "other", news), [
+    "\"news\"", "helper.answer", "other.answer", "a new outlet",
+  ])
+  refused(linked(asker, pools, "other", questions), ["other.answer"])
+  refused(linked(asker, pools, "helper", onward), [
+    "a request to helper.answer", "a forward to helper.answer",
+  ])
+  let assert True = held_links(pools.0) == first
+  // A node of the release before goes on, and a receiver by hand may serve what
+  // is left for an address that is gone.
+  let assert Ok(_) = runtime.submit(s, "a", asker.ask, "yes a")
+  let assert #(_, Ok(_)) = deliver_one(s)
+  let hand = installed.open(asker.definition, pools.0)
+  let assert Ok(hand) =
+    runtime.connect(hand, asker.questions, fn(_) { "" }, fn(_, _, _) { Ok(Nil) })
+  let assert Ok(_) = runtime.submit(hand, "b", asker.ask, "yes b")
+  let assert #(_, Ok(_)) = deliver_one(hand)
+  let assert True = held_links(pools.0) == first
+
+  // The role of an application needs both rights at the first start only.
+  let run = installed.execute(pools.0, _)
+  installed.execute(admin, "CREATE ROLE linker LOGIN")
+  run("GRANT USAGE ON SCHEMA asker TO linker")
+  run("GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA asker TO linker")
+  run("DELETE FROM asker.folio_links WHERE name = 'news'")
+  run("REVOKE INSERT ON asker.folio_links FROM linker")
+  let pool = installed.connect("fixed_asker", pog.user(_, "linker"))
+  let theirs = #(pool, pools.1)
+  let denied = error.Storage("42501")
+  let assert Ok(_) = linked(asker, theirs, "helper", questions)
+  let assert True =
+    linked(asker, theirs, "helper", news) |> result.replace(Nil)
+    == Error(denied)
+  run("REVOKE SELECT ON asker.folio_links FROM linker")
+  let assert True =
+    linked(asker, theirs, "helper", questions) |> result.replace(Nil)
+    == Error(denied)
+  let assert Ok(_) = linked(asker, pools, "helper", news)
+
+  // A copy has the links of its original, and a database from before the first
+  // link writes them again.
+  let copy = cloned(admin, "fixed_asker", "fixed_copy")
+  let assert Ok(Nil) =
+    runtime.detach(installed.open(asker.definition, copy), copy: "staging")
+  let copied = #(copy, pools.1)
+  let assert Ok(_) = linked(asker, copied, "helper", questions)
+  refused(linked(asker, copied, "other", questions), ["helper.answer"])
+  let restored = #(backup, pools.1)
+  let assert [] = held_links(backup)
+  let assert Ok(_) = linked(asker, restored, "helper", questions)
+  refused(linked(asker, restored, "helper", onward), ["\"questions\""])
+  io.println(
+    "postgres: an outlet went on where its first link went, with an answer or without; another link was refused at the start, also in a copy and after a restore, and a receiver by hand was not",
+  )
+}
+
+/// Two processes that start at once with different code.
+fn raced(admin: Pool) -> Nil {
+  let pools = helped(admin, "raced")
+  let asker = pair.asker()
+  let done = process.new_subject()
+  let starts = fn(name) {
+    process.spawn(fn() {
+      let ended = linked(asker, pools, name, pair.news(asker, _))
+      process.send(done, #(name, result.replace(ended, Nil)))
+    })
+  }
+  list.each(list.repeat(Nil, 20), fn(_) {
+    installed.execute(pools.0, "DELETE FROM asker.folio_links")
+    starts("helper")
+    starts("other")
+    let assert Ok(one) = process.receive(done, 10_000)
+    let assert Ok(two) = process.receive(done, 10_000)
+    let assert [#(won, Ok(Nil)), #(_, Error(Invalid(_)))] = case one.1 {
+      Ok(Nil) -> [one, two]
+      Error(_) -> [two, one]
+    }
+    let assert [#("news", to)] = held_links(pools.0)
+    let assert True = to == "{" <> won <> ".answer} false"
+  })
+  io.println(
+    "postgres: of two processes that started at once with one outlet for two addresses, one was linked and the other refused, 20 times",
   )
 }

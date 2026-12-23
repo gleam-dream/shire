@@ -1,5 +1,6 @@
-//// Who hears an event. A subscription is a row in the sender's database, and
-//// these are the rules for it: they need no store, so both backends have them.
+//// What a sender's database holds of its links: who hears an event, and where an
+//// outlet goes. These are the rules for both. They need no store, so both
+//// backends have them.
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
@@ -136,4 +137,41 @@ fn refused(wish: Wish, why: String) -> Result(a, Fault) {
   Error(error.Invalid(
     "subscription of \"" <> wish.name <> "\" to " <> wish.event <> ": " <> why,
   ))
+}
+
+/// Where the messages of an outlet go, `billing.bill`, and whether it asks for an
+/// answer. Both stay as they were at its first use: what it has sent, and who
+/// still owes it an answer, belong to that address.
+pub type Fixed {
+  Fixed(address: String, asks: Bool)
+}
+
+/// Whether this is the outlet's first link. Another one than the first is refused.
+pub fn fix(
+  outlet: String,
+  before: Option(Fixed),
+  link: Fixed,
+) -> Result(Bool, Fault) {
+  case before {
+    None -> Ok(True)
+    Some(before) if before == link -> Ok(False)
+    Some(before) ->
+      Error(error.Invalid(
+        "link of outlet \""
+        <> outlet
+        <> "\": since its first use it is "
+        <> worded(before)
+        <> ", and this one is "
+        <> worded(link)
+        <> ". An outlet keeps its link for ever: declare a new outlet for this one, and take the old one out once nothing waits in it and every request has its answer",
+      ))
+  }
+}
+
+fn worded(link: Fixed) -> String {
+  case link.asks {
+    True -> "a request to "
+    False -> "a forward to "
+  }
+  <> link.address
 }

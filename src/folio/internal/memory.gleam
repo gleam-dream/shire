@@ -1,6 +1,6 @@
 import folio/error.{type Fault}
 import folio/internal/protocol as p
-import folio/internal/subscription.{type Subscription}
+import folio/internal/subscription.{type Fixed, type Subscription}
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -19,11 +19,12 @@ pub opaque type State {
     /// Empty, unless the store stands for a deployment on PostgreSQL.
     origin: String,
     subscriptions: List(Subscription),
+    outlets: Dict(String, Fixed),
   )
 }
 
 pub fn empty() -> State {
-  State(dict.new(), dict.new(), dict.new(), "", [])
+  State(dict.new(), dict.new(), dict.new(), "", [], dict.new())
 }
 
 /// The state of a deployment with this identity and these subscriptions.
@@ -45,6 +46,15 @@ pub fn subscribe(state: State, new: Subscription) -> State {
     [new, ..state.subscriptions]
     |> list.sort(fn(a, b) { string.compare(a.subscriber, b.subscriber) })
   State(..state, subscriptions:)
+}
+
+/// Where an outlet's messages go since its first use.
+pub fn outlet(state: State, name: String) -> Option(Fixed) {
+  option.from_result(dict.get(state.outlets, name))
+}
+
+pub fn fix_outlet(state: State, name: String, to: Fixed) -> State {
+  State(..state, outlets: dict.insert(state.outlets, name, to))
 }
 
 /// The queue with each item as `with` makes it, without those it gives none for.

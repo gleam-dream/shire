@@ -844,6 +844,20 @@ has stopped, take [the outlet out](#an-outlet-less).
 An import for that receiver would bring it all again, under new IDs. Do that only
 if its rule knows by a key of the domain what it has.
 
+### An outlet to another address
+
+The link of an outlet is for ever, as the name of a subscriber is: the address, and
+whether an answer comes back. Another one is refused at the start with `Invalid`,
+because the new address would not know what the old one has taken, and nobody would
+fetch the answers that the old one still owes. In the release that needs it:
+
+1. Declare a new outlet with a name that the context has not had, link it to the
+   new address, and publish there. The old outlet and its link stay.
+2. Take the [old one out](#an-outlet-less).
+
+A restored database may be from before the first link. Then the next start writes it
+again.
+
 ### An outlet less
 
 Take two releases:

@@ -142,7 +142,7 @@ fn run(pool: process.Name(pog.Message), seed: Int) -> List(String) {
 fn begin(pool: process.Name(pog.Message), random: Int) -> World {
   installed.execute(
     pool,
-    "TRUNCATE feed.posts, far.notes, feed.folio_subscriptions, "
+    "TRUNCATE feed.posts, far.notes, feed.folio_links, "
       <> string.join(
       list.flat_map(["feed", "far"], fn(context) {
         use table <- list.map(["pending", "journal", "instances", "obligations"])

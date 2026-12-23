@@ -2473,10 +2473,9 @@ pub fn next_leg(
 
 /// Who asks over this link, if it wants a reply: the queue's name for it.
 pub fn asker(link: Link, context: String, origin: String) -> Option(String) {
-  case link.route {
-    Some(Route(reply: Some(_), ..)) ->
-      Some(p.asker(context, origin, link.outlet.name))
-    _ -> None
+  case asks(link) {
+    True -> Some(p.asker(context, origin, link.outlet.name))
+    False -> None
   }
 }
 
@@ -2646,20 +2645,15 @@ pub fn link(
   link: Link,
   to: Store(Postgres),
 ) -> Result(Store(Postgres), Fault) {
-  let name = link.outlet.name
-  case departs(store, link) && arrives(to, link) && link.route != None {
-    False -> Error(error.Mismatch(name))
-    True -> {
-      use origin <- result.try(deployment(store))
-      use name <- result.try(case link.heard, link.route {
-        Some(heard), Some(route) ->
-          subscribe(store, name, heard, listener(to, route))
-        _, _ -> Ok(name)
-      })
+  case departs(store, link), hears(to, link) {
+    True, Ok(address) -> {
+      let name = queue(link)
       use <- bool.guard(
         dict.has_key(store.sinks, name),
         Error(error.Mismatch(name)),
       )
+      use origin <- result.try(deployment(store))
+      use _ <- result.try(keep(store, link, address))
       let asker = asker(link, store.program.schema.name, origin)
       // Runs as a receiver does, outside any transaction of `store`.
       let forward = fn(from, offer: Offer) {
@@ -2685,6 +2679,7 @@ pub fn link(
       let sinks = dict.insert(store.sinks, name, Sink(forward, lane))
       Ok(Store(..store, sinks:, returns:))
     }
+    _, _ -> Error(error.Mismatch(link.outlet.name))
   }
 }
 
@@ -2980,48 +2975,68 @@ fn subscriber_name(name: String) -> Result(Nil, Fault) {
   }
 }
 
-/// Find the subscription that a link is for, or begin it, and give its queue.
-/// Only the first start that names it writes: a turn that copies an event reads
-/// the table.
-fn subscribe(
+/// Hold a link to what the sender's database has of it, or write that: the
+/// subscription that it is for, or where its outlet goes. Only the first start
+/// that names it writes: a turn that copies an event reads the table.
+fn keep(
   store: Store(Postgres),
-  event: String,
-  heard: Heard,
-  listener: String,
-) -> Result(String, Fault) {
-  use wish <- result.try(wished(event, heard, listener))
-  use tx, now <- dated(store)
-  use all <- result.try(pg.subscriptions(tx, [event]))
-  use #(one, new) <- result.try(subscription.begin(all, wish, now))
-  case new {
-    True -> pg.subscribe(tx, one)
-    False -> Ok(Nil)
-  }
-  |> result.replace(subscription.queue(one))
-}
-
-/// The same in memory, for a link of which this store has the event.
-pub fn hear(
-  store: Store(Memory(db)),
   link: Link,
-  listener: String,
-) -> Result(Store(Memory(db)), Fault) {
-  case link.heard, departs(store, link), store.db {
-    Some(heard), True, Snapshot(state, clock, data) -> {
-      let event = link.outlet.name
-      use wish <- result.try(wished(event, heard, listener))
-      let all = mem.subscriptions(state, event)
-      use #(one, new) <- result.map(subscription.begin(all, wish, clock))
+  address: String,
+) -> Result(Nil, Fault) {
+  let name = link.outlet.name
+  case link.heard {
+    None -> {
+      let to = subscription.Fixed(address, asks(link))
+      use tx, now <- dated(store)
+      use before <- result.try(pg.outlet(tx, name))
+      use new <- result.try(subscription.fix(name, before, to))
       case new {
-        True -> {
-          let state = mem.subscribe(state, one)
-          Store(..store, db: Snapshot(state, clock, data))
-        }
-        False -> store
+        True -> pg.fix_outlet(tx, name, to, now)
+        False -> Ok(Nil)
       }
     }
-    _, _, _ -> Ok(store)
+    Some(heard) -> {
+      use wish <- result.try(wished(name, heard, address))
+      use tx, now <- dated(store)
+      use all <- result.try(pg.subscriptions(tx, [name]))
+      use #(one, new) <- result.try(subscription.begin(all, wish, now))
+      case new {
+        True -> pg.subscribe(tx, one)
+        False -> Ok(Nil)
+      }
+    }
   }
+}
+
+/// The same in memory, for a link that departs from this store.
+pub fn keep_in_memory(
+  store: Store(Memory(db)),
+  link: Link,
+  address: String,
+) -> Result(Store(Memory(db)), Fault) {
+  let assert Snapshot(state, clock, data) = store.db
+  let name = link.outlet.name
+  use <- bool.guard(!departs(store, link), Ok(store))
+  use state <- result.map(case link.heard {
+    None -> {
+      let to = subscription.Fixed(address, asks(link))
+      use new <- result.map(subscription.fix(name, mem.outlet(state, name), to))
+      case new {
+        True -> mem.fix_outlet(state, name, to)
+        False -> state
+      }
+    }
+    Some(heard) -> {
+      use wish <- result.try(wished(name, heard, address))
+      let all = mem.subscriptions(state, name)
+      use #(one, new) <- result.map(subscription.begin(all, wish, clock))
+      case new {
+        True -> mem.subscribe(state, one)
+        False -> state
+      }
+    }
+  })
+  Store(..store, db: Snapshot(state, clock, data))
 }
 
 /// Send a subscription's copies to the address of this link from now on.
@@ -3043,15 +3058,23 @@ pub fn retarget(
   }
 }
 
-/// The name of the listener at the end of a link, if it is this store's.
+/// The address at the end of a link, if it is this store's.
 pub fn hears(store: Store(mode), link: Link) -> Result(String, Nil) {
   case link.route {
-    Some(route) if link.heard != None ->
+    Some(route) ->
       case declares(store, route.to) {
         True -> Ok(listener(store, route))
         False -> Error(Nil)
       }
-    _ -> Error(Nil)
+    None -> Error(Nil)
+  }
+}
+
+/// Whether what comes of a message goes back to the sender.
+fn asks(link: Link) -> Bool {
+  case link.route {
+    Some(Route(reply: Some(_), ..)) -> True
+    _ -> False
   }
 }
 
