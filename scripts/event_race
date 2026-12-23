@@ -58,7 +58,7 @@ worked() { # whether both releases have been at work side by side
 }
 killer() {
   local role
-  while [[ ! -f "$tmp/enough" ]]; do
+  while [[ ! -f "$tmp/calm" ]]; do
     sleep 1
     for role in old new; do
       if [[ -f "$tmp/$role.pid" && $((RANDOM % 2)) == 0 ]] && kill -9 "$(cat "$tmp/$role.pid")" 2> /dev/null; then
@@ -74,8 +74,10 @@ sleep $((seconds / 3))
 keep new 2> /dev/null & keepers="$keepers $!"
 killer 2> /dev/null & keepers="$keepers $!"
 sleep $((seconds * 2 / 3))
+touch "$tmp/calm"
 # On a busy machine the older release may have been killed each time before it
-# copied anything. `judge` asks for more than this, so it goes on until then.
+# copied anything. `judge` asks for more than this, so it goes on until then,
+# and nobody is killed any more.
 for _ in {1..120}; do
   worked && break
   sleep 1

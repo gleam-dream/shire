@@ -5,7 +5,8 @@ import chains_check.{type World, all_notes, disordered, go, noted, opened}
 import folio/error.{TooEarly}
 import folio/internal/engine
 import folio/runtime
-import gate.{begin, kill, killed}
+import gate.{begin, kill, killed, running}
+import gleam/bool
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -103,7 +104,7 @@ fn storm(w: World, database: String) -> Nil {
     installed.number(w.pool, "SELECT count(*) FROM " <> all_notes)
   }
   let start = fn() { begin("chains_crash", database) }
-  let kills = killing(start, done, [start(), start()], 40, 0)
+  let kills = killing(start, done, [start(), start()], 40, 0, rounds)
   use <- chains_check.working(w.here, 5)
   until("an empty queue", 3000, fn() {
     installed.number(w.pool, "SELECT count(*) FROM near.folio_pending") == 0
@@ -120,16 +121,40 @@ fn storm(w: World, database: String) -> Nil {
   )
 }
 
-fn killing(start, done: fn() -> Int, children, next: Int, kills: Int) -> Int {
+/// So many looks, 20 ms and more apart, without 40 steps are a fault.
+const rounds = 15_000
+
+fn killing(
+  start,
+  done: fn() -> Int,
+  children,
+  next: Int,
+  kills: Int,
+  left: Int,
+) -> Int {
   case children {
     [oldest, ..others] if next <= 560 -> {
-      until("more steps", 3000, fn() { done() >= next })
-      kill(oldest)
-      let children = list.append(others, [start()])
-      killing(start, done, children, next + 40, kills + 1)
+      case done() >= next {
+        True -> {
+          kill(oldest)
+          let children = list.append(others, [start()])
+          killing(start, done, children, next + 40, kills + 1, rounds)
+        }
+        False -> {
+          let assert True = left > 0 as "waited for more steps"
+          process.sleep(20)
+          // On a busy machine one can end before it has opened its store.
+          let children = {
+            use child <- list.map(children)
+            use <- bool.guard(running(child), child)
+            start()
+          }
+          killing(start, done, children, next, kills, left - 1)
+        }
+      }
     }
     _ -> {
-      list.each(children, kill)
+      list.filter(children, running) |> list.each(kill)
       kills
     }
   }

@@ -90,6 +90,10 @@ fn child(module: String, name: String, value: String) -> Child
 @external(erlang, "folio_test_ffi", "kill")
 pub fn kill(child: Child) -> Nil
 
+/// Whether it has not ended by itself, as one does whose store cannot be opened.
+@external(erlang, "folio_test_ffi", "running")
+pub fn running(child: Child) -> Bool
+
 /// Run a program until it is about to write each of these rows, by table and
 /// queue. Then do `beside`, and end the program with `kill -9`.
 pub fn killed(
