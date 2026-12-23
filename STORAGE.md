@@ -1072,7 +1072,8 @@ release. Raise the revision here too.
 
 The type becomes `codec.Revision(old, new)`: old text decodes as `Previous(_)`,
 new text is `Current(_)`, and every caller has to say which it means. It is one
-step: there is no third form.
+step: there is no third form. Nor can `next` take a new case later: a text that
+was written as `Current` would not be read any more.
 
 `formats` and `replies` in `examples/src/` change each format on its own:
 
@@ -1081,9 +1082,9 @@ step: there is no third form.
 | Command, answer or refusal, with a new case | its old outcome | delivered |
 | Command, or the payload of a case, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome, if it is sent as `Previous` | delivered |
 | Command, never wrapped | `ReusedId` | `Corrupt`, paused at the third failure |
-| Answer or refusal, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome, as `Previous` | not affected |
-| Answer or refusal, and the old text does not read | `Corrupt` | not affected |
-| Answer or refusal, and **the old text reads as something else** | **a wrong answer, undetected** | not affected |
+| Answer or refusal, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome, as `Previous` | delivered |
+| Answer or refusal, and the old text does not read | `Corrupt` | a late reply: `Corrupt`, paused at the third failure |
+| Answer or refusal, and **the old text reads as something else** | **a wrong answer, undetected** | a late reply: **a wrong answer, undetected** |
 | Key | `ReusedId` | delivered to a new instance; the old one's deadline is neither replaced nor cancelled |
 
 - **For a command that was never wrapped and is no list of cases**, write a
@@ -1092,6 +1093,9 @@ step: there is no third form.
   must come back byte for byte.
 - **Treat a key's format as permanent.** To change it, let every deadline run
   out first.
+- **A late reply waits with the answer's text in it.** `runtime.compare` does not
+  look at it. Let the replies drain before a release that changes how an answer
+  or a refusal is written without `codec.initial`.
 - **What the second column says of a command and of a key is for callers.** A
   message that comes again over a link has its old outcome there too, because it is
   known by the text that its sender published. What it says of an answer holds

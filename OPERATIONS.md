@@ -1109,7 +1109,8 @@ answer. An answer whose request is still being delivered waits for that, and
 
 An outlet's item paused as `rejected erased` is a request that was sent again,
 by a restored database for example, after the other context had erased it. It ran
-nothing there, and the answer is gone. Erase the person here too: delete the
+nothing there, and the other context's answer is gone. This one may have it: a
+node can stop between the answer and the record of the delivery. Erase the person here too: delete the
 item's row, and call `runtime.erase`.
 
 `unread` names the workflows with a command that `about` could not read. The
@@ -1233,7 +1234,9 @@ many rather than too few.
 - **`ReusedId`**, from `send_again`, or `rejected reused id` as the reason of a paused reply: the
   request was decided again and came to another answer than the one that the
   asker already has. The two contexts disagree now, and a person has to decide
-  which one to correct, with a new command.
+  which one to correct, with a new command. If a release has changed the answer's
+  codec with `codec.upgrade` since, compare the two first: it can be the same
+  answer, now written as `Current`.
 
 #### A sender of events
 
