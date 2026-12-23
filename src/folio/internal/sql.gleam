@@ -77,7 +77,8 @@ pub type Pace {
     begin: Int,
     /// What an attempt that began in time may take beyond that.
     finish: Int,
-    /// How many attempts may be lost to contention.
+    /// How many attempts may be lost to contention. One that waited in vain
+    /// for a lock counts as two.
     attempts: Option(Int),
   )
 }
@@ -88,11 +89,13 @@ pub fn within(ms: Int) -> Pace {
 }
 
 /// A worker's. The item keeps a lane from the others, and the queue offers it
-/// again, so it gives up on contention early: after five attempts, as
-/// many as an item had before calls had a limit, or when 5 s have passed
-/// before one could begin. An attempt that has begun keeps its own 5 s, for a
-/// turn that is slow. `blocked_page` measures how long other items wait.
-pub const worker = Pace(5000, turn_ms, Some(5))
+/// again, so it gives up on contention early: after ten attempts, or five that
+/// waited for a lock, or when 5 s have passed before one could begin. An
+/// attempt that has begun keeps its own 5 s, for a turn that is slow.
+/// `blocked_page` measures how long other items wait. With five attempts for
+/// every conflict a context that is merely busy postponed so many items that no
+/// instance of `lanes` kept its order.
+pub const worker = Pace(5000, turn_ms, Some(10))
 
 /// Where a call's transactions run, and when it gives up, as times of
 /// `clock`: everything has ended by `until`, and nothing is waited for and
@@ -420,8 +423,21 @@ fn retry(
   case ended {
     Done(result) -> result
     Broken -> retry(Call(..call, marked: True), tried, run)
-    Contended(_) | Lost if call.attempts == Some(tried) -> Error(error.Busy)
-    Contended(_) | Lost -> {
+    // It waited for the lock as long as many others take in all.
+    Contended(Lock) -> again(call, tried + 1, run)
+    Contended(_) | Lost -> again(call, tried, run)
+  }
+}
+
+/// The next attempt after `tried`, if the call has one left.
+fn again(
+  call: Call,
+  tried: Int,
+  run: fn(Call, Bool) -> Attempt(a),
+) -> Result(a, Fault) {
+  case call.attempts {
+    Some(most) if tried >= most -> Error(error.Busy)
+    _ -> {
       let pause = int.random(2 + int.min(tried * tried, 100))
       process.sleep(int.min(pause, left(call.begin)))
       case left(call.begin) {

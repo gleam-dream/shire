@@ -375,12 +375,12 @@ fn ended(pool, look: pog.Connection) -> Nil {
     codec.encode(codec.pair(codec.text, codec.integer), #("item", 1))
   s.sql(look, "INSERT INTO bank.folio_pending (id, due, machine, command)
       VALUES ('work:item', 0, 'credit', '" <> command <> "')")
-  let #(store, _) = slow(7)
+  let #(store, _) = slow(12)
   let assert Ok(run) = runtime.start(store, duration.milliseconds(10))
   s.until(
-    fn() { s.scalar(look, "SELECT last_value FROM public.tries") > 5 },
+    fn() { s.scalar(look, "SELECT last_value FROM public.tries") > 10 },
     20_000,
-    "five attempts of the worker",
+    "ten attempts of the worker",
   )
   let assert 0 =
     s.scalar(look, "SELECT failures::bigint FROM bank.folio_pending")
@@ -392,6 +392,6 @@ fn ended(pool, look: pog.Connection) -> Nil {
   let assert Ok(_) = runtime.stop(run.data)
   let assert 1 = balance(look, "item")
   io.println(
-    "Vanished: a living host whose session PostgreSQL ended ran its turn again, or was Busy; an item was delivered after seven such ends, without a failure counted",
+    "Vanished: a living host whose session PostgreSQL ended ran its turn again, or was Busy; an item was delivered after twelve such ends, without a failure counted",
   )
 }

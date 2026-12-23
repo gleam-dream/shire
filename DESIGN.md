@@ -237,11 +237,13 @@ the limit is not interrupted, and its turn does not commit.
 
 Two kinds of call have another rule:
 
-- **A worker** gives up on contention after five attempts, and begins none after
-  5 seconds. An item that kept trying for 10 seconds would hold one of the
-  worker's 16 lanes for as long. The queue offers the item again anyway.
+- **A worker** gives up on contention after ten attempts, and begins none after
+  5 seconds. An attempt that waited in vain for a lock counts as two, because it
+  takes most of a second and the others a few milliseconds. An item that kept
+  trying for 10 seconds would hold one of the worker's 16 lanes for as long. The
+  queue offers the item again anyway.
 - **A turn over a link** has what is left of the delivery that it is part of,
-  and the worker's five attempts if a worker delivers. It ends a little before
+  and the worker's attempts if a worker delivers. It ends a little before
   the delivery does, so that its answer still arrives.
 
 pog has no limit for the wait for a connection. Folio takes one from the pool of

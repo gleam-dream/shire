@@ -52,7 +52,7 @@ pub fn run(pool: Pool) -> Nil {
   )
   limits(pool)
   io.println(
-    "postgres: a call that was over before the turn had run again was Busy and left nothing, and running again took none of a worker's five attempts",
+    "postgres: a call that was over before the turn had run again was Busy and left nothing, and running again took none of a worker's ten attempts",
   )
   events(pool)
   io.println(
@@ -375,7 +375,7 @@ fn limits(pool: Pool) -> Nil {
       sql.call(
         pog.named_connection(pool),
         schema,
-        sql.Pace(begin, 5000, Some(5)),
+        sql.Pace(..sql.worker, begin:),
         meter.new(False),
       )
     let ended =
@@ -391,16 +391,26 @@ fn limits(pool: Pool) -> Nil {
       process.sleep(150)
       sql.undo(tx)
     })
-  // Five attempts are lost to contention, and one more was the broken one.
-  let assert #(Error(error.Busy), 6) =
+  // Ten attempts are lost to contention, and one more was the broken one.
+  let assert #(Error(error.Busy), 11) =
     worker(5000, fn(tx, n) {
       case n {
         3 -> sql.undo(tx)
         _ -> sql.contend(sql.Serialization)
       }
     })
-  let assert #(Error(error.Busy), 5) =
+  let assert #(Error(error.Busy), 10) =
     worker(5000, fn(_, _) { sql.contend(sql.Serialization) })
+  // One that waited for a lock counts as two, also as the last one.
+  let assert #(Error(error.Busy), 5) =
+    worker(5000, fn(_, _) { sql.contend(sql.Lock) })
+  let assert #(Error(error.Busy), 6) =
+    worker(5000, fn(_, n) {
+      case n {
+        1 -> sql.contend(sql.Serialization)
+        _ -> sql.contend(sql.Lock)
+      }
+    })
   Nil
 }
 

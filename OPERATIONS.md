@@ -471,8 +471,9 @@ Before calls had a limit, one was measured at 28 seconds until its `Busy`.
 A shorter limit makes `Busy` more frequent under load, and `Uncertain` if COMMIT
 is slow.
 
-A worker does not use this limit. It postpones an item after five attempts that
-met contention, or when none could begin within 5 seconds. Other instances go on
+A worker does not use this limit. It postpones an item after ten attempts that
+met contention, five if they waited for a lock, or when none could begin within
+5 seconds. Other instances go on
 meanwhile, as long as one of the loop's 16 lanes is free. With one item in the
 way, unrelated items of that loop came late by, in ms:
 

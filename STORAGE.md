@@ -306,7 +306,7 @@ Ok(_) ->
 - **The refusal says only what `load` read.** A `reopen` that forgets the total
   answers `OverLimit(0, 300)`.
 - **It is one more run, not contention.** It has what is left of the call's
-  limit and takes none of a worker's five attempts. If the limit is over before
+  limit and takes none of a worker's ten attempts. If the limit is over before
   it begins, the answer is `Busy`, and nothing was recorded.
 - **The receipt names the constraint**, for `replay` and `compare`, which ask no
   table. Its [event](OPERATIONS.md#monitoring) ends with `RefusedBy(name)`.

@@ -959,8 +959,8 @@ fn start_worker(
 ///
 /// The worker does not use the limit that `within` gave the store. An item
 /// that meets contention keeps a lane from the others, so the worker postpones it
-/// after five attempts, or when none could begin within 5 s. A turn that has
-/// begun may take its own 5 s.
+/// after ten attempts, five if they waited for a lock, or when none could begin
+/// within 5 s. A turn that has begun may take its own 5 s.
 ///
 /// To see what the worker does, give it a store that is `observed`.
 ///

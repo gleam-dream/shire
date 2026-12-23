@@ -24,7 +24,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Both stores agree | `folio/conformance` in `billing.gleam` (`examples/src/`) and both consumers; `check.gleam`, `crew_check`, `lines_check`, `delivery_check` | The same commands leave equal receipts, rows and queued work after each step: 1,400 of billing's schedules, 52 of the ledger, 41 of orders and inventory. The other scenarios give the same outcomes and audits. |
 | The comparison itself | `test/conformance_check.gleam` | It finds two columns swapped in `save`, a fact that `load` forgets, a NULL read as 0, a list in another order and a write that touches no row, each at the first step that shows it. It stops at a difference that was not stated, and at a stated one that did not occur. |
 | Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, a circle of row locks between two turns, and statements that would end the transaction or change the session. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
-| A constraint as a refusal | `test/constraint_test.gleam`, `constraint_check.gleam` | A named constraint refuses, with one receipt on both stores, and replays from it. One that is not named, a deferred one and one that `load` breaks stay faults. The second run sees a new snapshot, keeps to the call's limit, and takes none of a worker's five attempts. A delivery that ends so is consumed, also over a link. |
+| A constraint as a refusal | `test/constraint_test.gleam`, `constraint_check.gleam` | A named constraint refuses, with one receipt on both stores, and replays from it. One that is not named, a deferred one and one that `load` breaks stay faults. The second run sees a new snapshot, keeps to the call's limit, and takes none of a worker's ten attempts. A delivery that ends so is consumed, also over a link. |
 | Integers | `test/integer_check.gleam` | Both ends of `int8`, `int4` and `int2` are stored exactly, and one past each is refused. `open` refuses a pool without the check. |
 | Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`, and one that cannot be read is `Corrupt`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. The comparison names the same turns, and decides none of another number of the rules. |
 | Simulation | `roster.gleam`, `handoff.gleam` in `examples/src/`; `ledger_memory`, `reservations_memory` in the consumers | 1,000 explored schedules keep someone on duty and run again to the same trace, and 100 pay every award once. The consumers' rules hold in 300 schedules each, and in 500 of orders and inventory together. In all but `handoff` and the inventory alone a wrong port or decision, planted on purpose, is found. |
@@ -347,6 +347,13 @@ used too:
 | A conflict in every attempt | 16 / 29 (25–63) / 52 | 15 / 25 (20–26) / 29 |
 | Attempts of 1 s that end in a conflict | 2,108 / 4,812 (4,780–4,933) / 5,060 | 15 / 24 (22–28) / 26 |
 | A turn of 4 s that first ends in a conflict | 3,549 / 7,612 (7,597–7,624) / 8,024 | 15 / 24 (22–44) / 38 |
+
+These runs gave an item five attempts. A context keeps more places open than it
+did then, so its turns meet more conflicts, and five were too few: of the 480
+items of `examples/src/lanes.gleam` 19 to 46 were postponed in 17 runs, and in
+15 of them no instance was without one. Ten attempts postponed none to two in
+six runs. One run each of `blocked_page` with five and with ten attempts had the
+same p95, 22 to 24 ms.
 
 The most of all nine runs after was 183 ms. In them no unrelated item lost more
 than one attempt.
