@@ -10,12 +10,16 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 
+/// `ways` is one function that gives both, so a codec made of others holds each
+/// of them once. Two functions would hold it twice. A copy for another process
+/// keeps no sharing, so it would double with each codec around another one.
 pub opaque type Codec(a) {
-  Codec(
-    format: String,
-    encode: fn(a) -> Written,
-    decode: fn(String) -> Result(a, Nil),
-  )
+  Codec(format: String, ways: fn() -> Ways(a))
+}
+
+/// To text and back.
+pub type Ways(a) {
+  Ways(encode: fn(a) -> Written, decode: fn(String) -> Result(a, Nil))
 }
 
 /// A value's text, and whether PostgreSQL could store every text in it. A
@@ -34,31 +38,46 @@ pub fn new(
   encode: fn(a) -> String,
   decode: fn(String) -> Result(a, Nil),
 ) -> Codec(a) {
-  Codec(format, fn(value) { written(encode(value)) }, decode)
+  Codec(format, fn() { Ways(fn(value) { written(encode(value)) }, decode) })
 }
 
-/// A codec made of others.
-pub fn compound(
-  format: String,
-  encode: fn(a) -> Written,
-  decode: fn(String) -> Result(a, Nil),
-) -> Codec(a) {
-  Codec(format, encode, decode)
+/// A codec made of others, which `ways` holds.
+pub fn compound(format: String, ways: fn() -> Ways(a)) -> Codec(a) {
+  Codec(format, ways)
 }
 
 // The scalar codecs are constants, so they are defined where the
 // constructor is.
 
-pub const text = Codec("text", written, Ok)
+pub const text = Codec("text", text_ways)
 
-pub const integer = Codec("integer", encode_integer, int.parse)
+pub const integer = Codec("integer", integer_ways)
 
-pub const unit = Codec("unit", encode_unit, decode_unit)
+pub const unit = Codec("unit", unit_ways)
 
-pub const boolean = Codec("boolean", encode_bool, decode_bool)
+pub const boolean = Codec("boolean", boolean_ways)
 
-pub const timestamp =
-  Codec("timestamp", encode_timestamp, timestamp.parse_rfc3339)
+pub const timestamp = Codec("timestamp", timestamp_ways)
+
+fn text_ways() -> Ways(String) {
+  Ways(written, Ok)
+}
+
+fn integer_ways() -> Ways(Int) {
+  Ways(encode_integer, int.parse)
+}
+
+fn unit_ways() -> Ways(Nil) {
+  Ways(encode_unit, decode_unit)
+}
+
+fn boolean_ways() -> Ways(Bool) {
+  Ways(encode_bool, decode_bool)
+}
+
+fn timestamp_ways() -> Ways(Timestamp) {
+  Ways(encode_timestamp, timestamp.parse_rfc3339)
+}
 
 fn encode_timestamp(value: Timestamp) -> Written {
   written(timestamp.to_rfc3339(value, duration.seconds(0)))
@@ -101,20 +120,21 @@ pub fn format(codec: Codec(a)) -> String {
 /// The codec's own encoding, unchecked. Use `verified` for anything that
 /// is written.
 pub fn encode(codec: Codec(a), value: a) -> Written {
-  codec.encode(value)
+  codec.ways().encode(value)
 }
 
 /// The codec's own decoding, which may accept more than one spelling. Use
 /// `canonical` for anything read back from storage.
 pub fn decode(codec: Codec(a), text: String) -> Result(a, Nil) {
-  codec.decode(text)
+  codec.ways().decode(text)
 }
 
 /// The encoding of a value that decodes back to the same value and holds no
 /// NUL at any depth, the only encoding the engine writes.
 pub fn verified(codec: Codec(a), value: a) -> Result(String, Nil) {
-  let Written(text, storable) = codec.encode(value)
-  case storable && codec.decode(text) == Ok(value) {
+  let ways = codec.ways()
+  let Written(text, storable) = ways.encode(value)
+  case storable && ways.decode(text) == Ok(value) {
     True -> Ok(text)
     False -> Error(Nil)
   }
@@ -123,8 +143,9 @@ pub fn verified(codec: Codec(a), value: a) -> Result(String, Nil) {
 /// The value of a text that is its canonical encoding: it decodes, and the
 /// value encodes back to the same text.
 pub fn canonical(codec: Codec(a), text: String) -> Result(a, Nil) {
-  use value <- result.try(codec.decode(text))
-  case codec.encode(value).text == text {
+  let ways = codec.ways()
+  use value <- result.try(ways.decode(text))
+  case ways.encode(value).text == text {
     True -> Ok(value)
     False -> Error(Nil)
   }

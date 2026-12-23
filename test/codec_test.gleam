@@ -341,3 +341,58 @@ pub fn upgraded_format_test() {
   assert codec.encode(upgraded, codec.Previous("x")) == Ok(old)
   assert codec.decode(upgraded, old) == Ok(codec.Previous("x"))
 }
+
+/// The words that a term has in another process. A copy keeps no sharing.
+@external(erlang, "erts_debug", "flat_size")
+fn copied(term: a) -> Int
+
+/// That size after so many steps around a codec.
+fn around(steps: Int, step: fn(Codec(String)) -> Codec(String)) -> Int {
+  let c = {
+    use c, _ <- list.fold(list.repeat(Nil, steps), codec.text)
+    step(c)
+  }
+  copied(c)
+}
+
+fn back(
+  codec: Codec(a),
+  into: fn(String) -> a,
+  from: fn(a) -> Result(String, Nil),
+) -> Codec(String) {
+  codec.map(codec, format: "back", into:, from:)
+}
+
+/// A worker gives its store, and so every codec in it, to each process that it
+/// starts. A codec that kept a part twice would double with each step.
+pub fn a_codec_holds_its_parts_once_test() {
+  let first = fn(pair: #(String, String)) { Ok(pair.0) }
+  let steps = [
+    fn(c) { back(codec.pair(c, codec.text), fn(s) { #(s, s) }, first) },
+    fn(c) { back(codec.pair(codec.text, c), fn(s) { #(s, s) }, first) },
+    fn(c) { back(codec.list(c), fn(s) { [s] }, list.first) },
+    fn(c) { back(codec.option(c), Some, option.to_result(_, Nil)) },
+    codec.initial("f", _),
+    fn(c) {
+      use _ <- back(codec.upgrade("f", c, codec.text), codec.Previous)
+      Error(Nil)
+    },
+    fn(c) {
+      use _ <- back(codec.upgrade("f", codec.text, c), codec.Current)
+      Error(Nil)
+    },
+  ]
+  list.each(steps, fn(step) {
+    assert around(10, step) < 3 * around(5, step)
+  })
+}
+
+/// The caller's encoder and the list of its cases both name the variants, so a
+/// custom type inside another one is there twice, and no more than that.
+pub fn a_variant_is_held_twice_test() {
+  let step = fn(c) {
+    let it = codec.variant("it", c, fn(s) { s })
+    codec.variants([codec.case_of(it)], codec.tag(it, _))
+  }
+  assert around(8, step) < 12 * around(5, step)
+}

@@ -11,7 +11,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
-import shire/internal/coding.{type Written, Written}
+import shire/internal/coding.{type Written, Ways, Written}
 
 pub type Codec(a) =
   coding.Codec(a)
@@ -51,8 +51,10 @@ pub fn map(
   into into: fn(b) -> a,
   from from: fn(a) -> Result(b, Nil),
 ) -> Codec(b) {
-  coding.compound(format, fn(b) { coding.encode(codec, into(b)) }, fn(s) {
-    result.try(coding.decode(codec, s), from)
+  coding.compound(format, fn() {
+    Ways(fn(b) { coding.encode(codec, into(b)) }, fn(s) {
+      result.try(coding.decode(codec, s), from)
+    })
   })
 }
 
@@ -77,14 +79,18 @@ pub fn decode(codec: Codec(a), text: String) -> Result(a, Nil) {
 pub fn pair(a: Codec(a), b: Codec(b)) -> Codec(#(a, b)) {
   coding.compound(
     "pair." <> coding.pack(coding.format(a), coding.format(b)),
-    fn(value: #(a, b)) {
-      coding.join(coding.encode(a, value.0), coding.encode(b, value.1))
-    },
-    fn(s) {
-      use #(x, y) <- result.try(coding.unpack(s))
-      use x <- result.try(coding.decode(a, x))
-      use y <- result.map(coding.decode(b, y))
-      #(x, y)
+    fn() {
+      Ways(
+        fn(value: #(a, b)) {
+          coding.join(coding.encode(a, value.0), coding.encode(b, value.1))
+        },
+        fn(s) {
+          use #(x, y) <- result.try(coding.unpack(s))
+          use x <- result.try(coding.decode(a, x))
+          use y <- result.map(coding.decode(b, y))
+          #(x, y)
+        },
+      )
     },
   )
 }
@@ -117,49 +123,51 @@ pub fn enum(cases: List(#(String, a))) -> Codec(a) {
 /// is `.` and `["a", "b"]` with `text` is `YQ.Yg.`. An element its codec
 /// cannot round-trip makes the whole list fail to round-trip.
 pub fn list(item: Codec(a)) -> Codec(List(a)) {
-  coding.compound(
-    "list." <> coding.format(item),
-    fn(values) {
-      let items = list.map(values, coding.encode(item, _))
-      Written(
-        string.concat(list.map(items, fn(w) { coding.part(w.text) <> "." })),
-        list.all(items, fn(w) { w.storable }),
-      )
-    },
-    fn(s) {
-      let parts = string.split(s, ".")
-      case list.reverse(parts) {
-        ["", ..elements] ->
-          list.try_map(list.reverse(elements), fn(element) {
-            use text <- result.try(coding.parse(element))
-            coding.decode(item, text)
-          })
-        _ -> Error(Nil)
-      }
-    },
-  )
+  coding.compound("list." <> coding.format(item), fn() {
+    Ways(
+      fn(values) {
+        let items = list.map(values, coding.encode(item, _))
+        Written(
+          string.concat(list.map(items, fn(w) { coding.part(w.text) <> "." })),
+          list.all(items, fn(w) { w.storable }),
+        )
+      },
+      fn(s) {
+        let parts = string.split(s, ".")
+        case list.reverse(parts) {
+          ["", ..elements] ->
+            list.try_map(list.reverse(elements), fn(element) {
+              use text <- result.try(coding.parse(element))
+              coding.decode(item, text)
+            })
+          _ -> Error(Nil)
+        }
+      },
+    )
+  })
 }
 
 /// An optional value. The format is `option.<item format>`. `None` is
 /// written `none` and `Some(x)` is written `some.` followed by the item's
 /// own encoding of `x`.
 pub fn option(item: Codec(a)) -> Codec(Option(a)) {
-  coding.compound(
-    "option." <> coding.format(item),
-    fn(value) {
-      case value {
-        None -> coding.written("none")
-        Some(x) -> prefixed("some.", coding.encode(item, x))
-      }
-    },
-    fn(s) {
-      case s {
-        "none" -> Ok(None)
-        "some." <> body -> result.map(coding.decode(item, body), Some)
-        _ -> Error(Nil)
-      }
-    },
-  )
+  coding.compound("option." <> coding.format(item), fn() {
+    Ways(
+      fn(value) {
+        case value {
+          None -> coding.written("none")
+          Some(x) -> prefixed("some.", coding.encode(item, x))
+        }
+      },
+      fn(s) {
+        case s {
+          "none" -> Ok(None)
+          "some." <> body -> result.map(coding.decode(item, body), Some)
+          _ -> Error(Nil)
+        }
+      },
+    )
+  })
 }
 
 fn prefixed(prefix: String, body: Written) -> Written {
@@ -228,28 +236,29 @@ pub fn variants(cases: List(Case(a)), encode: fn(a) -> Tagged(a)) -> Codec(a) {
     json.array(cases, fn(c) {
       json.preprocessed_array([json.string(c.tag), json.string(c.format)])
     })
-  coding.compound(
-    "variants." <> json.to_string(described),
-    fn(value) {
-      let Tagged(tag, body) = encode(value)
-      case list.any(cases, fn(c) { c.tag == tag }) {
-        False -> coding.written(unlisted)
-        True if body.text == "" -> coding.written(tag)
-        True -> prefixed(tag <> ".", body)
-      }
-    },
-    fn(s) {
-      // An empty payload is written without the separator, so `tag.` is
-      // not a second spelling of `tag`.
-      use #(tag, body) <- result.try(case coding.split_once(s) {
-        Ok(#(_, "")) -> Error(Nil)
-        Ok(split) -> Ok(split)
-        Error(Nil) -> Ok(#(s, ""))
-      })
-      use c <- result.try(list.find(cases, fn(c) { c.tag == tag }))
-      c.decode(body)
-    },
-  )
+  coding.compound("variants." <> json.to_string(described), fn() {
+    Ways(
+      fn(value) {
+        let Tagged(tag, body) = encode(value)
+        case list.any(cases, fn(c) { c.tag == tag }) {
+          False -> coding.written(unlisted)
+          True if body.text == "" -> coding.written(tag)
+          True -> prefixed(tag <> ".", body)
+        }
+      },
+      fn(s) {
+        // An empty payload is written without the separator, so `tag.` is
+        // not a second spelling of `tag`.
+        use #(tag, body) <- result.try(case coding.split_once(s) {
+          Ok(#(_, "")) -> Error(Nil)
+          Ok(split) -> Ok(split)
+          Error(Nil) -> Ok(#(s, ""))
+        })
+        use c <- result.try(list.find(cases, fn(c) { c.tag == tag }))
+        c.decode(body)
+      },
+    )
+  })
 }
 
 /// A command, answer or refusal in the form it was written in. To send an old
@@ -265,16 +274,14 @@ pub type Revision(a, b) {
 /// more cases, each time under a new `context.revision`; any other change of the
 /// codec leaves old text unread, and is for `upgrade`.
 pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
-  coding.compound(
-    "revision." <> coding.pack(family, coding.format(old)),
-    fn(a) { prefixed("1.", coding.encode(old, a)) },
-    fn(s) {
+  coding.compound("revision." <> coding.pack(family, coding.format(old)), fn() {
+    Ways(fn(a) { prefixed("1.", coding.encode(old, a)) }, fn(s) {
       case s {
         "1." <> body -> coding.decode(old, body)
         _ -> Error(Nil)
       }
-    },
-  )
+    })
+  })
 }
 
 /// The next form beside the first, for a text that a new case in `variants`
@@ -287,32 +294,33 @@ pub fn upgrade(
   next: Codec(b),
 ) -> Codec(Revision(a, b)) {
   let first = initial(family, old)
-  coding.compound(
-    coding.pack(coding.format(first), coding.format(next)),
-    fn(v) {
-      case v {
-        Previous(a) -> coding.encode(first, a)
-        Current(b) ->
-          prefixed(
-            "2.",
-            coding.join(
-              coding.written(coding.format(next)),
-              coding.encode(next, b),
-            ),
-          )
-      }
-    },
-    fn(s) {
-      case s {
-        "2." <> packed -> {
-          use #(format, body) <- result.try(coding.unpack(packed))
-          case format == coding.format(next) {
-            True -> result.map(coding.decode(next, body), Current)
-            False -> Error(Nil)
-          }
+  coding.compound(coding.pack(coding.format(first), coding.format(next)), fn() {
+    Ways(
+      fn(v) {
+        case v {
+          Previous(a) -> coding.encode(first, a)
+          Current(b) ->
+            prefixed(
+              "2.",
+              coding.join(
+                coding.written(coding.format(next)),
+                coding.encode(next, b),
+              ),
+            )
         }
-        _ -> result.map(coding.decode(first, s), Previous)
-      }
-    },
-  )
+      },
+      fn(s) {
+        case s {
+          "2." <> packed -> {
+            use #(format, body) <- result.try(coding.unpack(packed))
+            case format == coding.format(next) {
+              True -> result.map(coding.decode(next, body), Current)
+              False -> Error(Nil)
+            }
+          }
+          _ -> result.map(coding.decode(first, s), Previous)
+        }
+      },
+    )
+  })
 }
