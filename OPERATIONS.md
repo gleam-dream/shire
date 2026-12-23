@@ -380,12 +380,12 @@ met contention, five if they waited for a lock, or when none could begin within
 meanwhile, as long as one of the loop's 16 lanes is free. With one item in the
 way, unrelated items of that loop came late by, in ms:
 
-| In the way | One page after the other: p95, most | Now: p95, most |
+| In the way | p95 | Most |
 | --- | ---: | ---: |
-| A lock held on its row | 3,678, 3,812 | 23, 26 |
-| A conflict in every attempt | 29, 52 | 25, 29 |
-| Attempts of 1 s that end in a conflict | 4,812, 5,060 | 24, 26 |
-| Attempts of 4 s, of which the first ends in a conflict | 7,612, 8,024 | 24, 38 |
+| A lock held on its row | 23 | 26 |
+| A conflict in every attempt | 25 | 29 |
+| Attempts of 1 s that end in a conflict | 24 | 26 |
+| Attempts of 4 s, of which the first ends in a conflict | 24 | 38 |
 
 (`examples/src/blocked_page.gleam`, one item due every 50 ms and a poll of 20 ms;
 [what was run](RESULTS.md#beside-one-slow-item).) 16 slow instances at once still

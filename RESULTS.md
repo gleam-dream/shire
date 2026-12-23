@@ -133,9 +133,10 @@ A worker's item is the time to deliver 400 due items, divided by 400.
 | Is not running | 619 | 613 | 978 |
 | Control: takes 5 ms in the caller | 6,182 | 6,616 | |
 
-Since free lanes take new work, a worker's item without an observer takes 632 us
-(526–897) instead of 1,294 (1,053–1,611): ten runs of each version by turns, at a
-load average of 12 to 159. Turns and deliveries by hand took the same in both.
+Because free lanes take new work, a worker's item without an observer takes 632 us
+(526–897). It takes 1,294 (1,053–1,611) if one page follows the other: ten runs of
+each by turns, at a load average of 12 to 159. Turns and deliveries by hand took
+the same in both.
 
 ### Mixed load
 
@@ -299,10 +300,11 @@ and 5% with the ID alone, whose p95 was 1.6 ms (1.5–3.7).
 
 A second node offers commands at a fixed rate for 5 s, with a worker beside them
 whose items go to another context. The generator is no part of this repository.
-Before and since [places are kept while they bring more than they
-lose](DESIGN.md#admission-and-retries) and the worker has a queue of its own.
-Three pairs by turns, medians, at a load average of 12 to 34 that other programs
-made:
+On the left of each arrow a conflict halves the places and all wait in one queue. On
+the right [places are kept while they bring more than they
+lose](DESIGN.md#admission-and-retries), and the worker has a queue of its own, as
+Folio does it. Three pairs by turns, medians, at a load average of 12 to 34 that
+other programs made:
 
 | Keys of the rows, commands offered a second | Served a second | p95 of those, ms | Items of the worker a second | Places, on average |
 | --- | --- | --- | --- | --- |
@@ -310,10 +312,10 @@ made:
 | Spread, 3,500 | 1,379 → 1,656 | 261 → 204 | 4.4 → 164 | 2.1 → 15.6 |
 | One row for all, 1,500 | 792 → 596 | 508 → 511 | 3.9 → 193 | 1.1 → 5.0 |
 
-What was not served got `Busy`, 95% of it within 21 ms. **Commands that all
-write one row are served more slowly now** when a worker runs beside them: its
+What was not served got `Busy`, 95% of it within 21 ms. **This costs
+commands that all write one row**, when a worker runs beside them: its
 clean turns keep more places open than such a row can use. Without a worker, at
-3,000 a second, ten pairs gave 791 before and 718 since. The ratio of a pair was 0.98 in the median and between 0.58 and 1.44, but for one of 0.05 in
+3,000 a second, ten pairs gave 791 and 718. The ratio of a pair was 0.98 in the median and between 0.58 and 1.44, but for one of 0.05 in
 which the machine stood still (load 52). In the five pairs at a load of 15 or less
 it was 0.82: expect to lose about a sixth.
 
@@ -321,8 +323,8 @@ it was 0.82: expect to lose about a sixth.
 
 How late unrelated items of the same loop were, in ms: medians of the runs, with
 the range of the p95. `examples/src/blocked_page.gleam`, one item due every 50
-ms for 6 to 9 s, a poll of 20 ms. The two versions took turns, ten runs before
-and nine after, at a load average of 5 to 28 on 12 cores that other programs
+ms for 6 to 9 s, a poll of 20 ms. The two ways took turns, ten runs of
+the first and nine of the second, at a load average of 5 to 28 on 12 cores that other programs
 used too:
 
 | In the way | One page after the other: p50 / p95 / most | Free lanes go on: p50 / p95 / most |
@@ -332,15 +334,15 @@ used too:
 | Attempts of 1 s that end in a conflict | 2,108 / 4,812 (4,780–4,933) / 5,060 | 15 / 24 (22–28) / 26 |
 | A turn of 4 s that first ends in a conflict | 3,549 / 7,612 (7,597–7,624) / 8,024 | 15 / 24 (22–44) / 38 |
 
-These runs gave an item five attempts. A context keeps more places open than it
-did then, so its turns meet more conflicts, and five were too few: of the 480
-items of `examples/src/lanes.gleam` 19 to 46 were postponed in 17 runs, and in
-15 of them no instance was without one. Ten attempts postponed none to two in
-six runs. One run each of `blocked_page` with five and with ten attempts had the
-same p95, 22 to 24 ms.
-
-The most of all nine runs after was 183 ms. In them no unrelated item lost more
+The most of all those nine runs was 183 ms. In them no unrelated item lost more
 than one attempt.
+
+In these runs an item had five attempts, and now it has ten. Turns of many
+instances side by side meet conflicts too, and five were too few for them: of
+the 480 items of `examples/src/lanes.gleam` 19 to 46 were postponed in 17 runs,
+and in 15 of them no instance was without one. With ten attempts it was none to
+two in six runs. One run each of `blocked_page` with five and with ten had the
+same p95, 22 to 24 ms.
 
 ### Behind the backlog of one instance
 
@@ -354,15 +356,15 @@ them. How long that one waited:
 | Each attempt meets a conflict, for the 5 s of a turn | 1 s | 415 s | 0.08–0.11 s |
 | | 100 ms | 414 s | 0.08–0.12 s |
 
-One run each before, which ended at a load average of 14 to 42, and three after, at
-65 to 87. It took 64 to 66 queries. While the instance in front stays busy, the
+One run each of the first, which ended at a load average of 14 to 42, and three of
+the second, at 65 to 87. It took 64 to 66 queries. While the instance in front stays busy, the
 worker sends 55 queries a second with a `poll` of 1 s, 372 with 100 ms and 879 with
-10 ms, instead of 1 and 10 with the first two.
+10 ms. One page after the other sends 1 and 10 with the first two.
 
 With turns that take no time and a `poll` of 100 ms, 3,000 items of one instance
-and 501 of others after them were done at 1,025 a second (477–1,206) before and
-1,078 (763–1,339) since. These are six runs of each by turns, at a load of 16 to
-33, with 250 to 292 queries before and 1,240 to 1,661 since.
+and 501 of others after them were done at 1,025 a second (477–1,206) and
+1,078 (763–1,339). These are six runs of each by turns, at a load of 16 to 33,
+with 250 to 292 queries and 1,240 to 1,661.
 
 ### What the journal's key costs
 
