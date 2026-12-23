@@ -3,31 +3,40 @@
 //// machine is. `test/lanes_check.gleam` has the same on PostgreSQL.
 
 import folio/internal/page.{
-  type Next, type Poll, Continue, Poll, Rules, Stop, fresh,
+  type Failure, type Next, Continue, Died, Endless, Fault, Rules, Stop,
 }
 import gleam/bool
+import gleam/dict
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/result
+import gleam/string
 
 /// An instance, and a number in due order.
 type Item =
   #(String, Int)
 
-type Fault {
+type Broken {
   Moved
-  Died
+  Refused
+  Lost
 }
 
 /// A look for the items after this one, which waits for its answer.
 type Look {
-  Look(after: Option(Item), answer: Subject(Result(List(Item), Fault)))
+  Look(after: Option(Item), answer: Subject(Result(List(Item), Broken)))
 }
 
 /// A delivery that has begun, which waits for how it ends.
 type Held {
-  Held(item: Item, answer: Subject(Result(Next, Fault)))
+  Held(item: Item, pid: Pid, answer: Subject(Result(Nil, Broken)))
+}
+
+/// An item that was not delivered, which waits for what is recorded.
+type Count {
+  Count(item: Item, why: Failure(Broken), answer: Subject(Result(Next, Broken)))
 }
 
 /// What a page does. A look and a delivery may come in either order.
@@ -36,7 +45,8 @@ type Loop {
     pid: Pid,
     looks: Subject(Look),
     deliveries: Subject(Held),
-    ends: Subject(Result(#(Poll(Item), Int), Fault)),
+    counts: Subject(Count),
+    ends: Subject(Result(Int, Broken)),
   )
 }
 
@@ -54,30 +64,47 @@ fn one(module: String) -> Nil
 @external(erlang, "folio_test_ffi", "wake")
 fn wake(page: Pid) -> Nil
 
+/// A page that has found these.
 fn page(batch: List(Item), idle: Int, halted: fn() -> Bool) -> Loop {
+  let loop = limited(idle, 60_000, halted)
+  let assert None = looked(loop, Ok(batch))
+  loop
+}
+
+fn limited(idle: Int, limit: Int, halted: fn() -> Bool) -> Loop {
   let looks = process.new_subject()
   let deliveries = process.new_subject()
+  let counts = process.new_subject()
   let ends = process.new_subject()
   let rules =
     Rules(
       look: fn(after) { ask(looks, Look(after, _)) },
-      lane: fn(item: Item) { item.0 },
-      deliver: fn(item) {
+      order: fn(a: Item, b: Item) { int.compare(a.1, b.1) },
+      lane: fn(item: Item) {
         case item.0 {
-          "raises" -> panic as "raised"
-          _ -> ask(deliveries, Held(item, _))
+          "kills" -> process.kill(process.self())
+          "hangs" -> process.sleep_forever()
+          "traps" -> {
+            process.trap_exits(True)
+            ask(deliveries, Held(item, process.self(), _)) |> result.unwrap(Nil)
+          }
+          _ -> Nil
         }
+        item.0
       },
-      raised: Died,
+      deliver: fn(item) {
+        process.trap_exits(item.0 == "stubborn")
+        ask(deliveries, Held(item, process.self(), _))
+      },
+      limit:,
+      failed: fn(item, why) { ask(counts, Count(item, why, _)) },
+      lost: Lost,
       halted:,
       idle:,
     )
-  let cursor = option.from_result(list.last(batch))
   let pid =
-    process.spawn(fn() {
-      page.step(rules, Poll(..fresh, cursor:, batch:)) |> process.send(ends, _)
-    })
-  Loop(pid, looks, deliveries, ends)
+    process.spawn_unlinked(fn() { process.send(ends, page.step(rules)) })
+  Loop(pid, looks, deliveries, counts, ends)
 }
 
 fn ask(of: Subject(question), question: fn(Subject(a)) -> question) -> a {
@@ -98,6 +125,7 @@ fn next(from: Subject(a)) -> a {
 fn nothing(loop: Loop) -> Nil {
   let assert Error(Nil) = process.receive(loop.looks, 50)
   let assert Error(Nil) = process.receive(loop.deliveries, 0)
+  let assert Error(Nil) = process.receive(loop.counts, 0)
   let assert Error(Nil) = process.receive(loop.ends, 0)
   Nil
 }
@@ -109,27 +137,34 @@ fn begun(loop: Loop, many: Int) -> List(Held) {
   |> list.sort(fn(a, b) { int.compare(a.item.1, b.item.1) })
 }
 
-fn end(held: Held, with: Result(Next, Fault)) -> Nil {
-  process.send(held.answer, with)
+fn end(held: Held) -> Nil {
+  process.send(held.answer, Ok(Nil))
+}
+
+/// The item is refused, and the lane does this then.
+fn fail(loop: Loop, held: Held, then: Result(Next, Broken)) -> Nil {
+  process.send(held.answer, Error(Refused))
+  let assert Fault(Refused) = counted(loop, held.item, then)
+  Nil
+}
+
+/// The next failure is this item's. Gives why.
+fn counted(
+  loop: Loop,
+  item: Item,
+  then: Result(Next, Broken),
+) -> Failure(Broken) {
+  let count = next(loop.counts)
+  let assert True = count.item == item
+  process.send(count.answer, then)
+  count.why
 }
 
 /// The next look, which this answers. Gives after which item it was.
-fn looked(loop: Loop, with: Result(List(Item), Fault)) -> Option(Item) {
+fn looked(loop: Loop, with: Result(List(Item), Broken)) -> Option(Item) {
   let look = next(loop.looks)
   process.send(look.answer, with)
   look.after
-}
-
-/// Answer looks at the oldest items with these until none comes. Gives how many.
-fn settled(loop: Loop, with: List(Item), looks: Int) -> Int {
-  case process.receive(loop.looks, 50) {
-    Ok(look) -> {
-      let assert None = look.after
-      process.send(look.answer, Ok(with))
-      settled(loop, with, looks + 1)
-    }
-    Error(Nil) -> looks
-  }
 }
 
 /// Items of instances that have only one, from this number on.
@@ -138,183 +173,180 @@ fn others(from: Int, many: Int) -> List(Item) {
   #("other" <> int.to_string(from + i), from + i)
 }
 
+/// 16 items of `k` from this number on.
+fn of_k(from: Int) -> List(Item) {
+  list.map(others(from, 16), fn(item) { #("k", item.1) })
+}
+
+// --- lanes -------------------------------------------------------------------
+
 pub fn free_lanes_take_the_next_items_test() {
   let loop = page([#("slow", 1), ..others(2, 15)], idle, never)
-  let assert [slow, ..rest] = begun(loop, 16)
-  // It asks for work in portions, once half of the lanes are free.
-  let #(first, last) = list.split(rest, 7)
-  list.each(first, end(_, Ok(Continue)))
+  let assert [slow, first, ..rest] = begun(loop, 16)
   nothing(loop)
-  let assert [eighth, ..last] = last
-  end(eighth, Ok(Continue))
+  end(first)
   let assert Some(#(_, 16)) = looked(loop, Ok(others(17, 3)))
-  let more = begun(loop, 3)
-  list.each(list.append(last, more), end(_, Ok(Continue)))
-  // Nothing more is due, and what ended may have left something: from the start.
-  let assert True = settled(loop, [#("slow", 1)], 0) > 0
-  // Without a lane the page ends, and the loop looks again at once.
-  end(slow, Ok(Continue))
-  let assert Ok(#(Poll(cursor: None, batch: [], ..), 0)) = next(loop.ends)
+  let assert [_] = begun(loop, 1)
+  // It keeps the other two until there is a place, and looks for no more.
+  nothing(loop)
+  list.each(list.take(rest, 2), end)
+  let assert [_, _] = begun(loop, 2)
+  nothing(loop)
+  end(slow)
+}
+
+pub fn there_are_never_more_than_sixteen_lanes_test() {
+  let loop = page(others(1, 16), idle, never)
+  let running = begun(loop, 16)
+  list.each(list.take(running, 8), end)
+  let assert Some(#(_, 16)) = looked(loop, Ok(others(17, 16)))
+  let assert [Held(item: #(_, 17), ..), ..] = begun(loop, 8)
+  nothing(loop)
+  let assert True = process.is_alive(loop.pid)
   Nil
 }
 
 pub fn an_instance_has_one_lane_test() {
-  let loop = page([#("k", 1)], idle, never)
+  let loop = page([#("k", 1), #("k", 2)], idle, never)
   let assert [first] = begun(loop, 1)
   wake(loop.pid)
-  let assert Some(#("k", 1)) =
-    looked(loop, Ok([#("k", 2), #("other", 3), #("k", 4)]))
-  let assert [Held(#("other", 3), _)] = begun(loop, 1)
-  // That was the end of the queue, and the page waits there.
+  // That was the end of the queue, so the page begins with the oldest again.
+  let queue = [#("k", 1), #("k", 2), #("k", 3), #("other", 4), #("k", 5)]
+  let assert None = looked(loop, Ok(queue))
+  let assert [Held(item: #("other", 4), ..)] = begun(loop, 1)
+  // It has seen all, and stays there because of what it passed over.
   nothing(loop)
-  end(first, Ok(Continue))
-  // One of its items was passed over, so the look begins with the oldest.
-  let assert None = looked(loop, Ok([#("k", 2), #("other", 3), #("k", 4)]))
-  let assert [second] = begun(loop, 1)
-  let assert #("k", 2) = second.item
-  end(second, Ok(Continue))
-  let assert [Held(#("k", 4), _)] = begun(loop, 1)
-  Nil
-}
-
-pub fn an_item_that_was_passed_over_is_next_for_its_instance_test() {
-  let loop = page([#("k", 1)], idle, never)
-  let assert [first] = begun(loop, 1)
-  wake(loop.pid)
-  let assert Some(#("k", 1)) = looked(loop, Ok([#("k", 2), ..others(3, 15)]))
-  let more = begun(loop, 15)
-  end(first, Ok(Continue))
-  list.each(list.take(more, 7), end(_, Ok(Continue)))
-  // There is another one of it behind the cursor's place, but not before this.
-  let assert None = looked(loop, Ok([#("k", 2), #("k", 18)]))
-  let assert [Held(#("k", 2), _)] = begun(loop, 1)
+  end(first)
+  let assert [Held(item: #("k", 2), ..) as second] = begun(loop, 1)
+  end(second)
+  // It goes on behind what it had, and takes all that is there.
+  let assert Some(#("k", 2)) =
+    looked(loop, Ok([#("k", 3), #("other", 4), #("k", 5)]))
+  let assert [Held(item: #("k", 3), ..) as third] = begun(loop, 1)
+  end(third)
+  let assert [Held(item: #("k", 5), ..)] = begun(loop, 1)
   Nil
 }
 
 /// Otherwise the first items of a busy instance are all that a page sees.
 pub fn a_page_looks_through_what_a_busy_instance_has_test() {
-  let loop = page([#("k", 1)], idle, never)
+  let loop = page(of_k(1), idle, never)
   let assert [_] = begun(loop, 1)
-  wake(loop.pid)
   // Nothing of it can begin, and the next look does not wait for that.
-  let assert Some(#("k", 1)) = looked(loop, Ok(of_k(2)))
-  let assert Some(#("k", 17)) = looked(loop, Ok(of_k(18)))
-  let assert Some(#("k", 33)) = looked(loop, Ok([#("other", 34)]))
-  let assert [other] = begun(loop, 1)
-  let assert #("other", 34) = other.item
-  // It has seen all, and stays at the end for a while. The end of a lane whose
-  // instance has nothing behind that is no reason to begin again.
+  let assert Some(#("k", 16)) = looked(loop, Ok(of_k(17)))
+  let assert Some(#("k", 32)) = looked(loop, Ok(of_k(33)))
+  let assert Some(#("k", 48)) = looked(loop, Ok([#("other", 49)]))
+  let assert [Held(item: #("other", 49), ..)] = begun(loop, 1)
+  // It has seen all, and stays at the end for a while.
   nothing(loop)
-  end(other, Ok(Continue))
-  let assert Some(#("other", 34)) = looked(loop, Ok([]))
-  nothing(loop)
-  // What wakes it may be anywhere.
-  wake(loop.pid)
-  let assert Some(#("other", 34)) = looked(loop, Ok([]))
-  let assert None = looked(loop, Ok(of_k(2)))
+  let assert True = process.is_alive(loop.pid)
   Nil
 }
 
-pub fn a_page_with_few_free_lanes_does_not_wait_either_test() {
-  let loop = page([#("k", 1), ..others(2, 14)], idle, never)
-  let assert [_, ..] = begun(loop, 15)
-  wake(loop.pid)
-  let assert Some(#(_, 15)) = looked(loop, Ok(of_k(16)))
-  let assert Some(#("k", 31)) = looked(loop, Ok([]))
-  Nil
-}
-
-pub fn few_free_lanes_do_not_delay_a_wake_or_what_is_next_test() {
-  let loop = page([#("k", 1), ..others(2, 14)], idle, never)
-  let assert [k, ..] = begun(loop, 15)
-  wake(loop.pid)
-  let assert Some(#(_, 15)) = looked(loop, Ok([]))
-  let assert None = looked(loop, Ok([#("k", 16)]))
-  nothing(loop)
-  end(k, Ok(Continue))
-  let assert None = looked(loop, Ok([#("k", 16)]))
-  let assert [Held(#("k", 16), _)] = begun(loop, 1)
-  // It is not taken for one that still has something behind the cursor.
-  nothing(loop)
-}
-
-pub fn the_end_of_a_busy_instance_leaves_the_cursor_test() {
-  let loop = page([#("k", 1)], idle, never)
-  let assert [first] = begun(loop, 1)
-  wake(loop.pid)
-  let assert Some(#("k", 1)) = looked(loop, Ok(of_k(2)))
-  let look = next(loop.looks)
-  let assert Some(#("k", 17)) = look.after
-  end(first, Ok(Continue))
-  process.send(look.answer, Ok(of_k(18)))
-  // One look for its next, and then on from where the page was.
-  let assert None = looked(loop, Ok(of_k(2)))
-  let assert [Held(#("k", 2), _)] = begun(loop, 1)
-  let assert Some(#("k", 33)) = looked(loop, Ok(of_k(34)))
-  let assert Some(#("k", 49)) = looked(loop, Ok([]))
-  nothing(loop)
-}
-
-pub fn a_later_item_does_not_begin_before_one_passed_over_test() {
-  let loop = page([#("k", 1), #("z", 2)], idle, never)
-  let assert [k, _] = begun(loop, 2)
-  wake(loop.pid)
-  let assert Some(#("z", 2)) = looked(loop, Ok(of_k(3)))
-  let look = next(loop.looks)
-  end(k, Ok(Continue))
-  process.send(look.answer, Ok([]))
-  // The oldest are all of another busy one, so the next of `k` is not among
-  // them. What comes at the cursor is later than that.
-  let of_z = list.map(others(1, 16), fn(item) { #("z", item.1) })
-  let assert None = looked(loop, Ok(of_z))
-  let assert Some(_) = looked(loop, Ok([#("k", 40)]))
-  // It is found when the page goes through the queue again, which is at once.
-  let assert None = looked(loop, Ok(of_z))
-  let assert Some(#("z", 16)) = looked(loop, Ok(of_k(17)))
-  let assert [Held(#("k", 17), _)] = begun(loop, 1)
-  Nil
-}
-
-/// Else instances that fail and are due again at once keep every lane.
-pub fn a_look_from_the_cursor_is_between_two_at_the_oldest_test() {
-  let loop = page([#("k", 1), ..others(2, 14)], idle, never)
-  let assert [k, other, ..] = begun(loop, 15)
-  wake(loop.pid)
-  let assert Some(#(_, 15)) = looked(loop, Ok([#("k", 16), #("new", 17)]))
+/// However much another instance has in between: `k` goes on with the first of
+/// its items that was passed over, and not from the oldest of all.
+pub fn an_instance_goes_on_with_what_was_passed_over_test() {
+  let slow = fn(from) { list.map(of_k(from), fn(item) { #("slow", item.1) }) }
+  let loop = page(slow(1), idle, never)
   let assert [_] = begun(loop, 1)
-  end(k, Ok(Continue))
-  let assert None = looked(loop, Ok(of_k(1)))
-  // Now all lanes are taken again, by what is always the oldest.
-  end(first_of(begun(loop, 1)), Ok(Stop(0)))
-  let assert Some(#("new", 17)) = looked(loop, Ok(others(18, 16)))
-  let assert [Held(#(_, 18), _)] = begun(loop, 1)
-  // Its turn comes with the next lane, though that is of another instance.
-  end(other, Ok(Continue))
-  let assert None = looked(loop, Ok(of_k(1)))
-  let assert [Held(#("k", 1), _)] = begun(loop, 1)
+  let assert Some(_) = looked(loop, Ok(slow(17)))
+  let assert Some(_) = looked(loop, Ok([#("k", 33), ..list.drop(slow(33), 1)]))
+  let assert [k] = begun(loop, 1)
+  let assert Some(_) =
+    looked(loop, Ok([#("slow", 49), #("k", 50), ..list.drop(slow(49), 2)]))
+  let assert Some(#(_, 64)) = looked(loop, Ok(slow(65)))
+  let look = next(loop.looks)
+  let assert Some(#(_, 80)) = look.after
+  end(k)
+  process.send(look.answer, Ok(slow(81)))
+  let assert Some(#("slow", 49)) =
+    looked(loop, Ok([#("k", 50), ..list.drop(slow(50), 1)]))
+  let assert [Held(item: #("k", 50), ..)] = begun(loop, 1)
   Nil
 }
 
-fn first_of(held: List(Held)) -> Held {
-  let assert [first, ..] = held
-  first
+pub fn a_stopped_lane_leaves_the_rest_to_its_instance_test() {
+  let loop = page(of_k(1), idle, never)
+  let assert [first] = begun(loop, 1)
+  let assert Some(#("k", 16)) = looked(loop, Ok(of_k(17)))
+  let assert Some(#("k", 32)) = looked(loop, Ok([]))
+  fail(loop, first, Ok(Stop(0)))
+  let assert Some(#("k", 1)) = looked(loop, Ok(list.drop(of_k(1), 1)))
+  let assert [Held(item: #("k", 2), ..)] = begun(loop, 1)
+  Nil
+}
+
+/// Two instances are free, and much of both was passed over. The first look is
+/// for one of them. The next one is the front's, else instances whose items fail
+/// and are due again at once keep every lane. And what it finds of the other
+/// instance does not overtake what was passed over.
+pub fn the_front_has_every_second_look_test() {
+  let of_z = fn(from) { list.map(of_k(from), fn(item) { #("z", item.1) }) }
+  let loop = page([#("k", 1), #("z", 2), ..list.drop(of_k(1), 2)], idle, never)
+  let assert [k, z] = begun(loop, 2)
+  let assert Some(#(_, 16)) = looked(loop, Ok(of_k(17)))
+  let assert Some(#(_, 32)) = looked(loop, Ok(of_z(33)))
+  let look = next(loop.looks)
+  let assert Some(#(_, 48)) = look.after
+  fail(loop, k, Ok(Stop(0)))
+  process.sleep(20)
+  process.send(look.answer, Ok(of_z(49)))
+  let look = next(loop.looks)
+  let assert Some(#("k", 1)) = look.after
+  end(z)
+  process.sleep(20)
+  process.send(look.answer, Ok(list.drop(of_k(1), 2)))
+  let assert [Held(item: #("k", 3), ..)] = begun(loop, 1)
+  let assert Some(#("z", 64)) = looked(loop, Ok(of_z(65)))
+  let assert Some(#("k", 32)) = looked(loop, Ok(of_z(33)))
+  let assert [Held(item: #("z", 33), ..)] = begun(loop, 1)
+  Nil
+}
+
+/// An instance that never runs out of work comes back to what failed. Then it
+/// goes on where it was, though much of others is in between.
+pub fn an_item_due_again_is_next_for_its_busy_instance_test() {
+  let loop = page([#("k", 1), ..others(2, 15)], idle, never)
+  let assert [k, ..rest] = begun(loop, 16)
+  fail(loop, k, Ok(Stop(0)))
+  let assert Some(#(_, 16)) = looked(loop, Ok(of_k(17)))
+  let assert [k] = begun(loop, 1)
+  let assert [other, ..] = rest
+  end(other)
+  let assert Some(#("k", 32)) = looked(loop, Ok(of_k(33)))
+  let assert Some(#("k", 48)) = looked(loop, Ok([]))
+  // Now the first one is due again, and a walk meets it.
+  wake(loop.pid)
+  let walk = fn() {
+    let look = next(loop.looks)
+    let found = case look.after {
+      None -> [#("k", 1)]
+      Some(_) -> []
+    }
+    process.send(look.answer, Ok(found))
+    look.after
+  }
+  let assert True = list.contains([walk(), walk()], None)
+  fail(loop, k, Ok(Stop(0)))
+  // Sixteen, so there is more behind them.
+  let from_oldest = [#("k", 1), ..others(3, 14)] |> list.append(others(16, 1))
+  let assert None = looked(loop, Ok(from_oldest))
+  let assert [Held(item: #("k", 1), ..) as again] = begun(loop, 1)
+  end(again)
+  let assert Some(#("k", 17)) = looked(loop, Ok(list.drop(of_k(17), 1)))
+  let assert [Held(item: #("k", 18), ..)] = begun(loop, 1)
+  Nil
 }
 
 pub fn a_page_goes_through_the_queue_again_after_a_pause_test() {
-  let loop = page([#("k", 1)], 20, never)
+  let loop = page(of_k(1), 20, never)
   let assert [_] = begun(loop, 1)
-  let assert Some(#("k", 1)) = looked(loop, Ok(of_k(2)))
-  let assert Some(#("k", 17)) = looked(loop, Ok([]))
-  // One at the end after the pause, for what is new, and then from the oldest.
-  let assert Some(#("k", 17)) = looked(loop, Ok([]))
-  let assert None = looked(loop, Ok([#("k", 2), #("back", 3)]))
-  let assert [Held(#("back", 3), _)] = begun(loop, 1)
+  let assert Some(#("k", 16)) = looked(loop, Ok(list.drop(of_k(17), 1)))
+  // From the oldest for what is due again, and at the end for what is new.
+  let from = [looked(loop, Ok([])), looked(loop, Ok([]))]
+  let assert True = list.contains(from, None)
+  let assert True = list.contains(from, Some(#("k", 32)))
   Nil
-}
-
-/// 16 items of `k` from this number on.
-fn of_k(from: Int) -> List(Item) {
-  list.map(others(from, 16), fn(item) { #("k", item.1) })
 }
 
 /// A look that began before a lane ended may show the item that the lane had.
@@ -323,53 +355,50 @@ pub fn an_item_is_not_taken_twice_test() {
   let assert [k, _] = begun(loop, 2)
   wake(loop.pid)
   let look = next(loop.looks)
-  end(k, Ok(Continue))
-  process.send(look.answer, Ok([#("k", 1)]))
+  end(k)
+  process.sleep(20)
+  process.send(look.answer, Ok([#("k", 1), #("slow", 2)]))
+  // Now it has ended for the page, and it is not there any more.
+  let assert None = looked(loop, Ok([#("slow", 2)]))
+  nothing(loop)
+  let assert True = process.is_alive(loop.pid)
+  Nil
+}
+
+/// What a delivered item let go may be anywhere in the queue.
+pub fn a_woken_page_looks_at_once_and_at_all_test() {
+  let loop = page(of_k(1), idle, never)
+  let assert [_] = begun(loop, 1)
+  let assert Some(#("k", 16)) = looked(loop, Ok([#("k", 17)]))
+  nothing(loop)
+  wake(loop.pid)
+  let after = [
+    looked(loop, Ok([#("next", 18)])),
+    looked(loop, Ok([#("next", 18)])),
+  ]
+  let assert True = list.contains(after, None)
+  let assert True = list.contains(after, Some(#("k", 17)))
+  let assert [Held(item: #("next", 18), ..)] = begun(loop, 1)
+  nothing(loop)
+}
+
+// --- how a page ends ----------------------------------------------------------
+
+pub fn a_page_ends_when_nothing_is_left_test() {
+  let loop = page([#("a", 1)], idle, never)
+  let assert [a] = begun(loop, 1)
+  end(a)
   let assert None = looked(loop, Ok([]))
-  nothing(loop)
-}
-
-pub fn there_are_never_more_lanes_than_items_in_a_page_test() {
-  let loop = page(others(1, 16), idle, never)
-  let running = begun(loop, 16)
-  list.each(list.take(running, 8), end(_, Ok(Continue)))
-  let assert Some(#(_, 16)) = looked(loop, Ok(others(17, 16)))
-  let more = begun(loop, 8)
-  nothing(loop)
-  let assert [Held(#(_, 17), _), ..] = more
-  list.each(more, end(_, Ok(Continue)))
-  // It goes on behind the last one that it took.
-  let assert Some(#(_, 24)) = looked(loop, Ok([]))
+  let assert Ok(_) = next(loop.ends)
   Nil
-}
-
-pub fn the_oldest_come_round_again_test() {
-  let loop = page([#("slow", 1), ..others(2, 15)], idle, never)
-  let assert [_, ..rest] = begun(loop, 16)
-  list.each(list.take(rest, 8), end(_, Ok(Continue)))
-  // 16 deliveries, and 8 more after each look.
-  let assert 1 =
-    list.count(rounds(loop, 17, 12, []), fn(after) { after == None })
-  Nil
-}
-
-/// Answer so many looks with a full page, and end what they begin. Gives after
-/// which item each was.
-fn rounds(loop: Loop, from: Int, left: Int, seen: List(Option(Item))) {
-  use <- bool.guard(left == 0, seen)
-  let found = others(from, 16)
-  let after = looked(loop, Ok(found))
-  // As many as lanes were free.
-  list.each(begun(loop, 8), end(_, Ok(Continue)))
-  rounds(loop, from + 8, left - 1, [after, ..seen])
 }
 
 pub fn a_fault_ends_the_page_with_its_last_lane_test() {
   let loop = page([#("bad", 1), #("slow", 2)], idle, never)
   let assert [bad, slow] = begun(loop, 2)
-  end(bad, Error(Moved))
+  fail(loop, bad, Error(Moved))
   nothing(loop)
-  end(slow, Ok(Continue))
+  end(slow)
   let assert Error(Moved) = next(loop.ends)
   Nil
 }
@@ -377,30 +406,32 @@ pub fn a_fault_ends_the_page_with_its_last_lane_test() {
 pub fn a_failed_look_ends_the_page_with_its_last_lane_test() {
   let loop = page([#("slow", 1)], 1, never)
   let assert [slow] = begun(loop, 1)
-  let assert Some(#("slow", 1)) = looked(loop, Error(Moved))
+  let assert None = looked(loop, Error(Moved))
   nothing(loop)
-  end(slow, Ok(Continue))
+  end(slow)
   let assert Error(Moved) = next(loop.ends)
   Nil
 }
 
-pub fn a_lane_that_raises_ends_the_page_test() {
-  let loop = page([#("raises", 1), #("slow", 2)], idle, never)
-  let assert [slow] = begun(loop, 1)
-  nothing(loop)
-  end(slow, Ok(Continue))
-  let assert Error(Died) = next(loop.ends)
+pub fn a_look_without_an_answer_ends_the_page_test() {
+  let loop = limited(idle, 60_000, never)
+  let look = next(loop.looks)
+  let assert Ok(looker) = process.subject_owner(look.answer)
+  process.kill(looker)
+  let assert Error(Lost) = next(loop.ends)
   Nil
 }
 
 pub fn a_lane_that_asks_for_a_pause_gets_it_test() {
   let loop = page([#("a", 1), #("slow", 2)], idle, never)
   let assert [a, slow] = begun(loop, 2)
-  end(a, Ok(Stop(idle)))
+  fail(loop, a, Ok(Stop(idle)))
   nothing(loop)
-  end(slow, Ok(Continue))
-  let assert Ok(#(_, pause)) = next(loop.ends)
-  let assert True = pause > 0
+  wake(loop.pid)
+  nothing(loop)
+  end(slow)
+  let assert Ok(pause) = next(loop.ends)
+  let assert True = pause > idle / 2
   Nil
 }
 
@@ -411,11 +442,267 @@ pub fn a_stopping_worker_takes_nothing_more_test() {
   let assert [a, slow] = begun(loop, 2)
   process.kill(runs)
   until(halted)
-  end(a, Ok(Continue))
+  end(a)
   wake(loop.pid)
   nothing(loop)
-  end(slow, Ok(Continue))
+  end(slow)
   let assert Ok(_) = next(loop.ends)
+  Nil
+}
+
+pub fn nor_one_that_names_a_lane_test() {
+  let loop = page([#("traps", 1)], idle, never)
+  let assert [naming] = begun(loop, 1)
+  process.send_abnormal_exit(loop.pid, "shutdown")
+  until(fn() { !process.is_alive(loop.pid) })
+  let assert False = process.is_alive(naming.pid)
+  Nil
+}
+
+/// The worker ends a page that takes too long, and nothing of it is left, though
+/// the application's code may trap exits.
+pub fn a_page_that_is_given_up_leaves_no_process_test() {
+  let loop = page([#("stubborn", 1), ..others(2, 2)], idle, never)
+  let held = begun(loop, 3)
+  wake(loop.pid)
+  let look = next(loop.looks)
+  let assert Ok(looker) = process.subject_owner(look.answer)
+  process.send_abnormal_exit(loop.pid, "shutdown")
+  until(fn() { !process.is_alive(loop.pid) })
+  let assert False =
+    list.any(
+      [looker, ..list.map(held, fn(held) { held.pid })],
+      process.is_alive,
+    )
+  Nil
+}
+
+// --- the application's code ---------------------------------------------------
+
+pub fn a_delivery_that_dies_is_a_failure_of_its_item_test() {
+  let loop = page([#("a", 1), #("a", 2), #("slow", 3)], idle, never)
+  let assert [a, slow] = begun(loop, 2)
+  process.kill(a.pid)
+  let assert Died = counted(loop, #("a", 1), Ok(Stop(0)))
+  // Its instance goes on with what follows, and nobody else noticed.
+  let assert Some(#("a", 1)) = looked(loop, Ok([#("a", 2), #("slow", 3)]))
+  let assert [Held(item: #("a", 2), ..)] = begun(loop, 1)
+  end(slow)
+  let assert True = process.is_alive(loop.pid)
+  Nil
+}
+
+pub fn a_delivery_that_does_not_return_is_ended_test() {
+  let loop = limited(idle, 100, never)
+  let assert None = looked(loop, Ok([#("a", 1)]))
+  let assert [a] = begun(loop, 1)
+  // Only once it is gone may its instance have another delivery.
+  let count = next(loop.counts)
+  let assert #(#("a", 1), Endless) = #(count.item, count.why)
+  let assert False = process.is_alive(a.pid)
+  Nil
+}
+
+/// The item is not delivered, since nobody knows whom it would overtake.
+pub fn an_item_whose_lane_cannot_be_named_is_a_failure_test() {
+  let loop = page([#("kills", 1), #("a", 2), #("kills", 3)], idle, never)
+  let assert [Held(item: #("a", 2), ..)] = begun(loop, 1)
+  let counts = [next(loop.counts), next(loop.counts)]
+  let assert [Died, Died] = list.map(counts, fn(count) { count.why })
+  Nil
+}
+
+pub fn naming_a_lane_that_does_not_return_is_a_failure_test() {
+  let loop = page([#("hangs", 1), #("a", 2)], idle, never)
+  let assert [Held(item: #("a", 2), ..)] = begun(loop, 1)
+  let assert Endless = counted(loop, #("hangs", 1), Ok(Stop(0)))
+  Nil
+}
+
+/// Someone else has settled the item, so there is nothing to wait for.
+pub fn a_lane_goes_on_after_an_item_that_is_gone_test() {
+  let loop = page([#("a", 1), #("a", 2)], idle, never)
+  let assert [a] = begun(loop, 1)
+  fail(loop, a, Ok(Continue))
+  let assert [Held(item: #("a", 2), ..)] = begun(loop, 1)
+  Nil
+}
+
+pub fn a_failure_that_could_not_be_recorded_does_not_end_the_page_test() {
+  let loop = page([#("a", 1), #("slow", 2)], idle, never)
+  let assert [a, slow] = begun(loop, 2)
+  process.send(a.answer, Error(Refused))
+  let count = next(loop.counts)
+  let assert Ok(recorder) = process.subject_owner(count.answer)
+  process.kill(recorder)
+  nothing(loop)
+  end(slow)
+  let assert Ok(_) = next(loop.ends)
+  Nil
+}
+
+// --- a whole queue --------------------------------------------------------------
+
+/// A queue that answers by itself. Deliveries end in any order.
+type Queue {
+  Queue(
+    waiting: List(Item),
+    running: List(Held),
+    looks: Int,
+    /// The number of looks before each delivery.
+    at: dict.Dict(Item, Int),
+    most: Int,
+  )
+}
+
+/// Drive a page until all is delivered but what `slow` has, whose first delivery
+/// never ends, and what `bad` has, which always fails and is due again. Checks the order inside each instance, and that no two of one
+/// instance run at once.
+fn drive(loop: Loop, queue: Queue, seed: Int) -> Queue {
+  let left = {
+    use item <- list.any(queue.waiting)
+    item.0 != "slow" && !string.starts_with(item.0, "bad")
+  }
+  use <- bool.guard(!left, queue)
+  let queue = answered(loop, queue, 1)
+  let free = list.filter(queue.running, fn(held) { held.item.0 != "slow" })
+  let seed = { seed * 1_103_515_245 + 12_345 } % 2_147_483_648
+  case list.drop(free, { seed / 65_536 } % int.max(1, list.length(free))) {
+    [Held(item: #("bad" <> _, _), ..) as held, ..] -> {
+      let running = list.filter(queue.running, fn(one) { one != held })
+      process.send(held.answer, Error(Refused))
+      let count = next(loop.counts)
+      process.send(count.answer, Ok(Stop(0)))
+      drive(loop, Queue(..queue, running:), seed)
+    }
+    [held, ..] -> {
+      let waiting = list.filter(queue.waiting, fn(item) { item != held.item })
+      let running = list.filter(queue.running, fn(one) { one != held })
+      end(held)
+      drive(loop, Queue(..queue, waiting:, running:), seed)
+    }
+    [] -> drive(loop, queue, seed)
+  }
+}
+
+/// Until the page is quiet for so many milliseconds.
+fn answered(loop: Loop, queue: Queue, quiet: Int) -> Queue {
+  let queue = case process.receive(loop.deliveries, 0) {
+    Error(Nil) -> queue
+    Ok(held) -> {
+      let #(who, number) = held.item
+      let same = fn(item: Item) { item.0 == who }
+      let assert False = list.any(queue.running, fn(one) { same(one.item) })
+      let assert Ok(#(_, first)) = list.find(queue.waiting, same)
+      let bad = string.starts_with(who, "bad")
+      let assert True = bad || first == number as "out of order"
+      let running = [held, ..queue.running]
+      let at = dict.insert(queue.at, held.item, queue.looks)
+      let most = int.max(queue.most, list.length(running))
+      answered(loop, Queue(..queue, running:, at:, most:), quiet)
+    }
+  }
+  case process.receive(loop.looks, quiet) {
+    Error(Nil) -> queue
+    Ok(look) -> {
+      let from = case look.after {
+        None -> 0
+        Some(#(_, number)) -> number
+      }
+      list.filter(queue.waiting, fn(item) { item.1 > from })
+      |> list.take(page.size)
+      |> Ok
+      |> process.send(look.answer, _)
+      answered(loop, Queue(..queue, looks: queue.looks + 1), quiet)
+    }
+  }
+}
+
+fn queue(items: List(Item)) -> Queue {
+  Queue(items, [], 0, dict.new(), 0)
+}
+
+/// Every item of a few instances is delivered in order, in any order of ends.
+pub fn a_queue_is_delivered_in_order_test() {
+  use seed <- list.each([1, 2, 3, 4, 5, 6])
+  let items = {
+    use _, i <- list.index_map(list.repeat(Nil, 400))
+    let who = { i * 7919 + seed * i * i } % { 3 * seed * seed }
+    #("k" <> int.to_string(who), i + 1)
+  }
+  let done = drive(limited(idle, 60_000, never), queue(items), seed)
+  let assert True = done.most <= page.size
+  let assert 400 = dict.size(done.at)
+}
+
+/// Many instances whose items fail and are due again at once hold nobody up.
+pub fn failing_instances_do_not_keep_every_lane_test() {
+  let bad = {
+    use _, i <- list.index_map(list.repeat(Nil, 120))
+    #("bad" <> int.to_string(i % 40), i + 1)
+  }
+  let done =
+    limited(1, 60_000, never)
+    |> drive(queue(list.append(bad, others(121, 200))), 5)
+  let good =
+    list.filter(dict.keys(done.at), fn(item) {
+      string.starts_with(item.0, "other")
+    })
+  let assert 200 = list.length(good)
+  Nil
+}
+
+/// In the calm case each look brings sixteen deliveries.
+pub fn a_look_is_worth_sixteen_deliveries_test() {
+  let done = drive(limited(idle, 60_000, never), queue(others(1, 800)), 1)
+  // One more finds the end. Then what ended may have queued work, so there is one
+  // for each of the last lanes.
+  let assert True = done.looks <= 800 / 16 + 1 + page.size / 2
+  Nil
+}
+
+/// The wait of a free instance's item in looks, with a slow instance that has so
+/// many items behind it.
+fn wait_beside(slow: Int) -> Int {
+  let behind = fn(from, many) {
+    list.map(others(from, many), fn(item) { #("slow", item.1) })
+  }
+  // The second item of `k` is passed over behind sixty others.
+  let items =
+    list.flatten([
+      [#("k", 1)],
+      behind(2, 60),
+      [#("k", 62)],
+      behind(63, slow),
+    ])
+  let loop = limited(idle, 60_000, never)
+  let queue = answered(loop, queue(items), 50)
+  // The front has gone to the end, and the first item of `k` ends only now.
+  let assert Ok(k) = list.find(queue.running, fn(held) { held.item.0 == "k" })
+  let before = queue.looks
+  end(k)
+  let waiting = list.filter(queue.waiting, fn(item) { item != #("k", 1) })
+  let running = list.filter(queue.running, fn(held) { held != k })
+  let queue = answered(loop, Queue(..queue, waiting:, running:), 50)
+  let assert Ok(at) = dict.get(queue.at, #("k", 62)) as "it was not found"
+  at - before
+}
+
+pub fn a_wait_does_not_depend_on_what_others_have_behind_it_test() {
+  let assert True = wait_beside(16) <= 3
+  let assert True = wait_beside(3200) <= 3
+  Nil
+}
+
+/// What a page remembers of instances that it passed over stays bounded: at the
+/// bound the front stays where it is, and goes on when a lane is free.
+pub fn a_page_remembers_a_bounded_number_of_instances_test() {
+  let each = 600
+  let first = others(1, each)
+  let second = list.map(first, fn(item) { #(item.0, item.1 + each) })
+  let done =
+    drive(limited(idle, 60_000, never), queue(list.append(first, second)), 7)
+  let assert True = dict.size(done.at) == 2 * each
   Nil
 }
 
@@ -432,16 +719,4 @@ fn looking(holds: fn() -> Bool, times: Int) -> Nil {
       looking(holds, times - 1)
     }
   }
-}
-
-/// What a delivered item let go may be anywhere in the queue.
-pub fn a_woken_page_looks_at_once_and_at_all_test() {
-  let loop = page([#("slow", 1)], idle, never)
-  let assert [_] = begun(loop, 1)
-  nothing(loop)
-  wake(loop.pid)
-  let assert Some(#("slow", 1)) = looked(loop, Ok([]))
-  let assert None = looked(loop, Ok([#("slow", 1), #("next", 2)]))
-  let assert [Held(#("next", 2), _)] = begun(loop, 1)
-  Nil
 }

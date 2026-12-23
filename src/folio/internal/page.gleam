@@ -2,37 +2,66 @@
 //// a few, the oldest first, and delivers them side by side in lanes, one for
 //// each workflow instance.
 ////
-//// While a lane still runs, those that are free take the next items, so a slow
-//// instance holds up only itself. A page ends when all its lanes have, which
-//// may be never while there is work. So all that a loop must notice is noticed
-//// inside a page too: a stop, a wake, a look that fails, and a fault of a lane.
+//// The page owns every process that works for it, and waits for nothing else
+//// than what they say. A look at the queue is one, and so is each delivery. So
+//// code that fails or does not return ends its own delivery and nothing more,
+//// and all that a loop must notice is noticed at once: a stop, a wake, a look
+//// that fails, a fault of a lane. A page ends when all is done, which may be
+//// never while there is work.
+////
+//// It goes through the queue in three ways, and takes turns between them:
+////
+//// - The front goes from the oldest item to the end. What it finds of an
+////   instance that is at work is passed over.
+//// - When a lane ends whose instance was passed over, a look goes on with the
+////   first item of it that was. So how long that waits does not depend on what
+////   others have behind it.
+//// - A walk goes through what is behind the front, for what came due there
+////   again or was committed late.
 ////
 //// It knows no store: `Rules` has the look and the delivery, and the tests
 //// give their own.
 
 import gleam/bool
+import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
-import gleam/pair
-import gleam/result
+import gleam/order.{type Order, Eq, Gt, Lt}
 
 /// Items of one look, and lanes at once.
 pub const size = 16
 
-/// Deliveries before a look at the oldest due items, so that one behind the
-/// cursor which is due again is reached under a growing backlog.
-const pass_limit = 64
+/// While something is delivered, a walk rests after each look for so many times
+/// as long as the look took. So however much it goes through, it takes a tenth of
+/// one connection from the deliveries.
+const walk_rests = 9
+
+/// Of so many instances a page remembers that it passed one over. The front
+/// goes no further until there are fewer.
+pub const most_passed = 256
+
+/// How long the application may take to name the lanes of one look, in
+/// milliseconds. It is a decoder and a pure function for each item.
+const naming = 1000
 
 pub type Rules(item, instance, fault) {
   Rules(
     /// The next `size` due items after this one, or the oldest.
     look: fn(Option(item)) -> Result(List(item), fault),
-    /// Items with the same value here are delivered one after the other.
+    /// How two items stand in the queue.
+    order: fn(item, item) -> Order,
+    /// Items with the same value here are delivered one after the other. This
+    /// is the application's code, and may fail in any way.
     lane: fn(item) -> instance,
-    deliver: fn(item) -> Result(Next, fault),
-    /// What a lane that raised ends with.
-    raised: fault,
+    /// So is this.
+    deliver: fn(item) -> Result(Nil, fault),
+    /// How long that may run, in milliseconds, before it is ended.
+    limit: Int,
+    /// Record that an item was not delivered. This is Folio's own.
+    failed: fn(item, Failure(fault)) -> Result(Next, fault),
+    /// What a look ends with whose process is gone.
+    lost: fault,
     /// Whether the worker stops.
     halted: fn() -> Bool,
     /// How long to wait after nothing was found, in milliseconds.
@@ -40,354 +69,692 @@ pub type Rules(item, instance, fault) {
   )
 }
 
-/// After an item: go on with the lane, or stop it and have the loop wait this
+/// Why an item was not delivered.
+pub type Failure(fault) {
+  Fault(fault)
+  /// Its process ended without an answer: a process that it was linked to
+  /// failed, or somebody killed it.
+  Died
+  /// It ran past the limit and was ended.
+  Endless
+}
+
+/// After a failure: go on with the lane, or stop it and have the loop wait this
 /// long before its next look.
 pub type Next {
   Continue
   Stop(delay: Int)
 }
 
-/// Where a loop is in its queue. `batch` is what it has found and not begun.
-pub type Poll(item) {
-  Poll(cursor: Option(item), batch: List(item), pass: Int, errors: Int)
+/// Whose items wait for each other.
+type Owner(item, instance) {
+  Instance(instance)
+  /// The application's code did not say whose this item is. It is not
+  /// delivered: that is its failure.
+  Nameless(item, why: Unnamed)
 }
 
-pub const fresh = Poll(None, [], 0, 0)
+type Unnamed {
+  NamingDied
+  NamingEndless
+}
+
+type Lane(item, instance) {
+  Lane(
+    owner: Owner(item, instance),
+    /// What it was given, to know these again in a look.
+    had: List(item),
+    /// Those not done, the one at work first.
+    left: List(item),
+    work: Work,
+  )
+}
+
+type Work {
+  /// All places are taken.
+  Waits
+  Delivers(Task)
+  Records(Task)
+  /// It stays until the look under way has ended, which may show what it had.
+  Over
+}
+
+/// An instance with an item that was passed over.
+type Passed(item) {
+  Passed(
+    /// Its first such item is behind this one.
+    after: Option(item),
+    /// Before that a walk has met one that is due again, behind this one.
+    again: Option(Option(item)),
+    /// And its last is this one.
+    last: item,
+    /// The number of the look after which its turn began. The lowest is next.
+    since: Int,
+  )
+}
+
+type Look(item, instance) {
+  Front
+  NextOf(Owner(item, instance))
+  Walk
+}
 
 type Page(item, instance, fault) {
   Page(
-    poll: Poll(item),
-    running: List(#(instance, Lane)),
-    /// The instances with an item behind the cursor that a look has passed
-    /// over, because one of theirs was being delivered. When it ends, one look
-    /// at the oldest items finds what is next in order. What the cursor finds of
-    /// them is later, and is passed over too.
-    passed: List(instance),
-    /// One of these has ended, so a look at the oldest items is due.
-    back: Bool,
-    /// The last look was such a one. The next is from the cursor, or instances
-    /// that are always due again would get every lane.
-    went: Bool,
-    /// Once the cursor was at the end with such items behind it: when to go
-    /// through the queue again. Until then it stays there.
-    rest: Option(Int),
-    /// Whether something ended since the last look at the oldest item, and may
-    /// have left work behind the cursor.
-    again: Bool,
-    /// The time of the next look if half of the lanes are free, and if any is.
-    soon: Int,
-    late: Int,
+    /// No two of one owner.
+    lanes: List(Lane(item, instance)),
+    /// Only owners whose earliest known item is behind the front.
+    passed: Dict(Owner(item, instance), Passed(item)),
+    looking: Option(#(Task, Look(item, instance), Option(item))),
+    /// When that began.
+    since: Int,
+    /// How many looks there were.
+    looks: Int,
+    /// The latest one was from the front, and the latest other one was a walk.
+    fronted: Bool,
+    walked: Bool,
+    /// Where the front is.
+    cursor: Option(item),
+    /// Whether it has found the end, and when it looks there again.
+    ended: Bool,
+    at: Int,
+    /// Since it last began to look: whether a lane ended, whose turns may have
+    /// queued work, and whether a loop was woken.
+    stirred: Bool,
+    woken: Bool,
+    /// Where a walk is.
+    walk: Option(Option(item)),
+    /// One is to begin at once, or else at this time.
+    due: Bool,
+    rest: Int,
+    /// When a look of a walk may begin.
+    pace: Int,
     /// No look before this time: a lane asked for a pause.
     pause: Int,
     fault: Option(fault),
   )
 }
 
-/// One look, or one page. Gives where the loop is then, and how long it waits.
-pub fn step(
+/// What the processes of a page answer with.
+type Outcome(item, instance, fault) {
+  Looked(Result(List(#(item, Owner(item, instance))), fault))
+  Delivered(Result(Nil, fault))
+  Recorded(Result(Next, fault))
+}
+
+/// One page. Gives how long the loop waits until the next.
+pub fn step(rules: Rules(item, instance, fault)) -> Result(Int, fault) {
+  use <- bool.guard(rules.halted(), Ok(rules.idle))
+  let now = clock()
+  run(
+    rules,
+    Page(
+      lanes: [],
+      passed: dict.new(),
+      looking: None,
+      since: now,
+      looks: 0,
+      fronted: False,
+      walked: False,
+      cursor: None,
+      ended: False,
+      at: now,
+      stirred: False,
+      woken: False,
+      walk: None,
+      due: False,
+      rest: now,
+      pace: now,
+      pause: now,
+      fault: None,
+    ),
+  )
+}
+
+/// After a fault, and when the worker stops, nothing more is begun, and the
+/// page ends with its last lane: so a stop, and the pause after a fault, wait
+/// for every turn and every receiver's call.
+fn closed(
   rules: Rules(item, instance, fault),
-  poll: Poll(item),
-) -> Result(#(Poll(item), Int), fault) {
-  use <- bool.guard(rules.halted(), Ok(#(poll, rules.idle)))
-  case poll.batch {
-    [_, ..] as found -> {
-      let now = clock()
-      let next = case list.length(found) < size {
-        True -> now + rules.idle
-        False -> now
-      }
-      let poll = Poll(..poll, batch: [])
-      Page(
-        poll,
-        [],
-        [],
-        False,
-        False,
-        None,
-        False,
-        next,
-        now + rules.idle,
-        now,
-        None,
-      )
-      |> take(rules, _, [], found)
-      |> pair.first
-      |> run(rules, _)
-    }
-    [] -> {
-      let #(from, after) = beginning(poll)
-      use found <- result.map(rules.look(from))
-      case found, from {
-        [], Some(_) -> #(fresh, 0)
-        [], None -> #(fresh, rules.idle)
-        _, _ -> {
-          let cursor = option.from_result(list.last(found))
-          #(Poll(..after(cursor), batch: found), 0)
-        }
-      }
-    }
-  }
+  page: Page(item, instance, fault),
+) -> Bool {
+  page.fault != None || rules.halted()
 }
 
-/// After which item to look, and where the loop is when it has seen up to
-/// another one. A look at the oldest items on the way does not lose the cursor.
-fn beginning(
-  poll: Poll(item),
-) -> #(Option(item), fn(Option(item)) -> Poll(item)) {
-  case poll.pass >= pass_limit {
-    True -> #(None, fn(_) { Poll(..poll, pass: 0) })
-    False -> #(poll.cursor, fn(seen) { Poll(..poll, cursor: seen) })
-  }
-}
-
-/// Go on until no lane is left. After a fault, and when the worker stops,
-/// nothing more is taken, and the page ends with its last lane: so a stop, and
-/// the pause after a fault, wait for every turn and every receiver's call.
 fn run(
   rules: Rules(item, instance, fault),
   page: Page(item, instance, fault),
-) -> Result(#(Poll(item), Int), fault) {
-  let free = size - list.length(page.running)
-  let closed = rules.halted() || page.fault != None
-  case page.running, page.fault {
-    [], Some(fault) -> Error(fault)
-    // Only this page knows what is behind the cursor.
-    [], None if closed || page.passed == [] || page.poll.cursor == None ->
-      Ok(#(page.poll, left(int.max(page.soon, page.pause))))
+) -> Result(Int, fault) {
+  let closed = closed(rules, page)
+  let page = case closed {
+    True -> page
+    False -> page |> fill(rules, _) |> look(rules, _)
+  }
+  let at_work = running(page) > 0
+  case page.looking, page.fault {
+    Some(#(task, _, _)), _ if closed && !at_work -> {
+      end(task)
+      run(rules, Page(..page, looking: None))
+    }
+    None, Some(fault) if !at_work -> Error(fault)
+    None, None if !at_work -> Ok(left(int.max(page.at, page.pause)))
     _, _ -> {
-      let wait = case closed || free == 0 {
+      let within = case closed || page.looking != None || full(page) {
         True -> None
-        // Work is fetched in portions while there is much of it.
-        False if free >= size / 2 -> Some(left(int.max(page.soon, page.pause)))
-        False -> Some(left(int.max(page.late, page.pause)))
+        False -> Some(left(int.max(soonest(page), page.pause)))
       }
-      case event(wait) {
-        Quiet if closed -> run(rules, page)
-        Quiet -> run(rules, look(rules, page))
-        Woken -> {
-          let now = clock()
-          let rest = option.map(page.rest, fn(_) { now })
-          run(rules, Page(..page, rest:, again: True, soon: now, late: now))
-        }
-        Ended(lane, outcome) -> run(rules, ended(page, lane, outcome))
-      }
+      run(rules, case event(within) {
+        Quiet -> page
+        Woken -> Page(..page, woken: True, due: True)
+        Ended(task, answer) -> ended(rules, page, task, answer)
+      })
     }
   }
 }
 
+/// When the next look is, if nothing happens before.
+fn soonest(page: Page(item, instance, fault)) -> Int {
+  case page.cursor {
+    None -> page.at
+    Some(_) -> int.min(page.at, walks(page))
+  }
+}
+
+/// When the next look of a walk is.
+fn walks(page: Page(item, instance, fault)) -> Int {
+  case page.walk != None || page.due {
+    True if page.lanes == [] -> page.since
+    True -> page.pace
+    False -> int.max(page.rest, page.pace)
+  }
+}
+
+fn running(page: Page(item, instance, fault)) -> Int {
+  use lane <- list.count(page.lanes)
+  case lane.work {
+    Delivers(_) | Records(_) -> True
+    Waits | Over -> False
+  }
+}
+
+fn full(page: Page(item, instance, fault)) -> Bool {
+  running(page) >= size
+}
+
+// --- lanes ------------------------------------------------------------------
+
+/// Begin the lanes that wait, as long as there are places.
+fn fill(
+  rules: Rules(item, instance, fault),
+  page: Page(item, instance, fault),
+) -> Page(item, instance, fault) {
+  case list.find(page.lanes, fn(lane) { lane.work == Waits }), full(page) {
+    Ok(lane), False -> fill(rules, begun(rules, page, lane))
+    _, _ -> page
+  }
+}
+
+/// Go on with the first item that is left to a lane, in a process of its own.
+fn begun(
+  rules: Rules(item, instance, fault),
+  page: Page(item, instance, fault),
+  lane: Lane(item, instance),
+) -> Page(item, instance, fault) {
+  case lane.left, lane.owner {
+    [item, ..], Instance(_) -> {
+      let deliver = rules.deliver
+      let task = begin(fn() { Delivered(deliver(item)) }, Some(rules.limit))
+      put(page, Lane(..lane, work: Delivers(task)))
+    }
+    [item, ..], Nameless(_, NamingDied) -> record(rules, page, lane, item, Died)
+    [item, ..], Nameless(_, NamingEndless) ->
+      record(rules, page, lane, item, Endless)
+    [], _ -> over(page, lane)
+  }
+}
+
+fn record(
+  rules: Rules(item, instance, fault),
+  page: Page(item, instance, fault),
+  lane: Lane(item, instance),
+  item: item,
+  why: Failure(fault),
+) -> Page(item, instance, fault) {
+  let failed = rules.failed
+  let task = begin(fn() { Recorded(failed(item, why)) }, None)
+  put(page, Lane(..lane, work: Records(task)))
+}
+
+fn put(
+  page: Page(item, instance, fault),
+  lane: Lane(item, instance),
+) -> Page(item, instance, fault) {
+  let lanes = {
+    use one <- list.map(page.lanes)
+    case one.owner == lane.owner {
+      True -> lane
+      False -> one
+    }
+  }
+  Page(..page, lanes:)
+}
+
+fn ended(
+  rules: Rules(item, instance, fault),
+  page: Page(item, instance, fault),
+  task: Task,
+  answer: Answer(Outcome(item, instance, fault)),
+) -> Page(item, instance, fault) {
+  let lane = {
+    use lane <- list.find(page.lanes)
+    lane.work == Delivers(task) || lane.work == Records(task)
+  }
+  case lane, page.looking {
+    Ok(Lane(left: [item, ..rest], ..) as lane), _ -> {
+      let next = fn() {
+        let lane = Lane(..lane, left: rest)
+        // A stopping worker begins no further item; the rest stays pending.
+        case closed(rules, page) {
+          True -> over(page, lane)
+          False -> begun(rules, page, lane)
+        }
+      }
+      let record = record(rules, page, lane, item, _)
+      case answer, lane.work {
+        Returned(Delivered(Ok(Nil))), _ | Returned(Recorded(Ok(Continue))), _ ->
+          next()
+        Returned(Delivered(Error(fault))), _ -> record(Fault(fault))
+        DiedFirst, Delivers(_) -> record(Died)
+        TooLate, Delivers(_) -> record(Endless)
+        Returned(Recorded(Ok(Stop(delay)))), _ ->
+          stopped(rules, page, lane, item, rest, delay)
+        // The first one is told. The others are of the same store, at one time.
+        Returned(Recorded(Error(fault))), _ ->
+          Page(..page, fault: option.or(page.fault, Some(fault)))
+          |> over(lane)
+        // It could not be recorded, so the item is still due.
+        _, _ -> stopped(rules, page, lane, item, rest, rules.idle)
+      }
+    }
+    _, Some(#(_, kind, from)) -> {
+      let page = Page(..page, looking: None)
+      let page = case answer {
+        Returned(Looked(Ok(found))) -> seen(rules, page, kind, from, found)
+        Returned(Looked(Error(fault))) ->
+          Page(..page, fault: option.or(page.fault, Some(fault)))
+        _ -> Page(..page, fault: option.or(page.fault, Some(rules.lost)))
+      }
+      list.filter(page.lanes, fn(lane) { lane.work == Over })
+      |> list.fold(page, over)
+    }
+    _, None -> page
+  }
+}
+
+/// A lane stops at its first failure. What it did not begin is passed over.
+fn stopped(
+  rules: Rules(item, instance, fault),
+  page: Page(item, instance, fault),
+  lane: Lane(item, instance),
+  item: item,
+  rest: List(item),
+  delay: Int,
+) -> Page(item, instance, fault) {
+  let passed = case list.last(rest), dict.get(page.passed, lane.owner) {
+    Error(Nil), _ -> page.passed
+    Ok(last), known -> {
+      let known = case known {
+        Ok(known) ->
+          Passed(
+            ..known,
+            after: Some(item),
+            last: later(rules, known.last, last),
+          )
+        Error(Nil) -> Passed(Some(item), None, last, page.looks)
+      }
+      dict.insert(page.passed, lane.owner, known)
+    }
+  }
+  Page(..page, passed:, pause: int.max(page.pause, clock() + delay))
+  |> over(lane)
+}
+
+/// The lane has ended. The turn of its instance to be looked for begins.
+fn over(
+  page: Page(item, instance, fault),
+  lane: Lane(item, instance),
+) -> Page(item, instance, fault) {
+  let page = Page(..page, stirred: True)
+  use <- bool.lazy_guard(page.looking != None, fn() {
+    put(page, Lane(..lane, work: Over))
+  })
+  let lanes = list.filter(page.lanes, fn(one) { one.owner != lane.owner })
+  let passed = case dict.get(page.passed, lane.owner) {
+    Ok(known) ->
+      dict.insert(page.passed, lane.owner, Passed(..known, since: page.looks))
+    Error(Nil) -> page.passed
+  }
+  Page(..page, lanes:, passed:)
+}
+
+// --- looks ------------------------------------------------------------------
+
+/// Begin a look if a lane could begin with what it finds, and there is one to
+/// make. Lanes that wait have begun before.
 fn look(
   rules: Rules(item, instance, fault),
   page: Page(item, instance, fault),
 ) -> Page(item, instance, fault) {
-  let #(from, after) = case page.back && !page.went {
-    True -> #(None, fn(_) { Poll(..page.poll, pass: 0) })
-    False -> beginning(page.poll)
-  }
-  case rules.look(from) {
-    Error(fault) -> Page(..page, fault: Some(fault))
-    Ok(found) -> {
-      let went = from == None && page.poll.cursor != None
-      let back = page.back && from != None
-      let page = seen(rules, Page(..page, back:, went:), from, after, found)
-      case page.back {
-        True -> {
-          let now = clock()
-          Page(..page, soon: now, late: now)
-        }
-        False -> page
-      }
-    }
-  }
-}
-
-fn seen(
-  rules: Rules(item, instance, fault),
-  page: Page(item, instance, fault),
-  from: Option(item),
-  after: fn(Option(item)) -> Poll(item),
-  found: List(item),
-) -> Page(item, instance, fault) {
-  let before = list.length(page.running)
-  let hidden = case from {
-    None -> []
-    Some(_) -> page.passed
-  }
-  let #(page, seen) =
-    take(rules, Page(..page, poll: after(None)), hidden, found)
   let now = clock()
-  let page = Page(..page, late: now + rules.idle)
-  let all = list.length(seen) == list.length(found)
-  let cursor = option.from_result(list.last(seen))
-  let runs = fn(one) { list.key_find(page.running, one) != Error(Nil) }
-  case all && list.length(found) < size {
-    // Nothing more is due.
-    True if from == None || page.passed == [] -> {
-      let soon = case page.again && from != None {
-        True -> now
-        False -> now + rules.idle
+  use <- bool.guard(
+    full(page) || page.looking != None || page.pause > now,
+    page,
+  )
+  case which(page, now) {
+    Error(Nil) -> page
+    Ok(#(kind, from)) -> {
+      let page = case kind, page.walk {
+        Front, _ -> Page(..page, fronted: True, stirred: False, woken: False)
+        NextOf(_), _ -> Page(..page, fronted: False, walked: False)
+        Walk, Some(_) -> Page(..page, fronted: False, walked: True)
+        Walk, None ->
+          Page(..page, fronted: False, walked: True, walk: Some(None))
       }
-      Page(..anew(page, soon), passed: list.filter(page.passed, runs))
-    }
-    True -> {
-      let rest = option.unwrap(page.rest, now + rules.idle)
-      case rest <= now || !list.all(page.passed, runs) {
-        True -> anew(page, now)
-        False -> {
-          let poll = after(option.or(cursor, from))
-          let poll = Poll(..poll, pass: page.poll.pass)
-          Page(..page, poll:, rest: Some(rest), soon: rest, late: rest)
-        }
+      let page = case kind, from {
+        // From the oldest item the front is a walk too.
+        Front, None -> Page(..page, due: False, rest: now + rules.idle)
+        Walk, None -> Page(..page, due: False)
+        _, _ -> page
       }
-    }
-    False -> {
-      let poll = Poll(..after(cursor), pass: page.poll.pass)
-      // All of it may be of busy instances, which can have thousands.
-      let late = case list.length(page.running) > before {
-        True -> page.late
-        False -> now
-      }
-      Page(..page, poll:, soon: now, late:)
+      let Rules(look:, lane:, ..) = rules
+      let task = begin(fn() { Looked(found(look, lane, from)) }, None)
+      Page(
+        ..page,
+        looking: Some(#(task, kind, from)),
+        since: now,
+        looks: page.looks + 1,
+      )
     }
   }
 }
 
-/// The next look is then, and begins with the oldest item.
-fn anew(
+/// The front and the others take turns, and so do a walk and the instances that
+/// were passed over.
+fn which(
   page: Page(item, instance, fault),
-  at: Int,
-) -> Page(item, instance, fault) {
-  let poll = Poll(..page.poll, cursor: None)
-  Page(
-    ..page,
-    poll:,
-    passed: [],
-    back: False,
-    rest: None,
-    again: False,
-    soon: at,
-    late: at,
+  now: Int,
+) -> Result(#(Look(item, instance), Option(item)), Nil) {
+  let front = case dict.size(page.passed) < most_passed {
+    False -> Error(Nil)
+    True ->
+      case
+        !page.ended
+        || page.at <= now
+        || page.woken
+        // Work is fetched in portions while there is much of it.
+        || page.stirred
+        && running(page) <= size / 2
+      {
+        True -> Ok(#(Front, page.cursor))
+        False -> Error(Nil)
+      }
+  }
+  let walk = case page.cursor {
+    Some(_) ->
+      case walks(page) <= now {
+        True -> Ok(#(Walk, option.flatten(page.walk)))
+        False -> Error(Nil)
+      }
+    None -> Error(Nil)
+  }
+  let next = next(page)
+  let others = case page.walked {
+    True -> or(next, walk)
+    False -> or(walk, next)
+  }
+  case page.fronted {
+    True -> or(others, front)
+    False -> or(front, others)
+  }
+}
+
+fn or(one: Result(a, Nil), other: Result(a, Nil)) -> Result(a, Nil) {
+  case one {
+    Ok(_) -> one
+    Error(Nil) -> other
+  }
+}
+
+/// Of the instances that were passed over and have no lane, the one whose turn
+/// it is.
+fn next(
+  page: Page(item, instance, fault),
+) -> Result(#(Look(item, instance), Option(item)), Nil) {
+  let first = {
+    use first, owner, known <- dict.fold(page.passed, Error(Nil))
+    use <- bool.guard(at_work(page, owner), first)
+    case first {
+      Ok(#(_, least)) if least <= known.since -> first
+      _ -> {
+        let from = option.unwrap(known.again, known.after)
+        Ok(#(#(NextOf(owner), from), known.since))
+      }
+    }
+  }
+  case first {
+    Ok(#(look, _)) -> Ok(look)
+    Error(Nil) -> Error(Nil)
+  }
+}
+
+fn at_work(
+  page: Page(item, instance, fault),
+  owner: Owner(item, instance),
+) -> Bool {
+  list.any(page.lanes, fn(lane) { lane.owner == owner })
+}
+
+/// A look at the queue, and whose the items are.
+fn found(
+  look: fn(Option(item)) -> Result(List(item), fault),
+  lane: fn(item) -> instance,
+  from: Option(item),
+) -> Result(List(#(item, Owner(item, instance))), fault) {
+  case look(from) {
+    Error(fault) -> Error(fault)
+    Ok(items) ->
+      Ok({
+        use #(item, answer) <- list.map(list.zip(
+          items,
+          each(items, lane, naming),
+        ))
+        #(item, case answer {
+          Returned(instance) -> Instance(instance)
+          DiedFirst -> Nameless(item, NamingDied)
+          TooLate -> Nameless(item, NamingEndless)
+        })
+      })
+  }
+}
+
+type Seen(item, instance) {
+  Seen(
+    /// The latest item, whatever became of it.
+    upto: Option(item),
+    lanes: List(#(Owner(item, instance), List(item))),
+    passed: Dict(Owner(item, instance), Passed(item)),
+    all: Bool,
   )
 }
 
-/// Begin a lane for each instance that has none and is not `hidden`, as long as
-/// one is free. Gives the items that were looked at: those after them are for
-/// another look.
-fn take(
+/// Make lanes of what a look has found after `from`.
+fn seen(
   rules: Rules(item, instance, fault),
   page: Page(item, instance, fault),
-  hidden: List(instance),
-  found: List(item),
-) -> #(Page(item, instance, fault), List(item)) {
-  let free = size - list.length(page.running)
-  let #(lanes, passed, seen) = {
-    use #(lanes, passed, seen), item <- list.fold_until(
+  kind: Look(item, instance),
+  from: Option(item),
+  found: List(#(item, Owner(item, instance))),
+) -> Page(item, instance, fault) {
+  let seen = {
+    use seen, #(item, owner) <- list.fold_until(
       found,
-      #([], page.passed, []),
+      Seen(from, [], page.passed, True),
     )
-    let instance = rules.lane(item)
-    let runs =
-      list.key_find(page.running, instance) != Error(Nil)
-      || list.contains(hidden, instance)
-    case runs, list.key_find(lanes, instance) {
-      True, _ -> list.Continue(#(lanes, [instance, ..passed], [item, ..seen]))
-      False, Ok(items) -> {
-        let lanes = list.key_set(lanes, instance, [item, ..items])
-        list.Continue(#(lanes, passed, [item, ..seen]))
+    let on = Seen(..seen, upto: Some(item))
+    use <- bool.guard(had(rules, page, item), list.Continue(on))
+    let known = dict.get(seen.passed, owner)
+    // Its first item that was passed over comes before these.
+    let hidden = case known {
+      Ok(known) -> before(rules, known.after, from)
+      Error(Nil) -> False
+    }
+    case at_work(page, owner) || hidden, known {
+      False, _ -> {
+        let items = case list.key_find(seen.lanes, owner) {
+          Ok(items) -> items
+          Error(Nil) -> []
+        }
+        let lanes = list.key_set(seen.lanes, owner, [item, ..items])
+        list.Continue(Seen(..on, lanes:))
       }
-      False, Error(Nil) ->
-        case list.length(lanes) < free {
-          True ->
-            list.Continue(
-              #([#(instance, [item]), ..lanes], passed, [item, ..seen]),
-            )
-          False -> list.Stop(#(lanes, passed, seen))
+      True, Ok(known) -> {
+        let last = later(rules, known.last, item)
+        let again = case before(rules, known.after, Some(item)) {
+          True -> known.again
+          False -> option.or(known.again, Some(seen.upto))
+        }
+        let known = Passed(..known, again:, last:)
+        let passed = dict.insert(seen.passed, owner, known)
+        list.Continue(Seen(..on, passed:))
+      }
+      True, Error(Nil) ->
+        case dict.size(seen.passed) < most_passed, kind {
+          True, _ -> {
+            let known = Passed(seen.upto, None, item, page.looks)
+            let passed = dict.insert(seen.passed, owner, known)
+            list.Continue(Seen(..on, passed:))
+          }
+          False, Front -> list.Stop(Seen(..seen, all: False))
+          // It is found again by another walk.
+          False, _ -> list.Continue(on)
         }
     }
   }
-  let begun = {
-    use #(instance, items) <- list.map(lanes)
-    let items = list.reverse(items)
-    #(instance, begin(fn() { lane(rules, items) }))
+  let ended = seen.all && list.length(found) < size
+  let passed = {
+    use passed, owner, known <- dict.fold(seen.passed, seen.passed)
+    let #(known, passed) = case kind == NextOf(owner) {
+      False -> #(known, passed)
+      True -> {
+        let known = Passed(..known, again: None, since: page.looks)
+        #(known, dict.insert(passed, owner, known))
+      }
+    }
+    let looked =
+      !at_work(page, owner)
+      && !before(rules, known.after, from)
+      && { ended || before(rules, known.after, seen.upto) }
+    use <- bool.guard(!looked, passed)
+    case ended || !before(rules, seen.upto, Some(known.last)) {
+      True -> dict.delete(passed, owner)
+      False -> dict.insert(passed, owner, Passed(..known, after: seen.upto))
+    }
   }
-  let taken = list.fold(lanes, 0, fn(sum, one) { sum + list.length(one.1) })
-  let page =
-    Page(
-      ..page,
-      poll: Poll(..page.poll, pass: page.poll.pass + taken),
-      running: list.append(begun, page.running),
-      passed: list.unique(passed),
-    )
-  #(page, list.reverse(seen))
-}
-
-fn ended(
-  page: Page(item, instance, fault),
-  lane: Lane,
-  outcome: Result(Int, fault),
-) -> Page(item, instance, fault) {
-  let #(gone, running) = list.partition(page.running, fn(one) { one.1 == lane })
-  let now = clock()
-  let page = Page(..page, running:, again: True, soon: now)
-  let page = case
-    list.any(gone, fn(one) { list.contains(page.passed, one.0) })
-  {
-    True -> Page(..page, back: True, late: now)
-    False -> page
-  }
-  case outcome {
-    Ok(delay) -> Page(..page, pause: int.max(page.pause, now + delay))
-    // The first one is told. The others are of the same store, at one time.
-    Error(fault) -> Page(..page, fault: option.or(page.fault, Some(fault)))
-  }
-}
-
-/// Deliver the items of one instance in due order, up to its first failure.
-fn lane(
-  rules: Rules(item, instance, fault),
-  items: List(item),
-) -> Result(Int, fault) {
-  protect(fn() { each(rules, items) })
-  |> result.unwrap(Error(rules.raised))
-}
-
-fn each(
-  rules: Rules(item, instance, fault),
-  items: List(item),
-) -> Result(Int, fault) {
-  case items, rules.halted() {
-    [], _ -> Ok(0)
-    // A stopping worker begins no further item; the rest stays pending.
-    _, True -> Ok(0)
-    [item, ..rest], False -> {
-      use next <- result.try(rules.deliver(item))
-      case next {
-        Continue -> each(rules, rest)
-        Stop(delay) -> Ok(delay)
+  let lanes =
+    list.map(seen.lanes, fn(lane) {
+      let items = list.reverse(lane.1)
+      Lane(lane.0, had: items, left: items, work: Waits)
+    })
+  let page = Page(..page, passed:, lanes: list.append(page.lanes, lanes))
+  case kind {
+    NextOf(_) -> page
+    Front -> {
+      let cursor = case ended && dict.is_empty(passed) {
+        True -> None
+        False -> seen.upto
+      }
+      let at = clock() + rules.idle
+      Page(..page, cursor:, ended:, at:)
+    }
+    Walk -> {
+      let now = clock()
+      let pace = now + walk_rests * { now - page.since }
+      case ended || !before(rules, seen.upto, page.cursor) {
+        True -> Page(..page, walk: None, rest: now + rules.idle, pace:)
+        False -> Page(..page, walk: Some(seen.upto), pace:)
       }
     }
   }
 }
 
-type Lane
+/// Whether a lane had this item. A look that began before the item was done may
+/// still show it.
+fn had(
+  rules: Rules(item, instance, fault),
+  page: Page(item, instance, fault),
+  item: item,
+) -> Bool {
+  use lane <- list.any(page.lanes)
+  use one <- list.any(lane.had)
+  rules.order(one, item) == Eq
+}
+
+/// Whether a place in the queue is before another one. None is before the oldest.
+fn before(
+  rules: Rules(item, instance, fault),
+  one: Option(item),
+  other: Option(item),
+) -> Bool {
+  case one, other {
+    _, None -> False
+    None, Some(_) -> True
+    Some(one), Some(other) -> rules.order(one, other) == Lt
+  }
+}
+
+fn later(rules: Rules(item, instance, fault), one: item, other: item) -> item {
+  case rules.order(one, other) {
+    Gt -> one
+    Eq | Lt -> other
+  }
+}
+
+// --- processes ---------------------------------------------------------------
+
+/// A process of this page.
+type Task
+
+type Answer(outcome) {
+  Returned(outcome)
+  DiedFirst
+  TooLate
+}
 
 type Event(outcome) {
-  Ended(lane: Lane, outcome: outcome)
+  Ended(Task, Answer(outcome))
   /// A message is gone that another one follows, which may be in this queue.
   Woken
   Quiet
 }
 
-/// Run this in a linked process. If that is killed, the page dies too, and the
-/// other way round.
-@external(erlang, "folio_poller", "lane")
-fn begin(work: fn() -> outcome) -> Lane
+/// Do this in a process of its own, which does not outlive the page. With a
+/// limit it is ended after so many milliseconds. Whatever is the application's
+/// needs one.
+@external(erlang, "folio_poller", "begin_task")
+fn begin(work: fn() -> outcome, limit: Option(Int)) -> Task
+
+/// End it. It says nothing more.
+@external(erlang, "folio_poller", "end_task")
+fn end(task: Task) -> Nil
 
 /// What happens first, within so many milliseconds.
 @external(erlang, "folio_poller", "event")
 fn event(within: Option(Int)) -> Event(outcome)
 
-@external(erlang, "folio_poller", "protect")
-fn protect(work: fn() -> a) -> Result(a, Nil)
+/// What this gives for each item, beside what fails for others or takes longer
+/// than so many milliseconds.
+@external(erlang, "folio_poller", "each")
+fn each(items: List(a), name: fn(a) -> b, within: Int) -> List(Answer(b))
 
 @external(erlang, "folio_ffi", "clock")
 fn clock() -> Int

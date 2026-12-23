@@ -297,8 +297,8 @@ pub fn pool(settings: Settings, name: process.Name(pog.Message)) -> pog.Config {
   call that needs it. Until that succeeds its items wait, and
   [`runtime.queues`](#monitoring) says why.
 - Run one worker per context and VM. Several workers on one schema race safely.
-- On shutdown a worker finishes the page in flight, for at most 8 seconds.
-  Everything else stays pending.
+- On shutdown a worker finishes the deliveries in flight, for at most 8 seconds,
+  and ends what is left then. Everything else stays pending.
 - `runtime.start(store, poll:)` and `runtime.stop` are the short form for a
   single context.
 - [The observer](#monitoring) comes first, so that it hears of the worker's
@@ -415,6 +415,7 @@ way, unrelated items of that loop came late by, in ms:
 hold up the rest, and later items of the same instance wait for the slow one.
 Items of others that are due after those wait only until the worker has looked
 through them: 0.1 s behind 1,000 ([measured](RESULTS.md#behind-the-backlog-of-one-instance)).
+What is queued behind an item [does not delay it](DESIGN.md#the-worker).
 While that instance is busy, this costs a query for every 16 of its items in each
 `poll`. With long backlogs keep `poll` at 100 ms or more.
 Keep turns short, or give slow workflows a context of their own.
@@ -660,6 +661,8 @@ what Folio knows:
 | --- | --- |
 | `corrupt <what>` | Stored text that the code cannot read: `corrupt command of order`, `corrupt refusal of order`, or a row, `corrupt sql row`. `corrupt port` is a row that a port refused with `port.unexpected`. |
 | `raised` | An exception in a codec, key function, rule, port or receiver. |
+| `died` | The process of the delivery ended while such code ran: a process that the code had linked itself to failed, or somebody killed it. The crash report of that process is in the log. Start it unlinked, or under a supervisor. |
+| `did not return` | Such code was still running 13 seconds after the delivery began, and was ended. The delivery is not recorded. Look for a wait or a loop without an end. A receiver is not meant here: its call is ended after 5 seconds, as [`unanswered`](#outlets). |
 | `port <what>` | A port's query returned an unexpected number of rows (`port wrote 1 rows, expected 2`) or an integer out of range, or the port broke its transaction. |
 | `storage <code>` | PostgreSQL refused: a missing right (`42501`), a missing table (`42P01`), a statement over its limit (`57014`). |
 | `constraint <name>` | A write broke this constraint of your tables. `constraint` alone: a trigger raised something else as the name. |

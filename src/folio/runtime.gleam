@@ -759,7 +759,8 @@ type Lane {
 // canonical re-encoding and the key function. If any of them fails or
 // raises, the ticket gets a lane of its own; its delivery fails the same
 // way inside the protected attempt and is counted like any other callback
-// failure, while valid siblings go on.
+// failure, while valid siblings go on. What `protect` cannot catch is the
+// page's to notice.
 fn lane_key(store: Store(Postgres), ticket: Ticket) -> Lane {
   case protect(fn() { engine.lane_of(store, ticket) }) {
     Ok(Ok(owner)) -> Instance(owner)
@@ -819,54 +820,66 @@ fn handling(fault: Fault) -> Handling {
   }
 }
 
-// How a page ends that gave no answer. It is no fault of the store, whose
+// How a page ends whose look gave no answer. It is no fault of the store, whose
 // calls report their own.
 const page_lost = error.Internal("delivery page")
+
+/// How long after its start a delivery is ended that has not returned. All that
+/// it does ends within `sql.longest`: an attempt loses its connection then, a
+/// receiver's call is ended, and each turn of a link has the same end. So after
+/// that nothing of it can commit, whatever its code still does. The rest is for
+/// a machine that is too busy to run it.
+fn delivery_ms() -> Int {
+  sql.longest(sql.worker) + 3000
+}
 
 fn attempt(
   store: Store(Postgres),
   ticket: Ticket,
-  t: Int,
-  idle: Int,
   woken: fn() -> Nil,
-) -> Result(page.Next, Fault) {
-  let delivery =
+) -> Result(Nil, Fault) {
+  use _ <- result.map(
     safe_delivery(fn() {
       use #(_, saved) <- result.try(engine.deliver(store, ticket))
       recorded(saved)
-    })
-  case delivery {
-    Ok(_) -> {
-      // What follows it may be in the queue of a loop that has found nothing.
-      case engine.work(ticket).line {
-        Some(_) -> woken()
-        None -> Nil
+    }),
+  )
+  // What follows it may be in the queue of a loop that has found nothing.
+  case engine.work(ticket).line {
+    Some(_) -> woken()
+    None -> Nil
+  }
+}
+
+fn settle(
+  store: Store(Postgres),
+  ticket: Ticket,
+  t: Int,
+  idle: Int,
+  failure: page.Failure(Fault),
+) -> Result(page.Next, Fault) {
+  // Back off, then pause the item, so later work keeps flowing.
+  let count = fn(reason, label) {
+    case failed(store, ticket, t, reason) {
+      Ok(False) -> Ok(page.Stop(0))
+      Ok(True) -> {
+        quarantined_now(store, ticket, label)
+        Ok(page.Stop(0))
       }
-      Ok(page.Continue)
+      // One failure that cannot be recorded must not end the page.
+      Error(_) ->
+        postpone(store, ticket, t, "a failure that was not recorded", idle)
     }
-    Error(fault) ->
+  }
+  case failure {
+    page.Died -> count("died", "died")
+    page.Endless -> count("did not return", "did not return")
+    page.Fault(fault) ->
       case handling(fault) {
         Skip -> Ok(page.Continue)
         Halt -> Error(fault)
         Postpone(reason) -> postpone(store, ticket, t, reason, idle)
-        // Back off, then pause the item, so later work keeps flowing.
-        Count(reason) ->
-          case failed(store, ticket, t, reason) {
-            Ok(False) -> Ok(page.Stop(0))
-            Ok(True) -> {
-              quarantined_now(store, ticket, fault)
-              Ok(page.Stop(0))
-            }
-            // One failure that cannot be recorded must not end the page.
-            Error(_) ->
-              postpone(
-                store,
-                ticket,
-                t,
-                "a failure that was not recorded",
-                idle,
-              )
-          }
+        Count(reason) -> count(reason, meter.label(fault))
       }
   }
 }
@@ -874,14 +887,14 @@ fn attempt(
 fn quarantined_now(
   store: Store(Postgres),
   ticket: Ticket,
-  fault: Fault,
+  fault: String,
 ) -> Nil {
   use context <- engine.report(store)
   telemetry.Quarantined(
     context:,
     workflow: p.label(engine.destination(ticket)),
     work: engine.work_id(ticket),
-    fault: meter.label(fault),
+    fault:,
   )
 }
 
@@ -903,41 +916,44 @@ fn postpone(
 fn turn(
   store: Store(Postgres),
   lost: fn() -> Nil,
-  poll: Poll,
+  errors: Int,
   poll_ms: Int,
   signs: Signs,
-) -> #(Poll, Int) {
+) -> #(Int, Int) {
   let rules =
     page.Rules(
       look: fn(after) {
         engine.poll(store, page.size, option.map(after, pair.second))
       },
-      lane: fn(item: #(Int, Ticket)) { lane_key(store, item.1) },
-      deliver: fn(item) { attempt(store, item.1, item.0, poll_ms, signs.woken) },
-      raised: page_lost,
+      order: fn(a: Item, b: Item) { engine.in_queue(a.1, b.1) },
+      lane: fn(item: Item) { lane_key(store, item.1) },
+      deliver: fn(item: Item) { attempt(store, item.1, signs.woken) },
+      limit: delivery_ms(),
+      failed: fn(item: Item, failure) {
+        settle(store, item.1, item.0, poll_ms, failure)
+      },
+      lost: page_lost,
       halted: signs.halted,
       idle: poll_ms,
     )
-  let outcome =
-    protect(fn() { page.step(rules, poll) })
-    |> result.unwrap(Error(page_lost))
-  case outcome {
-    Ok(#(next, delay)) -> #(page.Poll(..next, errors: 0), delay)
+  case page.step(rules) {
+    Ok(delay) -> #(0, delay)
     Error(fault) -> {
       case fault == page_lost {
         True -> lost()
         False -> Nil
       }
       // Capped exponential backoff while polling keeps failing.
-      let errors = int.min(poll.errors + 1, 10)
+      let errors = int.min(errors + 1, 10)
       let backoff = poll_ms * int.bitwise_shift_left(1, errors - 1)
-      #(
-        page.Poll(..page.fresh, errors:),
-        int.min(int.max(poll_ms, 30_000), backoff),
-      )
+      #(errors, int.min(int.max(poll_ms, 30_000), backoff))
     }
   }
 }
+
+/// An item with the time at which it was found.
+type Item =
+  #(Int, Ticket)
 
 /// What a page and its worker tell each other: whether the worker stops, and
 /// that the loops of the first list should look again now.
@@ -945,16 +961,14 @@ type Signs {
   Signs(halted: fn() -> Bool, woken: fn() -> Nil)
 }
 
-/// Where a loop is, in items with the time at which each was found.
-type Poll =
-  page.Poll(#(Int, Ticket))
-
+/// Given how many pages in a row ended with a fault, run one. Gives the same, and
+/// how long the loop waits then.
 type Tick =
-  fn(Poll, fn() -> Bool, fn() -> Nil) -> #(Poll, Int)
+  fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)
 
 @external(erlang, "folio_poller", "start")
 fn start_worker(
-  initial: Poll,
+  errors: Int,
   lost: fn() -> Nil,
   own: List(Tick),
   others: List(Tick),
@@ -1002,13 +1016,13 @@ pub fn supervised(
     // A page has so many lanes. So each receiver has a loop of its own, and one
     // that is away or slow for all its instances holds nothing else back.
     let ticking = fn(queue) {
-      fn(poll, halted, woken) {
-        turn(queue, lost, poll, poll_ms, Signs(halted, woken))
+      fn(errors, halted, woken) {
+        turn(queue, lost, errors, poll_ms, Signs(halted, woken))
       }
     }
     let #(own, others) = engine.loops(store)
     use started <- result.map(start_worker(
-      page.fresh,
+      0,
       lost,
       list.map(own, ticking),
       list.map(others, ticking),

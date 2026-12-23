@@ -26,6 +26,7 @@ import gleam/erlang/reference.{type Reference}
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import gleam/order
 import gleam/result
 import gleam/string
 import gleam/time/duration
@@ -1100,6 +1101,12 @@ pub fn destination(ticket: Ticket) -> String {
 
 pub fn work_id(ticket: Ticket) -> String {
   ticket.work.id
+}
+
+/// Which of two items `poll` gives first.
+pub fn in_queue(one: Ticket, other: Ticket) -> order.Order {
+  int.compare(one.work.due, other.work.due)
+  |> order.break_tie(string.compare(one.work.id, other.work.id))
 }
 
 /// What a ticket's delivery may wait for: the workflow instance it is addressed

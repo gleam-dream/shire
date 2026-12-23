@@ -1,20 +1,24 @@
 %% One supervised worker has a loop for each queue it reads, and each has at
 %% most one page at a time, whatever the others wait for. A page
-%% (`folio/internal/page`) runs in its own process and ends after its last lane,
-%% which may be never while there is work. So the worker stays free to stop: it
-%% halts new polls and new items, waits for its pages within one shutdown
-%% budget, and kills what is left, which stays pending.
+%% (`folio/internal/page`) runs in its own process, which may be never done while
+%% there is work, and each of its deliveries in another. So the worker stays free
+%% to stop: it halts new polls and new items, waits for its pages within one
+%% shutdown budget, and has what is left killed, which stays pending.
 %% There is no in-process mailbox of business commands. PostgreSQL holds
 %% the backlog.
 -module(folio_poller).
 -behaviour(gen_server).
--export([start/4, stop/1, safe_delivery/1, protect/1, lane/1, event/1, call_within/2]).
+-export([start/4, stop/1, safe_delivery/1, protect/1, call_within/2]).
+-export([begin_task/2, end_task/1, event/1, each/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
 %% How long a stopping worker waits for its pages. Below the ten-second
 %% shutdown timeout of runtime.supervised.
 -define(DRAIN_MS, 8000).
-%% A flag shared with the page and its lanes.
+%% Words that a small delivery needs, with its copy of the store. Else its process
+%% grows step by step and copies the store each time, which takes 8% of it.
+-define(HEAP, 50000).
+%% A flag shared with the pages.
 -define(HALT, 1).
 
 %% Lost is run when a page's process died without an answer. Loops are kept
@@ -51,20 +55,108 @@ protect(Fun) ->
     catch _:_ -> {error,nil}
     end.
 
-%% Run a lane of `folio/internal/page` in its own linked process: neither
-%% outlives the other. It answers with `Work()`, which does not raise.
-lane(Work) ->
-    Self = self(),
-    Tag = make_ref(),
-    spawn_link(fun() -> Self ! {folio_lane, Tag, Work()} end),
-    Tag.
+%% The processes of a page (`folio/internal/page`). Each runs application code or
+%% waits for the database, and the page only waits for them. So the page hears at
+%% once that one ended, in whatever way, and that its worker ends or gives it up.
+%%
+%% A process is linked to its page and answers with one message. The page traps
+%% exits, and keeps the process and the timer of its limit in its dictionary.
+begin_task(Work, Limit) ->
+    process_flag(trap_exit, true),
+    Page = self(),
+    Pid = spawn_opt(fun() ->
+                        put(folio_page, Page),
+                        Page ! {folio_done, self(), Work()}
+                    end, [link, {min_heap_size, ?HEAP}]),
+    Timer = case Limit of
+        none -> none;
+        {some, Ms} -> erlang:send_after(Ms, Page, {folio_late, Pid})
+    end,
+    put({folio_task, Pid}, Timer),
+    Pid.
 
-%% What a page hears first: that a lane ended, or that it is woken.
+%% What a page hears first: that a process ended, or that it is woken.
 event(Within) ->
     receive
-        {folio_lane, Tag, Outcome} -> {ended, Tag, Outcome};
+        {folio_done, Pid, Outcome} ->
+            forget(Pid),
+            {ended, Pid, {returned, Outcome}};
+        {folio_late, Pid} ->
+            receive {folio_done, Pid, Outcome} ->
+                forget(Pid),
+                {ended, Pid, {returned, Outcome}}
+            after 0 ->
+                end_task(Pid),
+                {ended, Pid, too_late}
+            end;
+        {'EXIT', Pid, Reason} ->
+            case get({folio_task, Pid}) of
+                undefined -> give_up(Reason);
+                _ -> forget(Pid), {ended, Pid, died_first}
+            end;
         folio_wake -> woken
     after case Within of none -> infinity; {some, Ms} -> Ms end -> quiet
+    end.
+
+%% Returns once it is gone, and its connection and its place are on their way
+%% back.
+end_task(Pid) ->
+    stop_task(Pid, get({folio_task, Pid})),
+    receive {'EXIT', Pid, _} -> ok end,
+    forget(Pid),
+    receive {folio_done, Pid, _} -> nil after 0 -> nil end.
+
+forget(Pid) ->
+    unlink(Pid),
+    receive {'EXIT', Pid, _} -> ok after 0 -> ok end,
+    case erase({folio_task, Pid}) of
+        none -> ok;
+        Timer ->
+            _ = erlang:cancel_timer(Timer),
+            receive {folio_late, Pid} -> ok after 0 -> ok end
+    end.
+
+%% The worker has ended or gives the page up.
+give_up(Reason) ->
+    Tasks = [{Pid, Timer} || {{folio_task, Pid}, Timer} <- get()],
+    [stop_task(Pid, Timer) || {Pid, Timer} <- Tasks],
+    [receive {'EXIT', Pid, _} -> ok end || {Pid, _} <- Tasks],
+    exit(Reason).
+
+%% A delivery's code can trap exits, so it is killed. What has no limit is
+%% Folio's own, and may have processes to end.
+stop_task(Pid, none) -> exit(Pid, shutdown);
+stop_task(Pid, _Timer) -> exit(Pid, kill).
+
+%% The answer of Name for each item, in a process of a page. One process does all
+%% of them. If it fails or takes longer than Ms, each has one of its own, so what
+%% fails is known, and they are all done after as long again.
+each([], _, _) -> [];
+each(Items, Name, Ms) ->
+    process_flag(trap_exit, true),
+    case together([fun() -> [Name(Item) || Item <- Items] end], Ms) of
+        [{returned, Names}] -> [{returned, One} || One <- Names];
+        _ -> together([fun() -> Name(Item) end || Item <- Items], Ms)
+    end.
+
+together(Works, Ms) ->
+    Self = self(),
+    Until = folio_ffi:clock() + Ms,
+    Pids = [spawn_link(fun() -> Self ! {folio_named, self(), Work()} end) || Work <- Works],
+    [named(Pid, Pids, Until) || Pid <- Pids].
+
+named(Pid, Pids, Until) ->
+    Page = get(folio_page),
+    receive
+        {folio_named, Pid, Name} -> {returned, Name};
+        {'EXIT', Pid, _} -> died_first;
+        {'EXIT', Page, Reason} ->
+            [begin exit(One, kill), receive {'EXIT', One, _} -> ok end end
+             || One <- Pids, is_process_alive(One)],
+            exit(Reason)
+    after folio_ffi:left(Until) ->
+        exit(Pid, kill),
+        too_late
     end.
 
 %% Run one receiver call in its own linked, monitored process and wait at
@@ -84,6 +176,7 @@ call_within(Work, Ms) ->
     receive
         {Tag, Result} ->
             erlang:demonitor(Ref, [flush]),
+            unlink(Pid),
             {ok, Result};
         {'DOWN', Ref, process, Pid, _} ->
             receive {Tag, Result} -> {ok, Result}
@@ -144,8 +237,8 @@ handle_info(folio_wake,State=#state{loops=Loops}) ->
               (_, Loop) -> Loop
            end,
     {noreply,State#state{loops=maps:map(Wake, Loops)}};
-%% The page died without answering, for instance because a lane was
-%% killed: its unfinished items stay pending. Report and try again later.
+%% The page died without answering, which no delivery can bring about: its
+%% unfinished items stay pending. Report and try again later.
 handle_info({'DOWN',Ref,process,_,_},State=#state{loops=Loops,lost=Lost}) ->
     case [Found || Found={_,#loop{page={_,R,_}}} <- maps:to_list(Loops), R =:= Ref] of
         [{N, Loop}] ->
@@ -169,8 +262,8 @@ terminate(_,#state{flags=Flags,loops=Loops}) ->
          Left = max(0, Until - erlang:monotonic_time(millisecond)),
          receive {'DOWN', Ref, process, Pid, _} -> ok
          after Left ->
-             unlink(Pid),
-             exit(Pid, kill),
+             %% It ends its processes, and then itself.
+             exit(Pid, shutdown),
              receive {'DOWN', Ref, process, Pid, _} -> ok end
          end
      end || #loop{page={Pid, Ref, _}} <- maps:values(Loops)],

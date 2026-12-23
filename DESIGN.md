@@ -240,10 +240,12 @@ end under a living host, that is a lost connection like any other.
 The second run after a [named constraint](STORAGE.md#a-rule-that-every-writer-must-keep)
 belongs to the same call and its limit. It begins without a pause, in front of
 those that wait for a place, and is not contention: it takes none of a worker's
-attempts and does not count against the context's places. If the limit is over before it, the answer is `Busy`.
+attempts and does not count against the context's places. If the limit is over
+before it, the answer is `Busy`.
 
-Nothing stops the application's own code. A port that computes for longer than
-the limit is not interrupted, and its turn does not commit.
+Nothing stops the application's own code in a caller's process. A port that
+computes for longer than the limit is not interrupted, and its turn does not
+commit. What a worker delivers [is ended](#the-worker).
 
 Two kinds of call have another rule:
 
@@ -379,34 +381,96 @@ cancels it.
 
 The worker ([`folio_poller.erl`](src/folio_poller.erl)) looks for up to 16 due
 items at a time, oldest first, and delivers them side by side in a page
-([`page.gleam`](src/folio/internal/page.gleam)), one lane for each instance. Commands for an outlet have one lane for each instance that the other
-context of a [link](#links) would serve. For a receiver written by hand
-`runtime.connect` is given a function from the command to a name, and each name
-has a lane. A lane delivers its items in due order and stops at its first
-failure; it never holds up another lane. After 64 deliveries the worker goes
-back to the oldest item.
+([`page.gleam`](src/folio/internal/page.gleam)), one lane for each instance.
+Commands for an outlet have one lane for each instance that the other context of
+a [link](#links) would serve. For a receiver written by hand `runtime.connect` is
+given a function from the command to a name, and each name has a lane. A lane
+delivers its items in due order and stops at its first failure; it never holds up
+another lane. There are never more than 16 lanes at once and never two of one
+instance.
 
-**While a lane still runs, those that are free take the next items**, never more
-than 16 at once and never two of one instance. An item of an instance that has a
-lane is passed over. When that lane ends, one look at the oldest items finds what
-is next in its order, and the page goes on from where it was. What it meets there
-of an instance that it has passed over is later in order, and is passed over too.
-Between two such looks there is one from the page's place. Otherwise more than 16
-instances whose items fail and are due again at once would keep every lane.
-It looks again when half of the lanes are free, or after its poll interval if any
-is.
+**A page looks as long as a lane is free**, and keeps what it found until there
+is a place for it. So with work of many instances each look brings 16
+deliveries. The looks take turns:
 
-**A look at which no lane could begin is followed by the next one at once.** A
-busy instance may have thousands of items, and what is due behind them must not
-wait for it. At the end of the queue the page stays for a poll interval, where it
-finds what is new, and then goes through the queue again. So a busy instance
-costs one query for every 16 items that it has waiting, in each interval.
+- **The front** goes from the oldest item to the end of the queue. An item of an
+  instance that has a lane is passed over. The page remembers from where on the
+  instance has such items.
+- **What was passed over.** When an instance has no lane any more, a look begins
+  at the first item of it that was passed over. Instances that wait for this take
+  turns. What another look finds of such an instance is later in its order, and
+  is passed over too. An item that is due again while its instance has a lane is
+  looked for first, so an instance that never runs out of work comes back to it.
+- **A walk** goes through what is behind the front, for items that are due there
+  again or were committed late. One begins after each poll interval, and at once
+  when a message is gone that another one follows. Beside deliveries it rests for
+  nine times as long as its last look took, so it costs a tenth of one connection
+  at most.
+
+The front has every second look. So more than 16 instances whose items fail and
+are due again at once do not keep every lane.
+
+**How long an item waits does not depend on what others have behind it.** Say
+that its instance is free, and that it is the instance's first item that was
+passed over:
+
+- It is found by the look for its instance. Before that are at most the look
+  under way, two of the front, one of a walk, and four for each other free
+  instance that waits for the same.
+- That look begins where the item was passed over. If items there have gone or
+  came since, it goes on in steps of 16, each with a turn of its own, and only
+  over what is older than the item.
+- Then it needs one of the 16 lanes.
+
+An item that the front has not reached waits for the older ones only. One that is
+due again behind the front waits for the next walk, which goes through all that is
+older and still queued.
+
+What a page holds is bounded: 16 items for each lane, one look's items that wait
+for a place, and where it passed over 256 instances. With so many the front stays
+where it is until there are fewer. At the end of the queue it stays for a poll
+interval, where it finds what is new, or looks again when half of the lanes are
+free. So a busy instance costs one query for every 16 items that it has waiting,
+in each interval.
+
+**The page owns every delivery.** Each runs in a process of its own, and the page
+only waits for what these processes say. So the application's code cannot end the
+page or another delivery, whatever becomes of it:
+
+- **A delivery that dies** is a failure of its item, with the reason `died`. A
+  process that a rule, port, codec, key function, mapping or receiver had linked
+  itself to has failed, or somebody killed it. No code inside can catch that.
+- **A delivery that does not return** is ended 13 seconds after it began, with the
+  reason `did not return`. All that it does has a limit that ends within 10
+  seconds: a turn's attempt loses its connection, a receiver's call is ended, and
+  each turn of a link ends with the delivery. After that nothing of it can commit.
+  So no delivery is ended that still could. A receiver's call that took its 5
+  seconds is not meant: that is `Unanswered`, which is postponed and not counted.
+- **The code that names an item's lane** is the application's too: a decoder, a
+  mapping, a key function and the name that `runtime.connect` asks for. It has 1
+  second for a look. If it dies or does not return, each item of the look is named
+  by itself, and the one whose code fails so is not delivered: nobody knows whom
+  it would overtake. It fails with the same two reasons. An exception there is no
+  such case: the item has a lane of its own, and its delivery fails with `raised`.
+
+These failures count like any other: the third pauses the item. The connection
+and the place of a process that is gone are free again, and its instance has its
+next delivery only once it is gone. The event `Called` comes at the end of a call,
+so there is none for a delivery that was ended this way.
+
+**This holds for a worker's deliveries only.** Folio ends no process of a caller.
+In `submit` and `send_again` the application's code runs in the process that
+called, or is linked to it. If it dies, the caller dies, and its place and
+connection are free. If it does not return, the caller waits: its attempt has lost
+its connection and can commit nothing, but the caller's place, and its turn in the
+instance's queue on this VM, are taken until it ends.
 
 So a page may go on for as long as there is work, and what a loop must notice is
-noticed inside the page: a stop and a wake before each item, and a failed look
-or a fault of a lane at once. After a fault it begins nothing more, and its last
-lane ends the page. `test/page_test.gleam` has each of these rules without a
-database.
+noticed inside the page at once: a stop, a wake, a failed look or a fault of a
+lane. After a fault or a stop it begins nothing more, and its last lane ends the
+page. A worker that stops gives its pages 8 seconds. Then each page ends its
+processes, also those whose code traps exits, and itself. `test/page_test.gleam`
+has each of these rules without a database.
 
 **There is no guarantee of order between items** for which no rule
 [asked for one](#order). Within one lane an instance sees its items in due order,
@@ -428,8 +492,9 @@ default. A worker never calls a receiver twice at once for one name, but two
 workers can. An item whose name cannot be told, because the function raises, is not
 offered.
 
-A page that dies is reported as `PageLost`, and its items stay pending. Its loop
-goes on after a second, and the others do not notice. After a failed poll, also
+A page whose look dies, or which is killed itself, is reported as `PageLost`, and
+its items stay pending. No code of the application runs there. Its loop goes on
+after a pause, and the others do not notice. After a failed poll, also
 for `SchemaChanged`, a loop tries again with a pause that doubles up to 30
 seconds. Several workers, on one VM or many, may serve one schema.
 

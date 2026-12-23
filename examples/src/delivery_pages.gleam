@@ -602,8 +602,8 @@ fn renewed_while_blocked(pool, admin: pog.Connection) -> Nil {
   )
 }
 
-/// R6: a lane that dies before answering ends its page without stopping
-/// the worker; its item stays pending and is delivered later.
+/// R6: a delivery that dies before answering is a failure of its item, which is
+/// delivered again. Its page goes on.
 fn dead_lane(pool, admin: pog.Connection) -> Nil {
   let source = source(pool, ["out"])
   publish(source, "out", "x")
@@ -617,13 +617,13 @@ fn dead_lane(pool, admin: pog.Connection) -> Nil {
       }
       Ok(Nil)
     })
-  let faults = process.new_subject()
+  let lost = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
     |> supervisor.add(runtime.supervised(
       installed.observed(db, fn(event) {
         case event {
-          telemetry.PageLost(context) -> process.send(faults, context)
+          telemetry.PageLost(context) -> process.send(lost, context)
           _ -> Nil
         }
       }),
@@ -633,9 +633,9 @@ fn dead_lane(pool, admin: pog.Connection) -> Nil {
   s.until(
     fn() { pending(admin) == 0 },
     10_000,
-    "the item of a dead lane was delivered later",
+    "the item of a dead delivery was delivered later",
   )
-  let assert Ok("pages") = process.receive(faults, 0)
+  let assert Error(Nil) = process.receive(lost, 0)
   s.check(process.is_alive(tree.pid), "the worker's supervisor kept running")
   process.unlink(tree.pid)
   stop_tree(tree.pid)
@@ -646,7 +646,7 @@ fn dead_lane(pool, admin: pog.Connection) -> Nil {
   )
   s.check(receipts(admin, "out") == 1, "one receipt")
   io.println(
-    "Pages: a lane killed before answering ended its page; the worker reported it and delivered the item on the next page under the same ID",
+    "Pages: a delivery killed before answering was a failure of its item; its page went on and delivered it again under the same ID",
   )
 }
 

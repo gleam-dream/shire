@@ -312,42 +312,58 @@ admission() {
 lanes() {
   server=true
   module=page_test
-  without "free lanes take the next items" free_lanes_take_the_next_items_test "$page" 'free >= size / 2 ->' 'False ->'
-  without "an instance has one lane" an_instance_has_one_lane_test "$page" 'list.key_find(page.running, instance) != Error(Nil)' 'False'
-  without "what was passed over is next" an_item_that_was_passed_over_is_next_for_its_instance_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { False }'
-  without "a look goes on behind the last one" a_page_looks_through_what_a_busy_instance_has_test "$page" 'False -> #(poll.cursor' 'False -> #(None'
-  without "any other lane leaves the page at the end" a_page_looks_through_what_a_busy_instance_has_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { page.passed != [] }'
-  without "no wait behind a busy instance" a_page_looks_through_what_a_busy_instance_has_test "$page" 'soon: now, late:)' 'soon: now + rules.idle, late:)'
-  without "no wait there with few free lanes" a_page_with_few_free_lanes_does_not_wait_either_test "$page" 'False -> now
-      }
-      Page(..page, poll:, soon: now, late:)' 'False -> page.late
-      }
-      Page(..page, poll:, soon: now, late:)'
-  without "a pause at the end of the queue" a_page_looks_through_what_a_busy_instance_has_test "$page" 'option.unwrap(page.rest, now + rules.idle)' 'option.unwrap(page.rest, now)'
-  without "a wake ends that pause" a_page_looks_through_what_a_busy_instance_has_test "$page" 'option.map(page.rest, fn(_) { now })' 'page.rest'
-  without "a page begins again after it" a_page_goes_through_the_queue_again_after_a_pause_test "$page" 'rest <= now || ' ''
-  without "its end leaves the cursor" the_end_of_a_busy_instance_leaves_the_cursor_test "$page" 'Poll(..page.poll, pass: 0)' 'Poll(..page.poll, cursor: None)'
-  without "no instances keep every lane" a_look_from_the_cursor_is_between_two_at_the_oldest_test "$page" 'page.back && !page.went' 'page.back'
-  without "what is next has the lane after" a_look_from_the_cursor_is_between_two_at_the_oldest_test "$page" 'page.back && from != None' 'False'
-  without "a page goes on for what it passed over" the_end_of_a_busy_instance_leaves_the_cursor_test "$page" 'closed || page.passed == [] ||' 'True ||'
-  without "its next is found at once with few free lanes" few_free_lanes_do_not_delay_a_wake_or_what_is_next_test "$page" 'passed: list.filter(page.passed, runs)' 'passed: []'
-  without "so is what a wake is for" few_free_lanes_do_not_delay_a_wake_or_what_is_next_test "$page" 'late: at,' 'late: page.late,'
-  without "nothing overtakes what was passed over" a_later_item_does_not_begin_before_one_passed_over_test "$page" 'Some(_) -> page.passed' 'Some(_) -> []'
-  without "what was passed over is found again" a_later_item_does_not_begin_before_one_passed_over_test "$page" ' || !list.all(page.passed, runs)' ''
-  without "no more lanes than a page has" there_are_never_more_lanes_than_items_in_a_page_test "$page" 'list.length(lanes) < free' 'list.length(lanes) < size'
-  without "a look at the oldest on the way" the_oldest_come_round_again_test "$page" 'poll.pass >= pass_limit' 'poll.pass < 0'
-  without "a fault ends the intake" a_fault_ends_the_page_with_its_last_lane_test "$page" ' || page.fault != None' ''
-  without "a failed look is a fault" a_failed_look_ends_the_page_with_its_last_lane_test "$page" 'Error(fault) -> Page(..page, fault: Some(fault))' 'Error(_) -> Page(..page, soon: page.late)'
-  without "a lane that raises is a fault" a_lane_that_raises_ends_the_page_test "$page" 'result.unwrap(Error(rules.raised))' 'result.unwrap(Ok(0))'
-  without "a lane can ask for a pause" a_lane_that_asks_for_a_pause_gets_it_test "$page" 'pause: int.max(page.pause, now + delay)' 'pause: page.pause'
-  without "a stop ends the intake" a_stopping_worker_takes_nothing_more_test "$page" 'rules.halted() || page' 'page'
-  without "a stop ends a lane" a_stopping_worker_takes_nothing_more_test "$page" 'case items, rules.halted() {' 'case items, False {'
-  without "a woken page looks" a_woken_page_looks_at_once_and_at_all_test "$page" 'soon: now, late: now))' 'soon: page.soon))'
+  without "free lanes take the next items" free_lanes_take_the_next_items_test "$page" 'full(page) || page.looking' 'page.lanes != [] || page.looking'
+  without "no more lanes than sixteen" there_are_never_more_than_sixteen_lanes_test "$page" 'running(page) >= size' 'False'
+  without "an instance has one lane" an_instance_has_one_lane_test "$page" 'case at_work(page, owner) || hidden, known {' 'case hidden, known {'
+  without "no wait behind a busy instance" a_page_looks_through_what_a_busy_instance_has_test "$page" '!page.ended
+        || page.at <= now' 'page.at <= now'
+  without "a pause at the end of the queue" a_page_looks_through_what_a_busy_instance_has_test "$page" 'let at = clock() + rules.idle' 'let at = clock()'
+  without "an instance goes on with what was passed over" an_instance_goes_on_with_what_was_passed_over_test "$page" 'let next = next(page)' 'let next = Error(Nil)'
+  without "nothing overtakes what was passed over" the_front_has_every_second_look_test "$page" 'case at_work(page, owner) || hidden, known {' 'case at_work(page, owner), known {'
+  without "what a stopped lane left is passed over" a_stopped_lane_leaves_the_rest_to_its_instance_test "$page" 'dict.insert(page.passed, lane.owner, known)' 'page.passed'
+  without "no instances keep every lane" the_front_has_every_second_look_test "$page" 'True -> or(others, front)
+    False -> or(front, others)' 'True -> or(others, front)
+    False -> or(others, front)'
+  without "what is due again does not wait for the rest" an_item_due_again_is_next_for_its_busy_instance_test "$page" 'option.unwrap(known.again, known.after)' 'known.after'
+  without "a page goes through the queue again" a_page_goes_through_the_queue_again_after_a_pause_test "$page" 'False -> int.max(page.rest, page.pace)' 'False -> now_and_never()
+  }
+}
+
+fn now_and_never() -> Int {
+  case size {
+    0 -> 0
+    _ -> 9_000_000_000_000_000'
+  without "an item is not taken twice" an_item_is_not_taken_twice_test "$page" 'rules.order(one, item) == Eq' 'rules.order(one, item) == Eq && False'
+  without "a woken page looks" a_woken_page_looks_at_once_and_at_all_test "$page" '|| page.woken' ''
+  without "it looks at all" a_woken_page_looks_at_once_and_at_all_test "$page" 'woken: True, due: True' 'woken: True'
+  without "a fault ends the intake" a_fault_ends_the_page_with_its_last_lane_test "$page" 'page.fault != None || rules' 'rules'
+  without "a failed look is a fault" a_failed_look_ends_the_page_with_its_last_lane_test "$page" 'Returned(Looked(Error(fault))) ->
+          Page(..page, fault: option.or(page.fault, Some(fault)))' 'Returned(Looked(Error(_))) -> page'
+  without "so is one without an answer" a_look_without_an_answer_ends_the_page_test "$page" '_ -> Page(..page, fault: option.or(page.fault, Some(rules.lost)))' '_ -> page'
+  without "a lane can ask for a pause" a_lane_that_asks_for_a_pause_gets_it_test "$page" 'pause: int.max(page.pause, clock() + delay)' 'pause: page.pause'
+  without "a stop ends the intake" a_stopping_worker_takes_nothing_more_test "$page" 'page.fault != None || rules.halted()' 'page.fault != None'
+  without "a page ends its deliveries" a_page_that_is_given_up_leaves_no_process_test "$poller" '[stop_task(Pid, Timer) || {Pid, Timer} <- Tasks],
+    [receive {'"'EXIT'"', Pid, _} -> ok end || {Pid, _} <- Tasks],' ''
+  without "and what names lanes" nor_one_that_names_a_lane_test "$poller" 'stop_task(Pid, none) -> exit(Pid, shutdown)' 'stop_task(Pid, none) -> exit(Pid, kill)'
+  without "a death is a failure of the item" a_delivery_that_dies_is_a_failure_of_its_item_test "$page" 'DiedFirst, Delivers(_) -> record(Died)' 'DiedFirst, Delivers(_) -> next()'
+  without "a delivery has a limit" a_delivery_that_does_not_return_is_ended_test "$page" 'Some(rules.limit))' 'None)'
+  without "it is gone before it is counted" a_delivery_that_does_not_return_is_ended_test "$poller" 'end_task(Pid),
+                {ended' 'forget(Pid),
+                {ended'
+  without "one bad name spoils no other" an_item_whose_lane_cannot_be_named_is_a_failure_test "$poller" '_ -> together([fun() -> Name(Item) end || Item <- Items], Ms)' '_ -> [died_first || _ <- Items]'
+  without "naming has a limit" naming_a_lane_that_does_not_return_is_a_failure_test "$poller" 'folio_ffi:left(Until) ->' 'infinity ->'
+  without "a wait has a bound beside a long queue" a_wait_does_not_depend_on_what_others_have_behind_it_test "$page" 'let next = next(page)' 'let next = Error(Nil)'
   server=start_cluster
   module=lanes_check
-  without "a backlog of one instance is no delay" backlog "$page" 'soon: now, late:)' 'soon: now + rules.idle, late:)'
-  without "each sees its own in order" backlog "$page" 'Some(_) -> page.passed' 'Some(_) -> []'
-  without "a failed look is the last of its page" failing "$page" 'Error(fault) -> Page(..page, fault: Some(fault))' 'Error(_) -> Page(..page, soon: clock() + rules.idle, late: clock() + rules.idle)'
+  without "a backlog of one instance is no delay" backlog "$page" '!page.ended
+        || page.at <= now' 'page.at <= now'
+  without "each sees its own in order" backlog "$page" 'case at_work(page, owner) || hidden, known {' 'case at_work(page, owner), known {'
+  without "its next item is found at once" starved "$page" 'let next = next(page)' 'let next = Error(Nil)'
+  without "a death is counted" dying "$runtime" 'page.Died -> count("died", "died")' 'page.Died -> Ok(page.Stop(0))'
+  without "a delivery has an end" endless "$page" 'Some(rules.limit))' 'None)'
+  without "a stop ends what traps exits" endless "$poller" 'stop_task(Pid, _Timer) -> exit(Pid, kill)' 'stop_task(Pid, _Timer) -> exit(Pid, shutdown), self() ! {'"'EXIT'"', Pid, kill}'
+  without "a failed look is the last of its page" failing "$page" 'Returned(Looked(Error(fault))) ->
+          Page(..page, fault: option.or(page.fault, Some(fault)))' 'Returned(Looked(Error(_))) -> page'
   without "a running page is woken" followed "$poller" 'Pid ! folio_wake,' ''
   without "a lane for each name of a receiver" letters "$engine" '|> result.map(name)' '|> result.replace("")'
   without "one name has one lane" letters "$engine" '|> result.map(name)' '|> result.replace(work.id)'

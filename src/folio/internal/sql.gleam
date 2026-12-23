@@ -97,6 +97,11 @@ pub fn within(ms: Int) -> Pace {
 /// instance of `lanes` kept its order.
 pub const worker = Pace(5000, turn_ms, Some(10))
 
+/// How long after its start a call has ended, whatever it waits for.
+pub fn longest(pace: Pace) -> Int {
+  pace.begin + pace.finish
+}
+
 /// Where a call's transactions run, and when it gives up, as times of
 /// `clock`: everything has ended by `until`, and nothing is waited for and
 /// no attempt begun after `begin`. One call has one of each, for all it does.

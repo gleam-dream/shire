@@ -37,7 +37,7 @@ type Store =
 
 /// A turn or a receiver that has begun and waits until it is let go.
 type Held {
-  Held(item: String, by: Pid, go: Subject(Nil))
+  Held(instance: String, item: String, by: Pid, go: Subject(Nil))
 }
 
 type World {
@@ -60,7 +60,9 @@ const scenarios = [
   #("followed", followed),
   #("stopped", stopped),
   #("failing", failing),
-  #("killed", killed),
+  #("starved", starved),
+  #("dying", dying),
+  #("endless", endless),
   #("crowd", crowd),
   #("letters", letters),
   #("broken", broken),
@@ -110,7 +112,11 @@ fn world(database: String) -> World {
     )
   }
   let ctx = context.rooted("lanes", codec.text) |> context.revision(1)
-  let #(ctx, work) = at(ctx, "work", fn(c: #(String, String)) { c.0 })
+  let #(ctx, work) =
+    at(ctx, "work", fn(c: #(String, String)) {
+      dies(c.1 == "dies in the key")
+      c.0
+    })
   // Each item has an instance of its own here: a deadline would take the place
   // of the one before it.
   let #(ctx, queue) =
@@ -124,8 +130,9 @@ fn world(database: String) -> World {
         work,
         port.none(),
         decide: fn(_, _, c, _) {
+          dies(c.1 == "dies in the rule")
           case c.0 {
-            "held" <> _ -> wait(held, c.1)
+            "held" <> _ -> wait(held, c.0, c.1)
             _ -> Nil
           }
           workflow.Accept(Nil, Nil)
@@ -164,6 +171,7 @@ fn world(database: String) -> World {
     |> context.build
   let store = installed.open(definition, pool)
   let name = fn(letter) {
+    dies(letter == "dies in the name")
     case string.split(letter, " ") {
       ["none", ..] -> panic as "this letter has no name"
       [name, ..] -> name
@@ -171,8 +179,9 @@ fn world(database: String) -> World {
     }
   }
   let receive = fn(_, letter, _) {
+    dies(letter == "dies")
     case letter {
-      "a" | "held" <> _ -> Ok(wait(held, letter))
+      "a" | "held" <> _ -> Ok(wait(held, letter, letter))
       "none" <> _ -> Error(error.Rejected("the receiver was called"))
       _ -> Ok(Nil)
     }
@@ -182,9 +191,18 @@ fn world(database: String) -> World {
   World(pool, store, work, queue, held)
 }
 
-fn wait(held: Subject(Held), item: String) -> Nil {
+/// A process that this one is linked to fails, which no code can catch.
+fn dies(here: Bool) -> Nil {
+  use <- bool.guard(!here, Nil)
+  process.kill(process.spawn(process.sleep_forever))
+  process.sleep_forever()
+}
+
+fn wait(held: Subject(Held), instance: String, item: String) -> Nil {
   let go = process.new_subject()
-  process.send(held, Held(item, process.self(), go))
+  // Application code may do this, and is ended all the same.
+  process.trap_exits(item == "endless")
+  process.send(held, Held(instance, item, process.self(), go))
   process.receive_forever(go)
 }
 
@@ -303,6 +321,8 @@ fn followed(w: World) -> Nil {
   let assert 0 = done(w)
   list.each(letters, fn(one) { process.send(one.go, Nil) })
   until("what follows the letter", 1000, fn() { done(w) == 1 })
+  // The worker ends that turn after a while, and then looks in any case.
+  let assert True = process.is_alive(first.by) as "it waited for the held turn"
   let_go(w, first, 2)
   let assert Ok(Nil) = runtime.stop(worker)
   io.println(
@@ -384,30 +404,158 @@ fn failing(w: World) -> Nil {
   )
 }
 
-/// A lane is killed in a page that has done much since it began. The page is
-/// lost with it, which is told, and the next one does the rest.
-fn killed(w: World) -> Nil {
+/// Queue this many items for one instance, without its key function.
+fn put(w: World, instance: String, item: String, many: Int) -> Nil {
+  let text = fn(text) {
+    "rtrim(translate(encode('" <> text <> "', 'base64'), '+/', '-_'), '=')"
+  }
+  installed.execute(
+    w.pool,
+    "INSERT INTO lanes.folio_pending (id, due, machine, command, depth)
+     SELECT 'work:' || gen_random_uuid(), (extract(epoch FROM clock_timestamp()) * 1000)::bigint, 'work', " <> text(
+      instance,
+    ) <> " || '.' || " <> text(item) <> ", 1 FROM generate_series(1, " <> int.to_string(
+      many,
+    ) <> ")",
+  )
+  // The next ones are due later.
+  process.sleep(2)
+}
+
+/// The next item of an instance that is free waits for a few looks, though much
+/// is queued behind it for one that is held. This worker polls once a minute.
+fn starved(w: World) -> Nil {
   let events = process.new_subject()
-  queued(w, "held", "first")
-  let worker = worker(installed.observed(w.store, process.send(events, _)), 20)
-  let first = taken(w)
-  list.each(numbers(40), fn(n) { queued(w, "one", n) })
-  until("the others", 3000, fn() { done(w) == 40 })
-  let assert False = lost(events, False)
-  process.kill(first.by)
-  until("the loss", 1000, fn() { lost(events, False) })
-  queued(w, "b", "x")
-  let_go(w, first, 42)
+  put(w, "held slow", "first", 1)
+  put(w, "held", "first", 1)
+  put(w, "held slow", "x", 100)
+  put(w, "held", "second", 1)
+  put(w, "held slow", "x", 1600)
+  let worker =
+    worker(installed.observed(w.store, process.send(events, _)), 60_000)
+  let assert #([free], [_]) =
+    list.partition([taken(w), taken(w)], fn(one) { one.instance == "held" })
+  // The page has gone to the end of the queue.
+  let before = looks(events, 0, 500)
+  let assert True = before >= 1700 / 16
+  process.send(free.go, Nil)
+  let assert "second" = taken(w).item
+  let after = looks(events, 0, 500)
+  // The one that found it. Those of the turn's own end are no looks.
+  let assert True = after <= 4 as { int.to_string(after) <> " looks" }
   let assert Ok(Nil) = runtime.stop(worker)
   io.println(
-    "postgres: a lane that was killed ended its long page, which was told, and the next page did the rest",
+    "postgres: the next item of a free instance was found after "
+    <> int.to_string(after)
+    <> " looks, with 1600 items of another one behind it",
   )
 }
 
-fn lost(events: Subject(telemetry.Event), seen: Bool) -> Bool {
+/// Code whose process dies is a failure of its own item, wherever it runs. The
+/// third pauses the item, with a reason, and nothing else notices.
+fn dying(w: World) -> Nil {
+  let events = process.new_subject()
+  put(w, "a", "dies in the key", 1)
+  put(w, "b", "dies in the rule", 1)
+  queued(w, "dies", "alone")
+  queued(w, "dies in the name", "alone")
+  queued(w, "held", "killed")
+  list.each(numbers(40), fn(n) { queued(w, "one", n) })
+  let worker = worker(installed.observed(w.store, process.send(events, _)), 20)
+  list.each(numbers(3), fn(_) { process.kill(taken(w).by) })
+  until("the others", 3000, fn() { done(w) == 40 })
+  let paused = fn() {
+    let assert Ok(items) = runtime.quarantined(w.store, 10)
+    list.map(items, fn(item) { #(item.failures, item.reason) })
+  }
+  until("the pauses", 3000, fn() { list.length(paused()) == 5 })
+  let assert [#(3, "died")] = list.unique(paused())
+  let assert ["died", "died", "died", "died", "died"] = told(events, [])
+  // An instance goes on beside its paused item.
+  queued(w, "b", "x")
+  until("the instance", 3000, fn() { done(w) == 41 })
+  whole(w)
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: a key function, a rule, a receiver and the name of a lane whose process died, and a turn that was killed, were three failures of their items each, beside 40 others",
+  )
+}
+
+/// A turn that never ends is ended once none of it could commit, and counted.
+/// A worker that stops ends it too, though its code traps exits.
+fn endless(w: World) -> Nil {
+  let events = process.new_subject()
+  put(w, "held", "endless", 1)
+  let worker = worker(installed.observed(w.store, process.send(events, _)), 20)
+  let first = taken(w)
+  let from = micros()
+  queued(w, "one", "x")
+  until("the other", 3000, fn() { done(w) == 1 })
+  let again = taken(w)
+  let took = { micros() - from } / 1000
+  let assert False = process.is_alive(first.by)
+  // A begun attempt has 5 s, and may begin after 5 s.
+  let assert True = took >= 10_000 as { int.to_string(took) <> " ms" }
+  let assert Ok([runtime.Queued(reason: "did not return", ..), ..]) =
+    runtime.queues(w.store)
+  let assert Ok(Nil) = runtime.stop(worker)
+  let assert False = process.is_alive(again.by)
+  let assert [] = told(events, [])
+  whole(w)
+  io.println(
+    "postgres: a turn that never returned was ended after "
+    <> int.to_string(took)
+    <> " ms and counted, and a stop ended its next run",
+  )
+}
+
+/// Every place and every connection is there again.
+fn whole(w: World) -> Nil {
+  until("the places", 1000, fn() {
+    places(#(pog.named_connection(w.pool), "lanes")) == #(0, 0)
+  })
+  let has = process.new_subject()
+  let db = pog.named_connection(w.pool)
+  let all =
+    list.map(numbers(20), fn(_) {
+      use <- process.spawn
+      let _ =
+        pog.transaction(db, fn(tx) {
+          let assert Ok(_) = pog.query("SELECT 1") |> pog.execute(tx)
+          process.send(has, Nil)
+          process.sleep_forever()
+          Ok(Nil)
+        })
+      Nil
+    })
+  list.each(all, fn(_) {
+    let assert Ok(Nil) = process.receive(has, 10_000) as "a connection is gone"
+  })
+  list.each(all, fn(pid) {
+    process.unlink(pid)
+    process.kill(pid)
+  })
+}
+
+/// What was told of items that were paused. No page was lost.
+fn told(
+  events: Subject(telemetry.Event),
+  faults: List(String),
+) -> List(String) {
   case process.receive(events, 0) {
-    Ok(telemetry.PageLost(..)) -> lost(events, True)
-    Ok(_) -> lost(events, seen)
+    Ok(telemetry.PageLost(..)) -> panic as "a page was lost"
+    Ok(telemetry.Quarantined(fault:, ..)) -> told(events, [fault, ..faults])
+    Ok(_) -> told(events, faults)
+    Error(Nil) -> faults
+  }
+}
+
+/// How many looks there were until none came for so many milliseconds.
+fn looks(events: Subject(telemetry.Event), seen: Int, quiet: Int) -> Int {
+  case process.receive(events, quiet) {
+    Ok(telemetry.Called(call: telemetry.Upkeep, ..)) ->
+      looks(events, seen + 1, quiet)
+    Ok(_) -> looks(events, seen, quiet)
     Error(Nil) -> seen
   }
 }

@@ -42,7 +42,9 @@ pub type Event {
   /// each restart by its supervisor.
   WorkerStarted(context: String)
   /// A page of deliveries ended without an answer, because a process of the
-  /// worker was killed or raised. What it had not delivered stays pending.
+  /// worker's own was killed. What it had not delivered stays pending. A
+  /// delivery whose code dies or does not return is no such case: it is a failure
+  /// of its item, with the reason `died` or `did not return`.
   PageLost(context: String)
   /// The observer was a thousand events behind, or not running, and this many
   /// were lost.
