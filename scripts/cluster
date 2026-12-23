@@ -20,7 +20,8 @@ discard() {
       pg_ctl -D "$tmp/$server" -m fast -w stop > /dev/null || return
     fi
   done
-  rm -rf -- "$tmp"
+  # A program that a check has killed may still write in a copy as it ends.
+  rm -rf -- "$tmp" 2> /dev/null || { sleep 2 && rm -rf -- "$tmp"; }
 }
 
 start_cluster() {
