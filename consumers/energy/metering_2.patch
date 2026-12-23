@@ -1,0 +1,119 @@
+--- a/src/metering/reading.gleam
++++ b/src/metering/reading.gleam
+@@ -36,9 +36,17 @@
+ 
+ /// What is announced with each version.
+ pub type UseKnown {
+-  UseKnown(household: String, month: Int, reading: Reading)
++  UseKnown(household: String, month: Int, reading: Reading, replaces: Replaces)
+ }
+ 
++pub type Replaces {
++  /// The version before, in kWh by day and by night together.
++  Use(kwh: Int)
++  Nothing
++  /// The first release did not say it.
++  NotSaid
++}
++
+ /// A month is counted from January of the year 0: 24314 is March 2026.
+ pub type Command {
+   /// The month is about to be read. From here on it does not stay unknown.
+@@ -155,15 +163,22 @@
+       ),
+     ]
+     Known(reading, verifying) -> {
+-      let #(old_version, was_verifying) = case step.before {
+-        Some(Known(old, verifying)) -> #(old.version, verifying)
+-        Some(Missing) | None -> #(0, False)
++      let #(old_version, replaces, was_verifying) = case step.before {
++        Some(Known(old, verifying)) -> #(
++          old.version,
++          Use(old.day_kwh + old.night_kwh),
++          verifying,
++        )
++        Some(Missing) | None -> #(0, Nothing, False)
+       }
+       let announced = case reading.version == old_version {
+         True -> []
+         False -> [
+           workflow.disarm(estimate),
+-          event.announce(use_known, UseKnown(household, month, reading)),
++          event.announce(
++            use_known,
++            UseKnown(household, month, reading, replaces),
++          ),
+         ]
+       }
+       let visit = case was_verifying, verifying {
+@@ -305,11 +320,27 @@
+       },
+       from: fn(p) { Ok(Reading(p.0.0, p.0.1, p.1.0, p.1.1)) },
+     )
+-  codec.pair(codec.pair(codec.text, codec.integer), reading)
++  // As the first release wrote it, byte for byte. Text of it may still wait.
++  let first = codec.pair(codec.pair(codec.text, codec.integer), reading)
++  let next = codec.pair(first, codec.option(codec.integer))
++  codec.upgrade("use known", first, next)
+   |> codec.map(
+-    format: "use known",
+-    into: fn(u: UseKnown) { #(#(u.household, u.month), u.reading) },
+-    from: fn(p) { Ok(UseKnown(p.0.0, p.0.1, p.1)) },
++    format: "use known, and what it replaces",
++    into: fn(u: UseKnown) {
++      let known = #(#(u.household, u.month), u.reading)
++      case u.replaces {
++        NotSaid -> codec.Previous(known)
++        Nothing -> codec.Current(#(known, None))
++        Use(kwh) -> codec.Current(#(known, Some(kwh)))
++      }
++    },
++    from: fn(revision) {
++      let #(#(#(household, month), reading), replaces) = case revision {
++        codec.Previous(known) -> #(known, NotSaid)
++        codec.Current(#(known, None)) -> #(known, Nothing)
++        codec.Current(#(known, Some(kwh))) -> #(known, Use(kwh))
++      }
++      Ok(UseKnown(household, month, reading, replaces))
++    },
+   )
+-  |> codec.initial("use known", _)
+ }
+--- a/src/metering.gleam
++++ b/src/metering.gleam
+@@ -67,7 +67,7 @@
+   ports: Ports(mode),
+   waits: Waits,
+ ) -> Result(Metering(mode), context.Problem) {
+-  let ctx = context.rooted("metering", codec.text) |> context.revision(1)
++  let ctx = context.rooted("metering", codec.text) |> context.revision(2)
+   let #(ctx, use_known) =
+     event.declare(ctx, "use_known", command: reading.use_known(), key: fn(u) {
+       [u.household, int.to_string(u.month), int.to_string(u.reading.version)]
+--- a/test/metering_test.gleam
++++ b/test/metering_test.gleam
+@@ -14,8 +14,9 @@
+ }
+ import metering/reading.{
+   type Month, CannotTell, Changed, Confirm, Confirmed, Correct, Corrected,
+-  Estimated, Expect, Known, Measured, Missing, Reading, Record, Verify,
++  Estimated, Expect, Known, Measured, Missing, Reading, Record, UseKnown, Verify,
+ }
++import shire/codec
+ import shire/port.{type Memory}
+ import shire/runtime.{
+   type Outcome, type Store, Accepted, Open, Owed, Refused, Settled,
+@@ -470,4 +471,13 @@
+   let year = memory.year(runtime.data(store), "h", before: jan + 14)
+   assert list.map(year, fn(m) { m.0 - jan })
+     == [13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2]
++}
++
++pub fn what_the_first_release_announced_is_still_read_test() {
++  let old = "1.YURFLk1qUXpNakk.VFdwQmR5NU5WRUYzLllsZFdhR016Vm5sYVYxRXVUVkU"
++  let assert Ok(known) = codec.decode(reading.use_known(), old)
++  assert known
++    == UseKnown("h1", 24_322, Reading(200, 100, Measured, 1), reading.NotSaid)
++  // A worker writes it back to find its receipt.
++  assert codec.encode(reading.use_known(), known) == Ok(old)
+ }
