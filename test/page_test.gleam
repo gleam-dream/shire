@@ -165,8 +165,7 @@ pub fn an_instance_has_one_lane_test() {
   let assert Some(#("k", 1)) =
     looked(loop, Ok([#("k", 2), #("other", 3), #("k", 4)]))
   let assert [Held(#("other", 3), _)] = begun(loop, 1)
-  let assert None =
-    looked(loop, Ok([#("k", 1), #("k", 2), #("other", 3), #("k", 4)]))
+  // That was the end of the queue, and the page waits there.
   nothing(loop)
   end(first, Ok(Continue))
   // One of its items was passed over, so the look begins with the oldest.
@@ -193,19 +192,104 @@ pub fn an_item_that_was_passed_over_is_next_for_its_instance_test() {
 }
 
 /// Otherwise the first items of a busy instance are all that a page sees.
-pub fn only_its_own_end_brings_a_page_back_test() {
-  let loop = page([#("k", 1), ..others(2, 15)], idle, never)
-  let assert [_, ..rest] = begun(loop, 16)
-  list.each(list.take(rest, 8), end(_, Ok(Continue)))
-  let waiting = list.map(others(17, 16), fn(item) { #("k", item.1) })
-  let assert Some(#(_, 16)) = looked(loop, Ok(waiting))
-  // Nothing of it could begin, so the page goes on only after a pause.
-  nothing(loop)
+pub fn a_page_looks_through_what_a_busy_instance_has_test() {
+  let loop = page([#("k", 1)], idle, never)
+  let assert [_] = begun(loop, 1)
   wake(loop.pid)
-  let assert Some(#("k", 32)) = looked(loop, Ok(others(33, 16)))
-  list.each(begun(loop, 8), end(_, Ok(Continue)))
-  let assert Some(#(_, 40)) = looked(loop, Ok([]))
+  // Nothing of it can begin, and the next look does not wait for that.
+  let assert Some(#("k", 1)) = looked(loop, Ok(of_k(2)))
+  let assert Some(#("k", 17)) = looked(loop, Ok(of_k(18)))
+  let assert Some(#("k", 33)) = looked(loop, Ok([#("other", 34)]))
+  let assert [other] = begun(loop, 1)
+  let assert #("other", 34) = other.item
+  // It has seen all, and stays at the end for a while. The end of a lane whose
+  // instance has nothing behind that is no reason to begin again.
+  nothing(loop)
+  end(other, Ok(Continue))
+  let assert Some(#("other", 34)) = looked(loop, Ok([]))
+  nothing(loop)
+  // What wakes it may be anywhere.
+  wake(loop.pid)
+  let assert Some(#("other", 34)) = looked(loop, Ok([]))
+  let assert None = looked(loop, Ok(of_k(2)))
   Nil
+}
+
+pub fn a_page_with_few_free_lanes_does_not_wait_either_test() {
+  let loop = page([#("k", 1), ..others(2, 14)], idle, never)
+  let assert [_, ..] = begun(loop, 15)
+  wake(loop.pid)
+  let assert Some(#(_, 15)) = looked(loop, Ok(of_k(16)))
+  let assert Some(#("k", 31)) = looked(loop, Ok([]))
+  Nil
+}
+
+pub fn few_free_lanes_do_not_delay_a_wake_or_what_is_next_test() {
+  let loop = page([#("k", 1), ..others(2, 14)], idle, never)
+  let assert [k, ..] = begun(loop, 15)
+  wake(loop.pid)
+  let assert Some(#(_, 15)) = looked(loop, Ok([]))
+  let assert None = looked(loop, Ok([#("k", 16)]))
+  nothing(loop)
+  end(k, Ok(Continue))
+  let assert None = looked(loop, Ok([#("k", 16)]))
+  let assert [Held(#("k", 16), _)] = begun(loop, 1)
+  // It is not taken for one that still has something behind the cursor.
+  nothing(loop)
+}
+
+pub fn the_end_of_a_busy_instance_leaves_the_cursor_test() {
+  let loop = page([#("k", 1)], idle, never)
+  let assert [first] = begun(loop, 1)
+  wake(loop.pid)
+  let assert Some(#("k", 1)) = looked(loop, Ok(of_k(2)))
+  let look = next(loop.looks)
+  let assert Some(#("k", 17)) = look.after
+  end(first, Ok(Continue))
+  process.send(look.answer, Ok(of_k(18)))
+  // One look for its next, and then on from where the page was.
+  let assert None = looked(loop, Ok(of_k(2)))
+  let assert [Held(#("k", 2), _)] = begun(loop, 1)
+  let assert Some(#("k", 33)) = looked(loop, Ok(of_k(34)))
+  let assert Some(#("k", 49)) = looked(loop, Ok([]))
+  nothing(loop)
+}
+
+pub fn a_later_item_does_not_begin_before_one_passed_over_test() {
+  let loop = page([#("k", 1), #("z", 2)], idle, never)
+  let assert [k, _] = begun(loop, 2)
+  wake(loop.pid)
+  let assert Some(#("z", 2)) = looked(loop, Ok(of_k(3)))
+  let look = next(loop.looks)
+  end(k, Ok(Continue))
+  process.send(look.answer, Ok([]))
+  // The oldest are all of another busy one, so the next of `k` is not among
+  // them. What comes at the cursor is later than that.
+  let of_z = list.map(others(1, 16), fn(item) { #("z", item.1) })
+  let assert None = looked(loop, Ok(of_z))
+  let assert Some(_) = looked(loop, Ok([#("k", 40)]))
+  // It is found when the page goes through the queue again, which is at once.
+  let assert None = looked(loop, Ok(of_z))
+  let assert Some(#("z", 16)) = looked(loop, Ok(of_k(17)))
+  let assert [Held(#("k", 17), _)] = begun(loop, 1)
+  Nil
+}
+
+pub fn a_page_goes_through_the_queue_again_after_a_pause_test() {
+  let loop = page([#("k", 1)], 20, never)
+  let assert [_] = begun(loop, 1)
+  let assert Some(#("k", 1)) = looked(loop, Ok(of_k(2)))
+  let assert Some(#("k", 17)) = looked(loop, Ok([]))
+  // One at the end after the pause, for what is new, and then from the oldest.
+  let assert Some(#("k", 17)) = looked(loop, Ok([]))
+  let assert None = looked(loop, Ok([#("k", 2), #("back", 3)]))
+  let assert [Held(#("back", 3), _)] = begun(loop, 1)
+  Nil
+}
+
+/// 16 items of `k` from this number on.
+fn of_k(from: Int) -> List(Item) {
+  list.map(others(from, 16), fn(item) { #("k", item.1) })
 }
 
 /// A look that began before a lane ended may show the item that the lane had.

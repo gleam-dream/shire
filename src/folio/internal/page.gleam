@@ -58,10 +58,14 @@ type Page(item, instance, fault) {
   Page(
     poll: Poll(item),
     running: List(#(instance, Lane)),
-    /// The instances of which a look has passed an item over, because one of
-    /// theirs was being delivered. When it ends, the next look begins with the
-    /// oldest item: the cursor may be past the one that is next in order.
+    /// The instances with an item behind the cursor that a look has passed
+    /// over, because one of theirs was being delivered. When it ends, one look
+    /// at the oldest items finds what is next in order. What the cursor finds of
+    /// them is later, and is passed over too.
     passed: List(instance),
+    /// Once the cursor was at the end with such items behind it: when to go
+    /// through the queue again. Until then it stays there.
+    rest: Option(Int),
     /// Whether something ended since the last look at the oldest item, and may
     /// have left work behind the cursor.
     again: Bool,
@@ -88,8 +92,8 @@ pub fn step(
         False -> now
       }
       let poll = Poll(..poll, batch: [])
-      Page(poll, [], [], False, next, now + rules.idle, now, None)
-      |> take(rules, _, found)
+      Page(poll, [], [], None, False, next, now + rules.idle, now, None)
+      |> take(rules, _, [], found)
       |> pair.first
       |> run(rules, _)
     }
@@ -130,7 +134,9 @@ fn run(
   let closed = rules.halted() || page.fault != None
   case page.running, page.fault {
     [], Some(fault) -> Error(fault)
-    [], None -> Ok(#(page.poll, left(int.max(page.soon, page.pause))))
+    // Only this page knows what is behind the cursor.
+    [], None if closed || page.passed == [] || page.poll.cursor == None ->
+      Ok(#(page.poll, left(int.max(page.soon, page.pause))))
     _, _ -> {
       let wait = case closed || free == 0 {
         True -> None
@@ -143,7 +149,8 @@ fn run(
         Quiet -> run(rules, look(rules, page))
         Woken -> {
           let now = clock()
-          run(rules, Page(..page, again: True, soon: now, late: now))
+          let rest = option.map(page.rest, fn(_) { now })
+          run(rules, Page(..page, rest:, again: True, soon: now, late: now))
         }
         Ended(lane, outcome) -> run(rules, ended(page, lane, outcome))
       }
@@ -160,40 +167,67 @@ fn look(
     Error(fault) -> Page(..page, fault: Some(fault))
     Ok(found) -> {
       let before = list.length(page.running)
-      let #(page, seen) = take(rules, Page(..page, poll: after(None)), found)
+      let hidden = case from {
+        None -> []
+        Some(_) -> page.passed
+      }
+      let #(page, seen) =
+        take(rules, Page(..page, poll: after(None)), hidden, found)
       let now = clock()
       let page = Page(..page, late: now + rules.idle)
       let all = list.length(seen) == list.length(found)
+      let cursor = option.from_result(list.last(seen))
+      let runs = fn(one) { list.key_find(page.running, one) != Error(Nil) }
       case all && list.length(found) < size {
         // Nothing more is due.
-        True -> {
+        True if from == None || page.passed == [] -> {
           let soon = case page.again && from != None {
             True -> now
             False -> now + rules.idle
           }
-          let poll = Poll(..page.poll, cursor: None)
-          Page(..page, poll:, again: False, soon:)
+          Page(..anew(page, soon), passed: list.filter(page.passed, runs))
+        }
+        True -> {
+          let rest = option.unwrap(page.rest, now + rules.idle)
+          case rest <= now || !list.all(page.passed, runs) {
+            True -> anew(page, now)
+            False -> {
+              let poll = after(option.or(cursor, from))
+              let poll = Poll(..poll, pass: page.poll.pass)
+              Page(..page, poll:, rest: Some(rest), soon: rest, late: rest)
+            }
+          }
         }
         False -> {
-          let cursor = option.from_result(list.last(seen))
           let poll = Poll(..after(cursor), pass: page.poll.pass)
-          // A busy instance may have thousands, and its next end begins anew.
-          let soon = case list.length(page.running) > before {
-            True -> now
-            False -> now + rules.idle
+          // All of it may be of busy instances, which can have thousands.
+          let late = case list.length(page.running) > before {
+            True -> page.late
+            False -> now
           }
-          Page(..page, poll:, soon:)
+          Page(..page, poll:, soon: now, late:)
         }
       }
     }
   }
 }
 
-/// Begin a lane for each instance that has none, as long as one is free. Gives
-/// the items that were looked at: those after them are for another look.
+/// The next look is then, and begins with the oldest item.
+fn anew(
+  page: Page(item, instance, fault),
+  at: Int,
+) -> Page(item, instance, fault) {
+  let poll = Poll(..page.poll, cursor: None)
+  Page(..page, poll:, passed: [], rest: None, again: False, soon: at, late: at)
+}
+
+/// Begin a lane for each instance that has none and is not `hidden`, as long as
+/// one is free. Gives the items that were looked at: those after them are for
+/// another look.
 fn take(
   rules: Rules(item, instance, fault),
   page: Page(item, instance, fault),
+  hidden: List(instance),
   found: List(item),
 ) -> #(Page(item, instance, fault), List(item)) {
   let free = size - list.length(page.running)
@@ -203,7 +237,9 @@ fn take(
       #([], page.passed, []),
     )
     let instance = rules.lane(item)
-    let runs = list.key_find(page.running, instance) != Error(Nil)
+    let runs =
+      list.key_find(page.running, instance) != Error(Nil)
+      || list.contains(hidden, instance)
     case runs, list.key_find(lanes, instance) {
       True, _ -> list.Continue(#(lanes, [instance, ..passed], [item, ..seen]))
       False, Ok(items) -> {
@@ -248,8 +284,8 @@ fn ended(
     list.any(gone, fn(one) { list.contains(page.passed, one.0) })
   {
     True -> {
-      let poll = Poll(..page.poll, cursor: None)
-      Page(..page, poll:, passed: [], late: now)
+      let poll = Poll(..page.poll, pass: pass_limit)
+      Page(..page, poll:, late: now)
     }
     False -> page
   }

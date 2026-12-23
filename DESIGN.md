@@ -376,14 +376,17 @@ back to the oldest item.
 
 **While a lane still runs, those that are free take the next items**, never more
 than 16 at once and never two of one instance. An item of an instance that has a
-lane is passed over. When that lane ends, the next look begins with the oldest
-item, so what was passed over is next in its order. The end of any other lane
-leaves the place in the queue as it is: otherwise the first items of a busy
-instance would be all that the worker sees. It looks again when half of the
-lanes are free, or after its poll interval if any is. A look at which no lane
-could begin also waits for that interval, because a busy instance may have
-thousands of items. So what is due behind them is reached 16 items further each
-time, or once they are done.
+lane is passed over. When that lane ends, one look at the oldest items finds what
+is next in its order, and the page goes on from where it was. What it meets there
+of an instance that it has passed over is later in order, and is passed over too.
+It looks again when half of the lanes are free, or after its poll interval if any
+is.
+
+**A look at which no lane could begin is followed by the next one at once.** A
+busy instance may have thousands of items, and what is due behind them must not
+wait for it. At the end of the queue the page stays for a poll interval, where it
+finds what is new, and then goes through the queue again. So a busy instance
+costs one query for every 16 items that it has waiting, in each interval.
 
 So a page may go on for as long as there is work, and what a loop must notice is
 noticed inside the page: a stop and a wake before each item, and a failed look

@@ -486,6 +486,10 @@ way, unrelated items of that loop came late by, in ms:
 (`examples/src/blocked_page.gleam`, one item due every 50 ms and a poll of 20 ms;
 [what was run](RESULTS.md#beside-one-slow-item).) 16 slow instances at once still
 hold up the rest, and later items of the same instance wait for the slow one.
+Items of others that are due after those wait only until the worker has looked
+through them: 0.1 s behind 1,000 ([measured](RESULTS.md#behind-the-backlog-of-one-instance)).
+While that instance is busy, this costs a query for every 16 of its items in each
+`poll`. With long backlogs keep `poll` at 100 ms or more.
 Keep turns short, or give slow workflows a context of their own.
 
 After a restart of PostgreSQL expect several seconds of `Busy`, until the driver

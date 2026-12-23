@@ -351,6 +351,28 @@ used too:
 The most of all nine runs after was 183 ms. In them no unrelated item lost more
 than one attempt.
 
+### Behind the backlog of one instance
+
+One instance has 1,000 due items, and one item of another instance is due after
+them. How long that one waited:
+
+| The instance in front | `poll` | One page after the other | Free lanes go on, looking through the backlog |
+| --- | ---: | ---: | ---: |
+| Each turn takes 1 s | 1 s | 997 s | 0.08–0.09 s |
+| | 100 ms | 997 s | 0.09–0.12 s |
+| Each attempt meets a conflict, for the 5 s of a turn | 1 s | 415 s | 0.09–0.13 s |
+| | 100 ms | 414 s | 0.09–0.19 s |
+
+One run each before and three after, at a load average of 14 to 54. It took 64 to
+66 queries. While the instance in front stays busy, the worker sends 58 queries a
+second with a `poll` of 1 s, 376 with 100 ms and 796 with 10 ms, instead of 1 and
+10 with the first two.
+
+With turns that take no time, 3,000 items of one instance and 501 of others after
+them were done at 1,017 a second (877–1,131) before and 1,056 (652–1,422) since,
+in six runs of each by turns at a load of 15 to 24, with 250 to 260 queries before
+and 1,193 to 1,633 since.
+
 ### What the journal's key costs
 
 One caller, one small command after the other, on ten million receipts: 30

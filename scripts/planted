@@ -252,9 +252,23 @@ lanes() {
   without "free lanes take the next items" free_lanes_take_the_next_items_test "$page" 'free >= size / 2 ->' 'False ->'
   without "an instance has one lane" an_instance_has_one_lane_test "$page" 'list.key_find(page.running, instance) != Error(Nil)' 'False'
   without "what was passed over is next" an_item_that_was_passed_over_is_next_for_its_instance_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { False }'
-  without "a look goes on behind the last one" only_its_own_end_brings_a_page_back_test "$page" 'False -> #(poll.cursor' 'False -> #(None'
-  without "any other lane leaves the cursor" only_its_own_end_brings_a_page_back_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { page.passed != [] }'
-  without "a pause after nothing could begin" only_its_own_end_brings_a_page_back_test "$page" 'list.length(page.running) > before' 'before >= 0'
+  without "a look goes on behind the last one" a_page_looks_through_what_a_busy_instance_has_test "$page" 'False -> #(poll.cursor' 'False -> #(None'
+  without "any other lane leaves the page at the end" a_page_looks_through_what_a_busy_instance_has_test "$page" 'fn(one) { list.contains(page.passed, one.0) }' 'fn(_) { page.passed != [] }'
+  without "no wait behind a busy instance" a_page_looks_through_what_a_busy_instance_has_test "$page" 'soon: now, late:)' 'soon: now + rules.idle, late:)'
+  without "no wait there with few free lanes" a_page_with_few_free_lanes_does_not_wait_either_test "$page" 'False -> now
+          }
+          Page(..page, poll:, soon: now, late:)' 'False -> page.late
+          }
+          Page(..page, poll:, soon: now, late:)'
+  without "a pause at the end of the queue" a_page_looks_through_what_a_busy_instance_has_test "$page" 'option.unwrap(page.rest, now + rules.idle)' 'option.unwrap(page.rest, now)'
+  without "a wake ends that pause" a_page_looks_through_what_a_busy_instance_has_test "$page" 'option.map(page.rest, fn(_) { now })' 'page.rest'
+  without "a page begins again after it" a_page_goes_through_the_queue_again_after_a_pause_test "$page" 'rest <= now || ' ''
+  without "its end leaves the cursor" the_end_of_a_busy_instance_leaves_the_cursor_test "$page" 'pass: pass_limit)' 'cursor: None)'
+  without "a page goes on for what it passed over" the_end_of_a_busy_instance_leaves_the_cursor_test "$page" 'closed || page.passed == [] ||' 'True ||'
+  without "its next is found at once with few free lanes" few_free_lanes_do_not_delay_a_wake_or_what_is_next_test "$page" 'passed: list.filter(page.passed, runs)' 'passed: []'
+  without "so is what a wake is for" few_free_lanes_do_not_delay_a_wake_or_what_is_next_test "$page" 'soon: at, late: at)' 'soon: at)'
+  without "nothing overtakes what was passed over" a_later_item_does_not_begin_before_one_passed_over_test "$page" 'Some(_) -> page.passed' 'Some(_) -> []'
+  without "what was passed over is found again" a_later_item_does_not_begin_before_one_passed_over_test "$page" ' || !list.all(page.passed, runs)' ''
   without "no more lanes than a page has" there_are_never_more_lanes_than_items_in_a_page_test "$page" 'list.length(lanes) < free' 'list.length(lanes) < size'
   without "a look at the oldest on the way" the_oldest_come_round_again_test "$page" 'poll.pass >= pass_limit' 'poll.pass < 0'
   without "a fault ends the intake" a_fault_ends_the_page_with_its_last_lane_test "$page" ' || page.fault != None' ''
@@ -266,6 +280,8 @@ lanes() {
   without "a woken page looks" a_woken_page_looks_at_once_and_at_all_test "$page" 'soon: now, late: now))' 'soon: page.soon))'
   server=start_cluster
   module=lanes_check
+  without "a backlog of one instance is no delay" backlog "$page" 'soon: now, late:)' 'soon: now + rules.idle, late:)'
+  without "each sees its own in order" backlog "$page" 'Some(_) -> page.passed' 'Some(_) -> []'
   without "a failed look is the last of its page" failing "$page" 'Error(fault) -> Page(..page, fault: Some(fault))' 'Error(_) -> Page(..page, soon: clock() + rules.idle, late: clock() + rules.idle)'
   without "a running page is woken" followed "$poller" 'Pid ! folio_wake,' ''
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'

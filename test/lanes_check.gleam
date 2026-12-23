@@ -52,6 +52,7 @@ type World {
 
 const scenarios = [
   #("free", free),
+  #("backlog", backlog),
   #("followed", followed),
   #("stopped", stopped),
   #("failing", failing),
@@ -231,6 +232,40 @@ fn free(w: World) -> Nil {
   let assert Ok(Nil) = runtime.stop(worker)
   io.println(
     "postgres: a worker did 80 items of other instances beside a turn that was held, and none of the same one",
+  )
+}
+
+/// What a busy instance has waiting is no delay for the others: this worker polls
+/// once a minute, and what is due behind it comes all the same. Each instance
+/// sees its own in due order, though looks pass over them meanwhile.
+fn backlog(w: World) -> Nil {
+  list.each(numbers(40), fn(n) { queued(w, "held", n) })
+  list.each(numbers(60), fn(n) {
+    list.each(["a", "b", "c"], fn(name) { queued(w, name, n) })
+  })
+  queued(w, "last", "x")
+  installed.execute(
+    w.pool,
+    "CREATE TABLE public.queued AS SELECT id, row_number() OVER (ORDER BY due, id) AS place FROM lanes.folio_pending",
+  )
+  let assert 221 = waits(w)
+  let worker = worker(w.store, 60_000)
+  let first = taken(w)
+  until("the others", 3000, fn() { done(w) == 181 })
+  let_go(w, first, 221)
+  let assert 0 =
+    installed.number(
+      w.pool,
+      "SELECT count(*) FROM (SELECT place < lag(place) OVER (PARTITION BY owner ORDER BY recorded_at) AS early FROM lanes.folio_journal JOIN public.queued USING (id)) o WHERE early",
+    )
+  let assert 221 =
+    installed.number(
+      w.pool,
+      "SELECT count(*) FROM lanes.folio_journal JOIN public.queued USING (id)",
+    )
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: 181 items behind 40 of an instance that was held were done without a wait, each instance's in order",
   )
 }
 
