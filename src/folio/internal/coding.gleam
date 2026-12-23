@@ -113,18 +113,8 @@ pub fn decode(codec: Codec(a), text: String) -> Result(a, Nil) {
 /// The encoding of a value that decodes back to the same value and holds no
 /// NUL at any depth, the only encoding the engine writes.
 pub fn verified(codec: Codec(a), value: a) -> Result(String, Nil) {
-  case codec.encode(value).storable {
-    True -> exact(codec, value)
-    False -> Error(Nil)
-  }
-}
-
-/// The encoding of a value that decodes back to the same value. The key of a
-/// stored command is written with it: an older release accepted a NUL inside
-/// a part, and that command is still read.
-pub fn exact(codec: Codec(a), value: a) -> Result(String, Nil) {
-  let text = codec.encode(value).text
-  case codec.decode(text) == Ok(value) {
+  let Written(text, storable) = codec.encode(value)
+  case storable && codec.decode(text) == Ok(value) {
     True -> Ok(text)
     False -> Error(Nil)
   }

@@ -310,8 +310,6 @@ pub fn a_nul_is_refused_at_any_depth_test() -> Nil {
   assert codec.encode(both, codec.Current([#(nul, 1)])) == Error(Nil)
   assert codec.encode(codec.list(codec.list(pairs)), [[], [#(nul, 1)]])
     == Error(Nil)
-  // What an older release wrote is still read.
-  assert codec.decode(codec.list(codec.text), "YQBi.") == Ok([nul])
 }
 
 /// `open` compares format names, so an upgraded codec has one of its own, and

@@ -241,6 +241,43 @@ pub fn lossy_codec_test() -> Nil {
   Nil
 }
 
+/// A part of a key is written in base64, which hides a NUL from who reads the
+/// whole. It is refused as in any other value.
+pub fn a_key_with_a_nul_in_a_part_test() -> Nil {
+  let ctx = context.rooted("shelves", codec.text)
+  let #(ctx, put) =
+    workflow.under(
+      ctx,
+      "put",
+      part: codec.text,
+      command: codec.boolean,
+      key: fn(whole) {
+        case whole {
+          True -> #("shelf", "left")
+          False -> #("shelf", "le\u{0000}ft")
+        }
+      },
+      answer: codec.unit,
+      refusal: codec.unit,
+    )
+  let assert Ok(definition) =
+    ctx
+    |> context.workflow(workflow.define(
+      put,
+      port.none(),
+      decide: fn(_, _, _, _) { workflow.Accept(Nil, Nil) },
+      evolve: fn(_, _) { Nil },
+      react: quiet,
+    ))
+    |> context.build
+  let store = runtime.memory(definition, Nil)
+  let assert Ok(#(_, runtime.Accepted(Nil))) =
+    runtime.submit(store, "a", put, True)
+  let assert Error(error.Invalid("key of put")) =
+    runtime.submit(store, "b", put, False)
+  Nil
+}
+
 fn stamped() -> #(
   context.Definition(Memory(Nil)),
   workflow.Address(Int, Int, Nil),

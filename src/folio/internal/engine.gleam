@@ -157,7 +157,7 @@ pub fn at(
     builder,
     name,
     "at." <> coding.format(root),
-    fn(c) { coding.exact(root, key(c)) },
+    fn(c) { coding.verified(root, key(c)) },
     command,
     answer,
     reason,
@@ -179,7 +179,7 @@ pub fn under(
     builder,
     name,
     "under." <> coding.format(compound),
-    fn(c) { coding.exact(compound, key(c)) },
+    fn(c) { coding.verified(compound, key(c)) },
     command,
     answer,
     reason,
@@ -200,7 +200,7 @@ pub fn apart(
     builder,
     name,
     "apart." <> coding.format(identity),
-    fn(c) { coding.exact(identity, key(c)) },
+    fn(c) { coding.verified(identity, key(c)) },
     command,
     answer,
     reason,
@@ -803,8 +803,8 @@ fn names(items: List(String)) -> Result(Nil, Rejection) {
   Nil
 }
 
-/// A name is written into the slot of each pending deadline, so anything that
-/// an older release armed may go on: only what no slot can hold is refused.
+/// A name is a part of the slot of each pending deadline, so only what no slot
+/// can hold is refused.
 fn deadlines(
   timers: List(Timer),
   addresses: List(Identity),
