@@ -115,8 +115,7 @@ pub fn recorded_replay_test() -> Nil {
   Nil
 }
 
-/// The second trace version, as text: a change here is a change of stored
-/// data.
+/// The trace as text: a change here is a change of stored data.
 pub fn trace_text_test() -> Nil {
   let trace = fn(port, id, command) {
     let #(app, s) = store(port)
@@ -124,12 +123,12 @@ pub fn trace_text_test() -> Nil {
     let assert Ok(Some(audit)) = runtime.audit(s, id)
     audit.trace
   }
-  let assert "{\"v\":2,\"revision\":3}" =
+  let assert "{\"v\":1,\"revision\":3}" =
     trace(ported.memory(), "five", #("a", 5))
   // `after` is the SHA-256 of the evolved tally's text, "10".
-  let assert "{\"v\":2,\"revision\":3,\"formats\":\"da3307f27a6cecc966c50751f4a2765013236a859980a182b9cfbcb039cf266e\",\"state\":\"0\",\"facts\":\"false\",\"after\":\"4a44dc15364204a80fe80e9039455cc1608281820fe2b24f1e5233ade6af1dd5\",\"effects\":[{\"id\":\"work:4973da62032ea72306047a1a291eb2a06d162b353c66992829676a297c5a87e5\",\"target\":\"add\",\"body\":\"YQ.MQ\",\"due\":0,\"slot\":\"YWRkOmE.bW9yZQ\"}]}" =
+  let assert "{\"v\":1,\"revision\":3,\"formats\":\"da3307f27a6cecc966c50751f4a2765013236a859980a182b9cfbcb039cf266e\",\"state\":\"0\",\"facts\":\"false\",\"after\":\"4a44dc15364204a80fe80e9039455cc1608281820fe2b24f1e5233ade6af1dd5\",\"effects\":[{\"id\":\"work:4973da62032ea72306047a1a291eb2a06d162b353c66992829676a297c5a87e5\",\"target\":\"add\",\"body\":\"YQ.MQ\",\"due\":0,\"slot\":\"YWRkOmE.bW9yZQ\"}]}" =
     trace(ported.recorded(ported.memory()), "ten", #("a", 10))
-  let assert "{\"v\":2,\"revision\":3,\"formats\":\"da3307f27a6cecc966c50751f4a2765013236a859980a182b9cfbcb039cf266e\",\"state\":\"0\",\"facts\":\"false\",\"after\":null,\"effects\":[]}" =
+  let assert "{\"v\":1,\"revision\":3,\"formats\":\"da3307f27a6cecc966c50751f4a2765013236a859980a182b9cfbcb039cf266e\",\"state\":\"0\",\"facts\":\"false\",\"after\":null,\"effects\":[]}" =
     trace(ported.recorded(ported.memory()), "zero", #("a", 0))
   Nil
 }

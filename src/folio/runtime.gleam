@@ -315,8 +315,7 @@ pub type Replay {
   Diverged
   /// The turn's port was not `recorded`, or it ran at another revision, under
   /// another number of `context.rules` or with other state and facts formats,
-  /// where other rules may rightly decide differently, or an older release of
-  /// Folio wrote the trace.
+  /// where other rules may rightly decide differently.
   InsufficientEvidence
   NotRecorded
 }

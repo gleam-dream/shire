@@ -276,7 +276,7 @@ pub fn main() -> Nil {
   )
   s.sql(
     admin,
-    "UPDATE adv_poison.folio_journal SET trace='{\"v\":2}'::json WHERE id='input:relay-1'",
+    "UPDATE adv_poison.folio_journal SET trace='{\"v\":1}'::json WHERE id='input:relay-1'",
   )
   let assert Error(error.Corrupt(_)) =
     runtime.submit(db, "relay-0", app.relay, #("k0", 1))

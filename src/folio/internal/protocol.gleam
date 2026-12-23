@@ -319,8 +319,6 @@ pub fn heard(receipt: Saved, settled: Option(Reply)) -> Saved {
   }
 }
 
-/// Older releases recorded results that no turn comes to any more:
-/// `reference` with a table and `invariant` with a name.
 pub fn reply(saved: Saved) -> Result(Reply, Fault) {
   read_reply(saved.result, saved.detail)
 }
@@ -330,7 +328,6 @@ pub fn read_reply(result: String, detail: String) -> Result(Reply, Fault) {
     "ok" -> Ok(Yes(detail))
     "owe" -> Ok(Later)
     "no" -> Ok(No(detail))
-    "reference" | "invariant" -> Error(error.Corrupt(result <> " " <> detail))
     _ -> Error(error.Corrupt("receipt"))
   }
 }

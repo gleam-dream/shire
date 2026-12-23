@@ -745,8 +745,6 @@ the ending `Refused`, or `RefusedBy` for a constraint that the decision named.
   the other context, under `input:folio:<schema>:<work item>`. The answer to a
   `request` has a receipt of its own here, under the same ID with `:reply`.
 - **A receiver written by hand** cannot say it. Its `Ok(Nil)` is a delivery.
-- **Receipts of deliveries from before `folio_engine_5`** say `ok` whatever the
-  other context decided. They stay so, and replay as they did.
 
 ## Outlets
 

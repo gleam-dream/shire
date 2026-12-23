@@ -111,8 +111,8 @@ pub fn the_number_of_the_rules_test() -> Nil {
     let assert Ok(Some(audit)) = runtime.audit(s, "turn")
     audit.trace
   }
-  let assert "{\"v\":2,\"revision\":1,\"formats\":" <> kept = trace(0)
-  assert trace(3) == "{\"v\":2,\"revision\":1,\"rules\":3,\"formats\":" <> kept
+  let assert "{\"v\":1,\"revision\":1,\"formats\":" <> kept = trace(0)
+  assert trace(3) == "{\"v\":1,\"revision\":1,\"rules\":3,\"formats\":" <> kept
 }
 
 /// Replay decides from the recorded fact, not from what is there now.

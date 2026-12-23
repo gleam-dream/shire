@@ -601,7 +601,7 @@ effects. They read none of your tables, write nothing and call no receiver.
 | --- | --- |
 | `Reproduced` | The current rules come to the same result. |
 | `Diverged` | They do not, and all that the record says can be read. |
-| `InsufficientEvidence` | The turn's port was not `recorded`, or the turn ran at another revision or number of the rules, in other formats, or under an older Folio that kept no such evidence. |
+| `InsufficientEvidence` | The turn's port was not `recorded`, or the turn ran at another revision or number of the rules, or in other formats. |
 | `NotRecorded` | There is no turn with this ID. |
 | `Error(TraceExpired)` | Its trace was pruned. |
 | `Error(Erased)` | Its receipt was erased. |

@@ -7,19 +7,19 @@
 //// facts it loaded, a digest of the formats that wrote them, a digest of the
 //// state after (null for a refusal) and the outgoing work. If the save broke a
 //// constraint that the decision named, `broken` is its name, and what was
-//// loaded is what the accepted change was decided from. A trace without `v`
-//// is of a release before ports. It holds rows of tables that Folio knew then,
-//// and replay compares nothing with it.
+//// loaded is what the accepted change was decided from. Folio writes no other
+//// version, so a trace with another `v` or none is damaged.
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
 import gleam/dynamic/decode as d
+import gleam/int
 import gleam/json as j
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 
-const version = 2
+const version = 1
 
 /// What a recorded port loaded and decided, as text. `formats` is the digest
 /// of the formats that wrote it. `after` is None for a refusal.
@@ -121,7 +121,7 @@ fn action(a: p.Action) -> j.Json {
 @external(erlang, "folio_ffi", "digest")
 pub fn digest(text: String) -> String
 
-/// None if the port was not recorded, or another version wrote the trace.
+/// None if the port was not recorded.
 pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
   let recorded = {
     use revision <- d.field("revision", d.int)
@@ -141,10 +141,10 @@ pub fn kept(trace: String) -> Result(Option(Kept), Fault) {
     }
   }
   let decoder = {
-    use found <- d.optional_field("v", 1, d.int)
+    use found <- d.field("v", d.int)
     case found == version {
       True -> recorded
-      False -> d.success(None)
+      False -> d.failure(None, "version " <> int.to_string(version))
     }
   }
   j.parse(trace, decoder) |> result.replace_error(error.Corrupt("journal"))

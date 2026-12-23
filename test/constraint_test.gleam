@@ -156,9 +156,9 @@ pub fn the_receipt_names_the_constraint_test() {
     let assert Ok(Some(audit)) = runtime.audit(s, id)
     audit.trace
   }
-  assert trace("one") == "{\"v\":2,\"revision\":1}"
-  assert trace("two") == "{\"v\":2,\"revision\":1,\"broken\":\"room_not_full\"}"
-  assert trace("again") == "{\"v\":2,\"revision\":1,\"broken\":\"seat_free\"}"
+  assert trace("one") == "{\"v\":1,\"revision\":1}"
+  assert trace("two") == "{\"v\":1,\"revision\":1,\"broken\":\"room_not_full\"}"
+  assert trace("again") == "{\"v\":1,\"revision\":1,\"broken\":\"seat_free\"}"
 }
 
 @external(erlang, "folio_test_ffi", "granted_after")

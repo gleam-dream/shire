@@ -162,7 +162,7 @@ fn large(
     "INSERT INTO crowded.folio_journal
         (id, owner, machine, command, moment, result, detail, trace, recorded_at)
       SELECT 'input:m' || n, 'o', 'write', 'a', 0, 'ok', '1',
-        '{\"v\":2,\"revision\":1}', now() - n * interval '1 second'
+        '{\"v\":1,\"revision\":1}', now() - n * interval '1 second'
       FROM generate_series(1, 100000) AS n",
   )
   installed.execute(

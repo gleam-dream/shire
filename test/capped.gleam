@@ -15,12 +15,6 @@ import gleam/result
 import gleam/set.{type Set}
 import pog
 
-/// A trace that 125af44 wrote for a turn of a table mapping, which Folio had
-/// then: a breach of an invariant that the engine checked. No port can replay
-/// it.
-pub const breach_before =
-  "{\"reads\":[{\"table\":\"levels\",\"group\":\"\",\"key\":\"a\",\"guard\":false,\"rows\":[]}],\"writes\":[],\"effects\":[],\"invariants\":[{\"table\":\"levels\",\"group\":\"\",\"key\":\"a\",\"guard\":false,\"rows\":[[\"a\",\"11\"]]}]}"
-
 pub type Rules {
   Rules(
     /// The level that `set` gives. Above 10 it is refused.

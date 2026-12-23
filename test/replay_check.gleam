@@ -86,8 +86,11 @@ fn numbered(pool: process.Name(pog.Message), calls: Subject(String)) -> Nil {
   )
 }
 
-/// Replace a receipt's trace with other text, as an earlier release or a
-/// damaged row would hold it.
+/// The trace of a turn whose port was not recorded yet.
+const unrecorded = "{\"v\":1,\"revision\":1}"
+
+/// Replace a receipt's trace with other text, as an earlier release of the
+/// application or a damaged row would hold it.
 fn rewrite(pool: process.Name(pog.Message), id: String, trace: String) -> Nil {
   let assert Ok(pog.Returned(1, _)) =
     pog.query(
@@ -282,21 +285,26 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   untouched(pool, s)
   // A refusal that stays as recorded, for `replay_restored`.
   let assert Ok(#(_, Refused("cap"))) = runtime.submit(s, "kept", app.set, "b")
-  // Evidence of this version that does not decode is corruption, not a
-  // missing record.
+  // Evidence that does not decode is corruption, not a missing record, and so
+  // is a trace that Folio never wrote.
   let assert Ok(#(_, Refused("cap"))) =
     runtime.submit(s, "damaged", app.set, "c")
-  rewrite(pool, "damaged", "{\"v\":2,\"revision\":1,\"formats\":\"f\"}")
+  list.each(["{}", "{\"revision\":1}", "{\"v\":2,\"revision\":1}"], fn(trace) {
+    rewrite(pool, "damaged", trace)
+    let assert Error(error.Corrupt("journal")) = runtime.replay(s, "damaged")
+      as trace
+  })
+  rewrite(pool, "damaged", "{\"v\":1,\"revision\":1,\"formats\":\"f\"}")
   let assert Error(error.Corrupt("journal")) = runtime.replay(s, "damaged")
   let assert Comparison(
     [Turn("input:damaged", "set", runtime.InsufficientEvidence)],
     3,
   ) = compared(pool, first)
-  // A turn recorded before its workflow had a port audits and deduplicates as
-  // before, and replay reports that its evidence is insufficient.
-  rewrite(pool, "over", capped.breach_before)
+  // A turn from before its port was recorded audits and deduplicates as any
+  // other, and replay reports that its evidence is insufficient.
+  rewrite(pool, "over", unrecorded)
   let assert Ok(Some(audit)) = runtime.audit(s, "over")
-  let assert True = audit.trace == capped.breach_before
+  let assert True = audit.trace == unrecorded
   let assert runtime.Recorded("set", Refused("cap")) = audit.recorded
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(s, "over")
   let assert Ok(#(_, Refused("cap"))) = runtime.submit(s, "over", app.set, "a")
@@ -317,14 +325,14 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(_) = process.receive(calls, 0)
   let assert Error(Nil) = process.receive(calls, 0)
   let assert Ok(Reproduced) = runtime.replay(s, "fresh")
-  foreign_results(pool, lowered, s)
+  unknown_results(pool, lowered, s)
   unread(pool)
   io.println(
-    "postgres: replay of refused turns under seven reopened rules wrote nothing, queued nothing and called no receiver; duplicates kept their outcome; damaged evidence was corrupt, and a trace from before ports had insufficient evidence",
+    "postgres: replay of refused turns under seven reopened rules wrote nothing, queued nothing and called no receiver; duplicates kept their outcome; damaged evidence was corrupt, and a turn from before its port was recorded had insufficient evidence",
   )
 }
 
-/// What a turn came to, as an older release recorded it.
+/// Replace what a turn came to.
 fn recorded_as(
   pool: process.Name(pog.Message),
   id: String,
@@ -338,15 +346,14 @@ fn recorded_as(
     |> pog.parameter(pog.text(id))
     |> pog.parameter(pog.text(result))
     |> pog.parameter(pog.text(detail))
-    |> pog.parameter(pog.text(capped.breach_before))
+    |> pog.parameter(pog.text(unrecorded))
     |> pog.execute(pog.named_connection(pool))
   Nil
 }
 
-/// Older releases recorded a broken reference and a breached invariant, which
-/// no turn comes to any more. Such a receipt is a fault for whoever asks, and
-/// it still keeps its ID: the turn does not run again.
-fn foreign_results(
+/// A receipt with a result that no turn comes to is damaged. It is a fault for
+/// whoever asks, and it still keeps its ID: the turn does not run again.
+fn unknown_results(
   pool: process.Name(pog.Message),
   app: Capped(Postgres),
   s: runtime.Store(Postgres),
@@ -360,11 +367,11 @@ fn foreign_results(
   let assert Ok(#(_, Accepted(Nil))) = runtime.submit(s, "owner", app.own, "o")
   let before = rows()
   recorded_as(pool, "input:owner", "reference", "aliases")
-  let broken = Error(error.Corrupt("reference aliases"))
-  let assert True = runtime.audit(s, "owner") |> result.replace(Nil) == broken
+  let damaged = Error(error.Corrupt("receipt"))
+  let assert True = runtime.audit(s, "owner") |> result.replace(Nil) == damaged
   let assert True =
-    runtime.submit(s, "owner", app.own, "o") |> result.replace(Nil) == broken
-  // It is still another command's ID, and an older release's trace.
+    runtime.submit(s, "owner", app.own, "o") |> result.replace(Nil) == damaged
+  // It is still another command's ID.
   let assert Error(error.ReusedId) = runtime.submit(s, "owner", app.own, "p")
   let assert Ok(runtime.InsufficientEvidence) = runtime.replay(s, "owner")
   let assert True = rows() == before
@@ -377,16 +384,14 @@ fn foreign_results(
   })
   let before = rows()
   recorded_as(pool, runtime.id(ticket), "invariant", "cap")
-  let breached = Error(error.Corrupt("invariant cap"))
   let assert True =
     runtime.audit_delivery(s, runtime.id(ticket)) |> result.replace(Nil)
-    == breached
-  let assert True =
-    runtime.deliver(s, ticket) |> result.replace(Nil) == breached
+    == damaged
+  let assert True = runtime.deliver(s, ticket) |> result.replace(Nil) == damaged
   let assert Ok(runtime.InsufficientEvidence) =
     runtime.replay_delivery(s, runtime.id(ticket))
   let assert True = rows() == before
   io.println(
-    "postgres: a broken reference and a breached invariant of an older release were corrupt to audit and to redeliver, kept their IDs, and ran nothing",
+    "postgres: receipts with a result that no turn comes to were corrupt to audit, to submit again and to redeliver, kept their IDs, and ran nothing",
   )
 }

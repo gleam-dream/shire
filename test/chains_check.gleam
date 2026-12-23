@@ -730,27 +730,10 @@ fn told(w: World) -> Nil {
         <> documented("refused.sql")
         <> ") found",
     )
-  // A receipt of the release before: it says `ok`, and replays as it did.
-  installed.execute(
-    w.pool,
-    "UPDATE near.folio_journal SET result = 'ok', trace = '" <> before <> "'
-       WHERE machine = 'out' AND result = 'no'",
-  )
-  let assert ["2"] =
-    texts(
-      w,
-      "SELECT count(*)::text FROM near.folio_journal WHERE machine = 'out' AND trace::text = '"
-        <> before
-        <> "'",
-    )
-  list.each(all, fn(ticket) {
-    let assert Ok(Reproduced) =
-      runtime.replay_delivery(w.here, runtime.id(ticket))
-  })
   let assert Ok(runtime.Comparison([], decided: 4)) =
     runtime.compare(w.near.definition, w.pool, 100)
   io.println(
-    "postgres: the receipts and the observer said of a message, here and over a link, that it was refused, and an older receipt replayed as it did",
+    "postgres: the receipts and the observer said of a message, here and over a link, that it was refused, and each replayed",
   )
 }
 
@@ -874,10 +857,6 @@ fn elsewhere(w: World) -> Nil {
     "postgres: a refusal by a subscriber, by the one that was asked and by the one that got a late answer was in the receipt of the one that sent",
   )
 }
-
-/// The trace of a delivery to an outlet as the release before wrote it.
-const before =
-  "{\"v\":2,\"revision\":1,\"formats\":\"c62f0d65f5c0519cafa5bc9615cab0184eddb96750ca3ee9d6227149cf84b312\",\"state\":\"\",\"facts\":\"\",\"after\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"effects\":[]}"
 
 /// The deliveries that the observer was told of, but for those that failed.
 fn delivered(events: process.Subject(telemetry.Event), seen) {
