@@ -267,6 +267,26 @@ supervisor.new(supervisor.RestForOne)
 |> supervisor.start
 ```
 
+`config.pool` gives the pool its server, its user and its size
+([`config.gleam`](pilot/src/pilot/config.gleam)). A host that begins with `/` is a
+local socket:
+
+```gleam
+pub fn pool(settings: Settings, name: process.Name(pog.Message)) -> pog.Config {
+  pog.default_config(name)
+  |> pog.host(settings.host)
+  |> pog.ssl(case string.starts_with(settings.host, "/") {
+    True -> pog.SslDisabled
+    False -> pog.SslVerified
+  })
+  |> pog.port(settings.port)
+  |> pog.database(settings.database)
+  |> pog.user(settings.user)
+  |> pog.password(settings.password)
+  |> pog.pool_size(settings.pool_size)
+}
+```
+
 - `poll` is how often an idle worker looks for work, 1 ms to 60 seconds. Every
   outlet must be connected, or the worker does not start.
 - **A sender need not wait for its listeners.** `runtime.open` needs the

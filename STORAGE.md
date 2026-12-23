@@ -19,6 +19,13 @@ the top of [`folio/port`](src/folio/port.gleam); read them first.
 - **Load every row the decision relies on**, in the turn, through the
   handle given. PostgreSQL protects only what the turn's own transaction
   read. That includes a row that is absent and a count over many rows.
+- **`load` is not given the time.** `decide` and `react` have it as `now`. If what
+  to read depends on it, such as the approvals of this month, let the command name
+  the month, and let `decide` refuse one that is not the month of `now`. A
+  command that `react` sends or arms can take it from `now` there. Or load what
+  covers every case, such as this year's totals by month, and let `decide`
+  choose. Never ask a clock in `load`: it is another time than the turn's, and
+  it differs when the turn runs again.
 - **Say in the type what was not read.** In the README's example the fact is
   `Unread` when a book comes back, because a return does not look at the
   member.
@@ -969,14 +976,17 @@ Run it in CI. It needs no database, and fails unless every file in
 - **Folio's own file for a schema**, `folio_<schema>_1`, exactly as written.
 - **A release**, named `release_<schema>_<revision>`. Each schema's numbers go
   up by one in the order of the stamps. Both parts start with the lines that
-  the command wrote, so the down turns the revision back. Your own comments may
-  stand between them.
+  the command wrote, so the down turns the revision back. Only whole lines that
+  start with `--` may stand between them: no `/* … */`, and no comment behind a
+  statement.
 - **A file with a reason** to go on beside running code. An untouched line, or
   one without a letter in it, is no reason.
 
 It prints each schema's revision and every reason, for the reviewer. **It
 cannot judge a reason**, and it does not compare the number in the code: `open`
-does that. [A rehearsal](OPERATIONS.md#rehearsing-a-release-in-ci) finds a false
+does that. **It reads the lines that the command wrote, and looks for another
+rename of the revision. It reads no other SQL**: a file that drops the view and
+creates another, holds a `COMMIT` or lifts the limits passes. [A rehearsal](OPERATIONS.md#rehearsing-a-release-in-ci) finds a false
 reason if the old code fails on the new tables.
 
 It reads Cigogne's files only: `<14 digits>-<name>.sql` with the lines
@@ -1135,7 +1145,9 @@ the steps before it
   it at the time that PostgreSQL gave the turn. So a deadline that a rule counts
   from `now` is the same on both sides, and one that a command carries
   has to lie where the database's clock is. `deliver(within:)` delivers the next
-  item, and really waits for it.
+  item, and really waits for it. **So make a long wait a parameter of the function
+  that builds the context**: seven days in production, and a second in this test.
+  In memory and in a simulation the clock is yours, and seven days pass at once.
 - **State what may differ.** Memory accepts a number that a column does not
   hold, and what breaks a constraint that no `port.constrained` gives it. `only_postgres(step, fails:)` says that PostgreSQL alone ends a step,
   and with which fault. Both sides then go on from before it, so what the failed
@@ -1143,7 +1155,8 @@ the steps before it
   Two values that differ cannot be allowed: bring them to one form in the
   function that reads back.
 - **Look at what each step came to.** `run` returns it. Two stores that fail
-  alike agree.
+  alike agree. A delivery comes to the decoded answer, `accepted Placed(3)`, while
+  `runtime.deliver` returns it as encoded text, which `codec.decode` reads.
 - **Cover the edges yourself.** It sees only the commands it is given: the
   largest number, and one past it; a sum that passes the column although each
   amount fits; one key twice in a command; an empty list and one out of order; a
@@ -1157,6 +1170,10 @@ It does not see:
 - a race, a deadlock, a damaged row or a lost connection. Memory has none of
   them. Those need a [race test](#a-race-test) and an
   [unreadable row](#an-unreadable-row);
+- a turn that takes too long, unless PostgreSQL is too slow in this very run.
+  Memory has no limit, and PostgreSQL ends a turn after 5 seconds with
+  `Storage("57014")`. One turn that queued 60,000 messages did so, and 30,000
+  took half of it, with the server on the same machine;
 - a message on its way out. An outlet's work is compared as it is queued, and
   stays queued. Submit the answer as a step.
 
@@ -1212,11 +1229,11 @@ met, as `reservations_memory.gleam` does, and plant a wrong decision once:
 rules that never fail prove nothing.
 
 **What it cannot show:** turns run one after another, so it finds no race
-inside a turn, no contention, no `Busy` and no quarantine. It runs the memory
-ports, so it says nothing about your SQL, its column types or its constraints.
-Those need [both stores](#one-list-of-commands-both-stores) and a
-[race test](#a-race-test). It refuses
-two contexts of one name, so it does not show
+inside a turn, no contention, no `Busy` and no quarantine. It accepts a turn that
+PostgreSQL cannot finish in 5 seconds. It runs the memory ports, so it says
+nothing about your SQL, its column types or its constraints. Those need
+[both stores](#one-list-of-commands-both-stores) and a [race test](#a-race-test).
+It refuses two contexts of one name, so it does not show
 [two deployments](#two-deployments-one-receiver) either.
 
 ### `runtime.checked`
@@ -1270,6 +1287,15 @@ rule breaks. The same happens in your own small tables. A race test therefore ne
 3. the real port on the same data, which must keep the rule.
 
 A crowd of concurrent turns does not replace the control.
+
+**The control is for a rule whose turns write different rows**, such as one that
+sums the holds. A [counter](#a-rule-over-many-rows) has none: both turns write the
+counter's row, so PostgreSQL makes the second run again whatever `load` read, and
+no control breaks the rule. The race test still has to pass. What can go wrong
+there is a writer that forgets the counter. So compare the counter with the sum
+of the rows after each command that changes one, a cancellation and a deadline
+included. A turn that only reads the counter and writes elsewhere does need the
+control.
 
 ### An unreadable row
 

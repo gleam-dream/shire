@@ -35,6 +35,9 @@ There is no Hex package. Use a path or a Git dependency in `gleam.toml`:
 folio = { path = "../folio" }
 # or: folio = { git = "<repository URL>", ref = "<commit>" }
 gleam_time = ">= 1.12.0 and < 2.0.0"  # `Timestamp` and `Duration`
+pog = ">= 4.1.0 and < 4.2.0"          # the driver: the pool, and the generated queries
+gleam_erlang = ">= 1.3.0 and < 2.0.0" # the pool's name
+gleam_otp = ">= 1.3.0 and < 2.0.0"    # the supervisor of the pool and the worker
 
 [dev-dependencies]
 cigogne = "5.0.6"   # applies the migrations
@@ -241,13 +244,16 @@ DROP TABLE loans.loans, loans.members;
 --- migration:end
 ```
 
-[Cigogne](https://hex.pm/packages/cigogne) applies them:
+[Cigogne](https://hex.pm/packages/cigogne) applies them to the database that
+`DATABASE_URL` names, `postgres://user:password@host:5432/database`:
 `gleam run -m cigogne all`.
 
 ### The port
 
 Each query is a file, such as `src/loans/sql/loan.sql`, from which
-[Squirrel](https://hex.pm/packages/squirrel) generates a typed function:
+[Squirrel](https://hex.pm/packages/squirrel) generates a typed function. It asks a
+database for the types, so apply the migrations first and give it the same
+`DATABASE_URL`: `gleam run -m squirrel`.
 
 ```sql
 SELECT member, due, late FROM loans.loans WHERE book = $1
@@ -383,7 +389,9 @@ let assert True = dict.is_empty(runtime.data(s).loans)
 
 ### On PostgreSQL
 
-The application starts a `pog` pool and passes its name. The database stamps
+The application starts a `pog` pool and passes its name.
+[OPERATIONS.md](OPERATIONS.md#starting-the-application) shows how to configure
+one. The database stamps
 each turn with its own clock, in whole milliseconds. `start` runs a delivery
 worker, which here marks the loan late:
 
@@ -460,6 +468,41 @@ let assert Ok(next) = runtime.link(reopened, pays(awards, bank), to: books)
 and in memory, where `folio/simulation` runs many orders of the deliveries,
 repeats them, and stops them after each commit. Each side commits by itself, so
 [read which of the two to use, and what they do not promise](STORAGE.md#sending-to-another-context).
+
+## The first service in production
+
+The steps in order, each with the part of the guides that it needs. Leave the
+rest for when you meet it.
+
+1. **Write the context**: [rules](#the-rules), [tables](#the-tables) and
+   [ports](#the-port). Read [what to load and what to
+   save](STORAGE.md#what-to-load-and-what-to-save).
+2. **Wrap the codec of every command, answer and refusal in `codec.initial`.**
+   That fixes how each is written, so that a later release can [change
+   it](STORAGE.md#when-a-message-format-changes).
+3. **Test it**: [the same commands on both
+   stores](STORAGE.md#one-list-of-commands-both-stores), under
+   [`runtime.checked`](STORAGE.md#runtimechecked), and a [race
+   test](STORAGE.md#a-race-test) for each rule over shared rows.
+4. **Connect it** to [another context](#to-another-context) or to [an outside
+   service](STORAGE.md#asking-an-outside-service).
+5. **Give each request an ID that its sender keeps for every retry**, and handle
+   [each result](DESIGN.md#what-a-caller-does-with-each-result).
+6. **Start it** with a [pool and a
+   worker](OPERATIONS.md#starting-the-application) under a supervisor, and look at
+   the [pool's size](OPERATIONS.md#pool-size-and-busy).
+7. **Check in CI**: `gleam run -m folio/migration -- check`
+   ([what it reads](STORAGE.md#checking-every-file)) and
+   `gleam run -m squirrel check`.
+8. **Install it**: [apply the files](OPERATIONS.md#install) as the owner, and
+   [grant the application's role](OPERATIONS.md#database-roles) its rights.
+9. **Watch it**: [what to alert on](OPERATIONS.md#monitoring), and [what to do
+   with a paused item](OPERATIONS.md#quarantine-and-repair).
+10. **Back it up**, and [restore it
+    once](OPERATIONS.md#backup-and-restore) before you need to.
+11. **Release the next version**: [does it raise the
+    revision](STORAGE.md#when-to-raise-the-revision), and [the
+    steps](OPERATIONS.md#releases).
 
 ## Where to go next
 
