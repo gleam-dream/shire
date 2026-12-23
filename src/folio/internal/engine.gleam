@@ -305,6 +305,8 @@ type Input {
     revision: Int,
     rules: Int,
     origin: String,
+    /// Of an event: the subscribers that this process has linked.
+    linked: List(String),
     /// Of an item whose receiver is at the end of a link: whether it refused.
     refused: Bool,
     depth: Int,
@@ -1236,10 +1238,19 @@ fn resolve(
   |> result.replace_error(error.Mismatch(name))
 }
 
+/// The subscribers of an event that this process has linked.
+fn linked(store: Store(mode), event: Identity) -> List(String) {
+  use <- bool.guard(event.kind != Copies, [])
+  use queue <- list.filter_map(dict.keys(store.sinks))
+  case p.target(queue) {
+    p.Copies(name, subscriber) if name == event.name -> Ok(subscriber)
+    _ -> Error(Nil)
+  }
+}
+
 fn attempt(
-  program: Program(mode),
+  store: Store(mode),
   member: Member(mode),
-  check: Bool,
   dispatch: p.Dispatch,
   session: p.Session(mode),
 ) -> Result(p.Attempt(mode), Fault) {
@@ -1268,17 +1279,18 @@ fn attempt(
       let input =
         Input(
           ..input(
-            program,
+            store.program,
             dispatch.id,
             dispatch.owner,
             session.now,
             dispatch.command,
             session.origin,
           ),
+          linked: linked(store, member.id),
           refused:,
           depth: p.depth(dispatch.cause),
         )
-      use #(turn, data) <- result.map(member.run(session, input, check))
+      use #(turn, data) <- result.map(member.run(session, input, store.checked))
       let receipt =
         p.receipt(
           dispatch.id,
@@ -1313,6 +1325,7 @@ fn input(
     program.schema.revision,
     program.rules,
     origin,
+    [],
     False,
     0,
   )
@@ -1328,7 +1341,7 @@ fn execute(
 ) -> Result(#(Store(mode), p.Saved), Fault) {
   use owner <- result.try(member.owner(message.body))
   let dispatch = p.Dispatch(id, owner, message, cause)
-  let run = attempt(store.program, member, store.checked, dispatch, _)
+  let run = attempt(store, member, dispatch, _)
   case on {
     On(call, data) -> {
       use e <- result.map(pg.transact(call, dispatch, data, run))
@@ -2954,7 +2967,22 @@ fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
   }
   let run = fn(session: p.Session(mode), input: Input, _) {
     use _ <- result.try(decode(ep.command, input.body, "command", ep.id))
-    use heard <- result.try(session.subscribers(ep.id.name))
+    use all <- result.try(session.subscribers(ep.id.name))
+    // A link writes its subscriber, and nothing deletes one. So this is another
+    // database than the one that was linked, and may lack others too.
+    use _ <- result.try(
+      list.try_each(input.linked, fn(name) {
+        list.key_find(all, name)
+        |> result.replace_error(error.Unlinked(p.copies(ep.id.name, name)))
+      }),
+    )
+    let heard =
+      list.filter_map(all, fn(one) {
+        case one.1 {
+          True -> Ok(one.0)
+          False -> Error(Nil)
+        }
+      })
     use turn <- result.map(turn(input, heard))
     #(turn, session.data)
   }

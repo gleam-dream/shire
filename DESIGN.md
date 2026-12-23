@@ -160,6 +160,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Admission | Too many callers, or no place until the limit | `Busy` |
 | Delivery | A ticket of another store; before its time, or behind [another item](#order); replaced, cancelled, paused, or resumed since it was read; no receiver; not acknowledged; no answer in the receiver's time; at the end of a [chain](#chains) that is too long | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged`, `Unanswered`, `LongChain` |
 | Delivery | The workflow at the other end of a link refused | `Refused("")`, **recorded**, and the reason only there |
+| Copying an event | A subscriber that this process has linked has no row | `Unlinked` |
 | Replay | The trace was pruned | `TraceExpired` |
 | Every use of a message ID | Its receipt was [erased](OPERATIONS.md#erasing-a-person) | `Erased` |
 
@@ -602,6 +603,14 @@ of an older release, which does not know a new listener, copies for it too. That
 is why a listener is served from the commit of its subscription on, and why no old
 node has to stop first. `scripts/event_race` runs two releases and kills both.
 Its control goes by the links of the process, and loses orders.
+
+**A linked subscriber without a row stops the copying.** A link writes the row, and
+no operation deletes one, so then the database is another one than the process
+linked: a backup took its place. Other subscriptions, which this process may not
+know, can be missing with it, and an event that is copied now would never reach
+them. So nothing is copied, for nobody, with `Unlinked`. That is not counted, and the
+next link clears it. The copying has the rows before it anyway, so the look costs no
+query.
 
 **The subscriptions are read in the copying's snapshot.** A copying that was open when
 a subscription committed does not know it. Nobody waits for that: an import after

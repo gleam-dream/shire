@@ -155,6 +155,7 @@ events() {
   without "a process with a former address still starts" moved "$subscription" 'case list.contains(one.listeners, address) {' 'case listener(one) == address {'
   without "a former address stays the subscription's" moved "$subscription" '&& list.contains(one.listeners, wish.listener)' '&& listener(one) == wish.listener'
   without "an ended subscription gets no copy" ended "$subscription" 'one.ended == None' 'True'
+  without "a replaced database is noticed" replaced "$engine" 'list.try_each(input.linked, fn(name) {' 'list.try_each([], fn(name) {'
   without "an ended subscription gets no import" ended "$engine" 'use <- bool.guard(one.ended != None, Error(error.Obsolete))' ''
   without "a discard is for one ending" restarted "$engine" 'use <- bool.guard(found != Some(ending), Error(error.Obsolete))' ''
   without "a subscription does not begin again beside a page" restarted "$queries" 'AND name = $2

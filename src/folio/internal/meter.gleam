@@ -156,6 +156,7 @@ pub fn label(fault: Fault) -> String {
     error.Obsolete -> "obsolete"
     error.TooEarly -> "too early"
     error.LongChain -> "long chain"
+    error.Unlinked(_) -> "unlinked"
     error.Unacknowledged(error.RetryLater(_)) -> "retry later"
     error.Unacknowledged(error.Rejected(_)) -> "rejected"
     error.Unanswered -> "unanswered"
@@ -178,6 +179,7 @@ pub fn reason(fault: Fault) -> String {
     | error.Unbound(what)
     | error.DuplicateDeadline(what)
     | error.Internal(what)
+    | error.Unlinked(what)
     | error.Port(what) -> label(fault) <> " " <> what
     error.Unacknowledged(error.RetryLater(text)) -> legible(text)
     error.Unacknowledged(error.Rejected(text)) -> "rejected " <> legible(text)

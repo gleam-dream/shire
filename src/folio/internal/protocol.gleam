@@ -268,7 +268,8 @@ pub fn read_late(body: String) -> Result(Late, Fault) {
 /// `mark` comes before a save that may break a constraint the decision names,
 /// and `undo` after one that did: nothing is saved then, and the turn goes on.
 /// Where `undo` does not return, the turn runs again from the start.
-/// `subscribers` are those of an event, as the turn's snapshot has them.
+/// `subscribers` are those that an event has had, as the turn's snapshot has them,
+/// each with whether it gets a copy now.
 pub type Session(mode) {
   Session(
     data: mode,
@@ -282,7 +283,7 @@ pub type Session(mode) {
     // and a run whose writes are taken back.
     written: fn() -> Result(Int, Fault),
     trial: fn(fn() -> Result(Nil, Fault)) -> Result(Nil, Fault),
-    subscribers: fn(String) -> Result(List(String), Fault),
+    subscribers: fn(String) -> Result(List(#(String, Bool)), Fault),
     now: Int,
     origin: String,
   )

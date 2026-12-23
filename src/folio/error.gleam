@@ -66,6 +66,12 @@ pub type Fault {
   /// worker pauses the item, and `runtime.resume` lets the chain go on for
   /// another 100.
   LongChain
+  /// This process has linked the subscriber, `order_placed/billing`, and the
+  /// database has no subscription of that name, not even one that ended: another
+  /// one took its place, restored from an older backup for example. The event was
+  /// not copied for anybody and waits, because other subscriptions can be missing
+  /// too. Link again: restart every process that delivers for this context.
+  Unlinked(subscriber: String)
   SchemaChanged
   /// An outlet's receiver did not acknowledge the delivery. Only a
   /// delivery returns it, carrying the receiver's own answer.

@@ -132,6 +132,7 @@ The rest takes both.
 | `ReusedId`, `Invalid`, `Mismatch`, `Unbound` | The caller's mistake: an ID used for another command, a value that cannot be written (`"answer of order"`), another link than the outlet has had, an address or ticket of another definition or store, an outlet without a receiver |
 | `Obsolete`, `TooEarly`, `TraceExpired` | The work is gone, is not due yet or follows other work, or its trace was pruned |
 | `LongChain` | More than 100 turns led to the work without a wait |
+| `Unlinked(subscriber)` | An event was not copied, because the database was replaced and has no row of a subscriber that this process has linked: link again |
 | `Erased` | The ID was decided before, and its receipt was erased |
 | `DuplicateDeadline(name)` | One turn armed or cancelled a deadline twice |
 | `Unacknowledged(declined)` | An outlet's receiver, or the other context of a link, answered `Declined` |

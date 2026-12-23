@@ -22,15 +22,15 @@ if [[ "$RACE" == control ]]; then
   cp -R build/packages build/dev "$tmp/tree/build/"
   engine=src/folio/internal/engine.gleam
   text=$(cat "$engine")
-  guard='attempt(store.program, member, store.checked, dispatch, _)'
+  guard='attempt(store, member, dispatch, _)'
   if [[ "$text" != *"$guard"* ]]; then
     echo "event_race: $engine no longer holds the text that the control replaces" >&2
     exit 1
   fi
   printf '%s\n' "${text/"$guard"/"fn(session: p.Session(mode)) {
-    let here = fn(name) { has_link(store, p.copies(message.target, name)) }
+    let here = fn(one: #(String, Bool)) { has_link(store, p.copies(message.target, one.0)) }
     let subscribers = fn(event) { result.map(session.subscribers(event), list.filter(_, here)) }
-    attempt(store.program, member, store.checked, dispatch, p.Session(..session, subscribers:))
+    attempt(store, member, dispatch, p.Session(..session, subscribers:))
   }"}" > "$tmp/tree/$engine"
   cd "$tmp/tree"
 fi

@@ -786,6 +786,8 @@ fn handling(fault: Fault) -> Handling {
   case fault {
     error.Obsolete -> Skip
     error.SchemaChanged -> Halt
+    // One that links again clears it, and until then no event is copied.
+    error.Unlinked(_) -> Postpone(reason)
     // Contention is retried inside the attempt and surfaces as Busy.
     error.Busy | error.Uncertain | error.Standby -> Postpone(reason)
     error.Storage(code) ->

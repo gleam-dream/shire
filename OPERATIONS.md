@@ -1159,6 +1159,14 @@ pg_dump -Fc -t public._migrations -f history.dump
 
 After a restore:
 
+- **Restart every process that has this database as a sender's**, each one that
+  runs the context's worker or links its outlets and events. A link writes what
+  the database has to know of it, and a process that was up during the restore
+  linked in the database that is gone. An event is copied by what the database
+  says, so a subscription that it has lost would miss events. A process that finds
+  one of its subscribers without a row copies nothing: the events wait, and
+  `runtime.queues` shows them with the reason `unlinked <event>/<name>`. They go
+  on by themselves as soon as one process has linked it again.
 - **Restore the history too.** Without it `cigogne all` starts from the first
   file, fails because the tables exist, and changes nothing. The name of the
   view `folio_revision_<n>` says which release the schema is at.
@@ -1224,7 +1232,8 @@ many rather than too few.
 #### A sender of events
 
 A subscription that is younger than the backup is gone. The next `runtime.link`
-begins it again, from that moment on:
+begins it again, from that moment on, so [restart the
+processes](#backup-and-restore) first:
 
 - **Its copies have the IDs that they had**, because the ID follows from the event's
   key and the subscriber's name. An event that is announced or imported again is a

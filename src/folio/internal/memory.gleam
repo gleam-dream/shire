@@ -136,9 +136,7 @@ pub fn transact(
       written: fn() { Ok(0) },
       trial: fn(run) { run() },
       subscribers: fn(event) {
-        subscription.heard_by(subscriptions(state, event))
-        |> list.map(fn(one) { one.subscriber })
-        |> Ok
+        Ok(list.map(subscriptions(state, event), subscription.hears))
       },
       now:,
       origin: state.origin,

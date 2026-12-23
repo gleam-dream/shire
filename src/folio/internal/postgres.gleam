@@ -402,7 +402,7 @@ pub fn transact(
       },
       subscribers: fn(event) {
         use all <- result.map(subscriptions(tx, [event]))
-        list.map(subscription.heard_by(all), fn(one) { one.subscriber })
+        list.map(all, subscription.hears)
       },
       now:,
       origin:,

@@ -68,6 +68,7 @@ const scenarios = [
   #("imported", imported),
   #("copying", copying),
   #("lost", lost),
+  #("replaced", replaced),
   #("checked", checked),
 ]
 
@@ -1173,6 +1174,40 @@ fn lost(w: World) -> Nil {
     event.import_past(s, w.selling.placed, "loyalty", shop.past(10))
   io.println(
     "postgres: a listener restored to an older backup got back what it had lost, by the receipts of its copies, and nothing twice",
+  )
+}
+
+/// The sender's database is replaced under a process that runs, by a backup from
+/// before a subscription. The process copies nothing until somebody links again.
+fn replaced(w: World) -> Nil {
+  let s = process_with(w, ["billing", "loyalty"])
+  let assert Ok(Nil) = event.unsubscribe(s, w.selling.placed, "billing")
+  place(w, "a", 1)
+  let assert [] = work(s)
+  installed.execute(
+    w.pool,
+    "DELETE FROM shop.folio_links WHERE name = 'loyalty'",
+  )
+  place(w, "b", 1)
+  supervised(s, fn() {
+    let own = fn() {
+      let assert Ok([own, event, ..]) = runtime.queues(s)
+      let assert Queued(Event("order_placed"), ..) = event
+      #(own.pending, event.pending, event.paused, event.reason)
+    }
+    let reason = "unlinked order_placed/loyalty"
+    until("the reason", fn() { own() == #(0, 1, 0, reason) })
+    // It is not counted, and the rest of the context goes on.
+    process.sleep(1500)
+    let assert True = own() == #(0, 1, 0, reason)
+    let assert [#("a", 1)] = heard(w, "loyalty")
+    // One process that starts is enough.
+    let _ = process_with(w, ["loyalty"])
+    until("the copy", fn() { heard(w, "loyalty") == [#("a", 1), #("b", 1)] })
+  })
+  let assert [] = heard(w, "billing")
+  io.println(
+    "postgres: a process whose subscriber was gone from a replaced database copied nothing and said why, until another process had linked it; a subscriber that had ended kept nobody back",
   )
 }
 

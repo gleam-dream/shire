@@ -40,9 +40,9 @@ pub fn find(
   |> result.replace_error(error.Obsolete)
 }
 
-/// Who gets a copy of the event now.
-pub fn heard_by(event: List(Subscription)) -> List(Subscription) {
-  list.filter(event, fn(one) { one.ended == None })
+/// The subscriber, and whether it gets a copy of the event now.
+pub fn hears(one: Subscription) -> #(String, Bool) {
+  #(one.subscriber, one.ended == None)
 }
 
 /// It ends now, and in any case later than it began. A beginning is no earlier
