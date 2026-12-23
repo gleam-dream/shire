@@ -1315,11 +1315,11 @@ fn raced(admin: Pool) -> Nil {
             <> "') OR EXISTS (SELECT FROM desk.folio_erased WHERE digest = '"
             <> p.digest("input:" <> id)
             <> "')",
-          "INSERT INTO desk.folio_instances (owner, revision, turn) VALUES ('told:"
+          "INSERT INTO desk.folio_instances (owner, turn) VALUES ('told:"
             <> id
-            <> "', 1, 'input:"
+            <> "', 'input:"
             <> id
-            <> "') ON CONFLICT (owner) DO UPDATE SET revision = 2, turn = excluded.turn",
+            <> "') ON CONFLICT (owner) DO UPDATE SET turn = excluded.turn",
           "INSERT INTO desk.told (id, told) VALUES ('by hand', 'told')",
           "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
             VALUES ('input:"
@@ -1419,9 +1419,9 @@ fn apart(admin: Pool) -> Nil {
           <> "', 'erased:"
           <> p.digest(id)
           <> "')",
-        "INSERT INTO desk.folio_instances (owner, revision, turn) VALUES ('"
+        "INSERT INTO desk.folio_instances (owner, turn) VALUES ('"
           <> id
-          <> "', 1, 'input:k')",
+          <> "', 'input:k')",
       ],
       fn(sql) { pog.query(sql) |> pog.execute(db) },
     )

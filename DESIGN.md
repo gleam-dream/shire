@@ -264,7 +264,7 @@ to the versions whose pool and connection it knows, and
 | Table | Holds |
 | --- | --- |
 | `folio_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. |
-| `folio_instances` | One row for each instance: how many turns it ran, and the receipt of the latest. |
+| `folio_instances` | One row for each instance: the receipt of its latest turn. A turn writes it first, so two turns of one instance conflict. |
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
 | `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |

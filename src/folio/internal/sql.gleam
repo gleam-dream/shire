@@ -745,7 +745,7 @@ const system_tables = [
   #("folio_formats", "workflow:text/C,revision:integer,shape:text/default", [
     "workflow",
   ]),
-  #("folio_instances", "owner:text/C,revision:bigint,turn:text/C", ["owner"]),
+  #("folio_instances", "owner:text/C,turn:text/C", ["owner"]),
   #(
     "folio_pending",
     "id:text/C,due:bigint,machine:text/C,command:text/C,slot:text?/C,available:bigint=0,failures:integer=0,paused:boolean=false,reason:text/default=''::text,line:text?/C,place:integer=0,depth:integer",

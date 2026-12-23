@@ -15,7 +15,7 @@ CREATE TABLE "reminders".folio_journal (
 CREATE INDEX folio_trace_age
   ON "reminders".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE "reminders".folio_instances (
-  owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
+  owner text COLLATE "C" PRIMARY KEY,
   turn text COLLATE "C" NOT NULL);
 CREATE FUNCTION "reminders".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
   IF NOT EXISTS (SELECT FROM "reminders".folio_journal

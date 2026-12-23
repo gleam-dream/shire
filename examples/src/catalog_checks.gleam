@@ -95,7 +95,7 @@ const refused = [
     "ALTER TABLE $s.folio_pending ALTER COLUMN id TYPE text COLLATE \"POSIX\"",
   ]),
   #("identity", [
-    "ALTER TABLE $s.folio_instances ALTER COLUMN revision ADD GENERATED ALWAYS AS IDENTITY",
+    "ALTER TABLE $s.folio_pending ALTER COLUMN due ADD GENERATED ALWAYS AS IDENTITY",
   ]),
   #("extra_default", [
     "ALTER TABLE $s.folio_formats ALTER COLUMN shape SET DEFAULT '0'",

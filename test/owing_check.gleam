@@ -294,7 +294,7 @@ fn slow(w: World) -> Nil {
       pog.transaction(pog.named_connection(w.pool), fn(db) {
         let assert Ok(_) =
           pog.query(
-            "INSERT INTO office.folio_instances (owner, revision, turn) VALUES ('cases:slow', 1, 'none')",
+            "INSERT INTO office.folio_instances (owner, turn) VALUES ('cases:slow', 'none')",
           )
           |> pog.execute(db)
         process.send(held, Nil)

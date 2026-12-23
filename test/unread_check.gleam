@@ -161,7 +161,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
       "INSERT INTO rooms.guests SELECT 'b' || i, 'filler' FROM generate_series(1, 5000) i",
       "INSERT INTO rooms.folio_journal (id, owner, machine, command, moment, result, detail, trace)
         SELECT 'input:b' || i, 'enter:b' || i, 'enter', '', 0, 'ok', '', 'null' FROM generate_series(1, 5000) i",
-      "INSERT INTO rooms.folio_instances (owner, revision, turn) SELECT 'enter:b' || i, 1, 'input:b' || i FROM generate_series(1, 5000) i",
+      "INSERT INTO rooms.folio_instances (owner, turn) SELECT 'enter:b' || i, 'input:b' || i FROM generate_series(1, 5000) i",
       "ANALYZE rooms.guests, rooms.folio_journal, rooms.folio_instances",
     ],
     installed.execute(pool, _),

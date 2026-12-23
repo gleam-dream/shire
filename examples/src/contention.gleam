@@ -163,13 +163,10 @@ fn fill(w: World, rows: Int) -> Nil {
         FROM " <> schema <> ".folio_journal, " <> series <> ",
           unnest(ARRAY['input:', 'work:']) AS kind")
       // An owner begins with the workflow's name, so each has its own pages.
-      sql(
-        w.look,
-        "INSERT INTO " <> schema <> ".folio_instances (owner, revision, turn)
-        SELECT replace(replace(owner, '" <> sample <> "', md5(n::text)), '" <> workflow <> "', name), 1, turn
+      sql(w.look, "INSERT INTO " <> schema <> ".folio_instances (owner, turn)
+        SELECT replace(replace(owner, '" <> sample <> "', md5(n::text)), '" <> workflow <> "', name), turn
         FROM " <> schema <> ".folio_instances, " <> series <> ",
-          unnest(ARRAY['" <> workflow <> "', '" <> other <> "']) AS name",
-      )
+          unnest(ARRAY['" <> workflow <> "', '" <> other <> "']) AS name")
     },
   )
   sql(w.look, "INSERT INTO bank.accounts (id, balance)

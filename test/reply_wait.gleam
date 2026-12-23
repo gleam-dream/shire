@@ -42,7 +42,7 @@ pub fn main() -> Nil {
   let release =
     holding(
       "hub",
-      "INSERT INTO office.folio_instances (owner, revision, turn) VALUES ('cases:held', 1, 'none')",
+      "INSERT INTO office.folio_instances (owner, turn) VALUES ('cases:held', 'none')",
     )
   let took = late(w, north, "request ")
   report("a request held at the office", took)
@@ -56,7 +56,7 @@ pub fn main() -> Nil {
   let release =
     holding(
       "north",
-      "INSERT INTO desk.folio_instances (owner, revision, turn) VALUES ('told:held', 1, 'none')",
+      "INSERT INTO desk.folio_instances (owner, turn) VALUES ('told:held', 'none')",
     )
   // Its delivery has a worker's limit too, five attempts at a lock, and the
   // reply is offered again.

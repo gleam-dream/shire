@@ -63,7 +63,7 @@ turn_in_flight() {
   PGAPPNAME=turn sql -v name="folio_revision_$1" -v id="$2" > "$tmp/turn.log" 2>&1 <<'SQL' &
 BEGIN ISOLATION LEVEL SERIALIZABLE;
 SELECT engine, released FROM loans.folio_engine_1, loans.:name;
-INSERT INTO loans.folio_instances (owner, revision, turn) VALUES ('o' || :'id', 1, :'id');
+INSERT INTO loans.folio_instances (owner, turn) VALUES ('o' || :'id', :'id');
 INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
   VALUES (:'id', 'o', 'm', 'c', 0, 'ok', '', 'null');
 DO $$ BEGIN

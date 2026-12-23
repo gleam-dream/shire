@@ -15,7 +15,7 @@ CREATE TABLE "pages".folio_journal (
 CREATE INDEX folio_trace_age
   ON "pages".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE "pages".folio_instances (
-  owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
+  owner text COLLATE "C" PRIMARY KEY,
   turn text COLLATE "C" NOT NULL);
 CREATE FUNCTION "pages".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
   IF NOT EXISTS (SELECT FROM "pages".folio_journal
