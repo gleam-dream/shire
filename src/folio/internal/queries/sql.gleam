@@ -490,9 +490,8 @@ pub type EraseRow {
 /// by now: its ID, workflow, command and time. One that waits for something, as
 /// `recorded.sql` says, is not chosen. With each goes what it owed, the receipt of
 /// the reply to that, and the row of its instance if the latest turn there goes too.
-/// The text of a reply says whose it is: see `recorded.sql`. What one of them settled
-/// for another receipt stays, and names it by the digest. Each row says whether it
-/// was named here, or is a reply.
+/// What one of them settled for another receipt stays, and names it by the digest.
+/// Each row says whether it was named here, or is a reply.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -514,9 +513,8 @@ pub fn erase(
 -- by now: its ID, workflow, command and time. One that waits for something, as
 -- `recorded.sql` says, is not chosen. With each goes what it owed, the receipt of
 -- the reply to that, and the row of its instance if the latest turn there goes too.
--- The text of a reply says whose it is: see `recorded.sql`. What one of them settled
--- for another receipt stays, and names it by the digest. Each row says whether it
--- was named here, or is a reply.
+-- What one of them settled for another receipt stays, and names it by the digest.
+-- Each row says whether it was named here, or is a reply.
 WITH chosen AS (
   SELECT j.shard, j.id
   FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS named (id, machine, command, moment)
@@ -525,18 +523,16 @@ WITH chosen AS (
     AND j.id = named.id AND j.machine = named.machine AND j.command = named.command
     AND j.moment = named.moment
   LEFT JOIN folio_obligations o ON o.id = j.id
-  LEFT JOIN folio_pending p ON p.id = o.reply AND starts_with(p.command,
-    translate(encode(convert_to(o.id, 'UTF8'::name), 'base64'::text), '+/='::text || chr(10), '-_'::text) || '.'::text)
+  LEFT JOIN folio_pending p ON p.id = o.reply
   WHERE (o.id IS NULL OR o.turn IS NOT NULL) AND p.id IS NULL
 ), settled AS (
-  DELETE FROM folio_obligations o USING chosen WHERE o.id = chosen.id RETURNING o.id, o.reply
+  DELETE FROM folio_obligations o USING chosen WHERE o.id = chosen.id RETURNING o.reply
 ), replies AS (
   SELECT r.shard, r.id
   FROM settled s
   JOIN folio_journal r
     ON r.shard = get_byte(sha256(decode(replace(s.reply, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
-    AND r.id = s.reply AND starts_with(r.command,
-      translate(encode(convert_to(s.id, 'UTF8'::name), 'base64'::text), '+/='::text || chr(10), '-_'::text) || '.'::text)
+    AND r.id = s.reply
 ), gone AS (
   DELETE FROM folio_journal
   WHERE (shard, id) IN (SELECT shard, id FROM chosen UNION ALL SELECT shard, id FROM replies)
@@ -1187,8 +1183,7 @@ pub type RecordedRow {
 
 /// A page of receipts after the key `$1`, `$2`, whatever their release, each with what
 /// it still waits for: itself if its answer is owed, or the reply that the one
-/// who asked has not taken. The text of a reply begins with the receipt that it is
-/// for, as `coding.pack` writes it. The receipt of a reply goes with its request.
+/// who asked has not taken. The receipt of a reply goes with its request.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1217,14 +1212,12 @@ pub fn recorded(
 
   "-- A page of receipts after the key `$1`, `$2`, whatever their release, each with what
 -- it still waits for: itself if its answer is owed, or the reply that the one
--- who asked has not taken. The text of a reply begins with the receipt that it is
--- for, as `coding.pack` writes it. The receipt of a reply goes with its request.
+-- who asked has not taken. The receipt of a reply goes with its request.
 SELECT j.shard, j.id, j.machine, j.command, j.moment,
   CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END AS \"waiting?\"
 FROM folio_journal j
 LEFT JOIN folio_obligations o ON o.id = j.id
-LEFT JOIN folio_pending p ON p.id = o.reply AND starts_with(p.command,
-  translate(encode(convert_to(o.id, 'UTF8'::name), 'base64'::text), '+/='::text || chr(10), '-_'::text) || '.'::text)
+LEFT JOIN folio_pending p ON p.id = o.reply
 WHERE (j.shard, j.id) > ($1::smallint, $2) AND NOT starts_with(j.machine, 'folio_reply:'::text)
 ORDER BY j.shard, j.id LIMIT 500
 "

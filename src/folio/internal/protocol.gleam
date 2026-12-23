@@ -177,8 +177,7 @@ pub fn child_id(origin: String, parent: String, index: Int) -> String
 /// `depth` is the turn's.
 ///
 /// The ID names that obligation besides the turn: a turn's ID that was erased and
-/// forgotten can settle something else. So does the text, for `erase` and
-/// `recorded`, since an older Folio left it out of the ID.
+/// forgotten can settle something else. So an erasure finds a reply by its ID.
 pub fn late(
   receipt: Saved,
   effects: Int,

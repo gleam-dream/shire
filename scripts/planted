@@ -78,8 +78,6 @@ without "a look for the digest" owed "$postgres" 'WHERE digest=$2' 'WHERE digest
 without "a settled turn is named by its digest" settling "$queries" 'WHERE o.turn = gone.id AND' 'WHERE false AND'
 without "a taken reply's receipt goes with its request" late "$queries" 'id FROM replies)' 'id FROM replies WHERE false)'
 without "a reply's ID names its request" used_again src/folio/internal/protocol.gleam 'child_id(owed, receipt.id' 'child_id("", receipt.id'
-without "a reply's receipt is its request's" older "$queries" 'r.id = s.reply AND starts_with(r.command,' 'r.id = s.reply AND true OR starts_with(r.command,'
-without "a reply that waits is its request's" older "$queries" 'p.id = o.reply AND starts_with(p.command,' 'p.id = o.reply AND true OR starts_with(p.command,'
 without "an obligation names its reply" late "$postgres" 'sql.count(tx, queries.replied(_, owed, ids)) |> result.replace(works)' 'Ok(works)'
 without "a worker sets the item aside" worker "$runtime" 'error.Erased -> Count(reason)' 'error.Erased -> Skip'
 without "the asker knows that it erased the request" orphaned "$postgres" 'erased: True' 'erased: False'

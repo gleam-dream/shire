@@ -47,7 +47,6 @@ const scenarios = [
   #("meanwhile", meanwhile),
   #("used_again", used_again),
   #("several", several),
-  #("older", older),
   #("granted", granted),
   #("copied", copied),
   #("compared", compared),
@@ -1075,80 +1074,6 @@ fn several(admin: Pool) -> Nil {
 fn digit(id: String) -> Int {
   let assert Ok(n) = int.parse(id)
   n
-}
-
-/// The ID that a reply had before it named its request.
-fn older_id(settling: String) -> String {
-  p.child_id("", "input:" <> settling, 1)
-}
-
-/// What an older Folio queued or recorded keeps its ID: two requests may share
-/// one there. The erasure of either leaves the other's receipt alone.
-fn older(admin: Pool) -> Nil {
-  let #(desk, w) = world(admin, "older")
-  let id = older_id("yes")
-  // Queued by the older Folio.
-  let settled = fn(name) {
-    ask(w, name)
-    settled_by(w, "yes", name)
-    installed.execute(
-      w.pool,
-      "WITH o AS (UPDATE office.folio_obligations o SET reply = '"
-        <> id
-        <> "' FROM office.folio_obligations old
-          WHERE o.id = old.id AND o.owner = 'cases:"
-        <> name
-        <> "' RETURNING old.reply)
-        UPDATE office.folio_pending t SET id = '"
-        <> id
-        <> "' FROM o WHERE t.id = o.reply",
-    )
-  }
-  // Two of them, and the first was taken by this one.
-  let share = fn(first, second) {
-    settled(first)
-    reply_check.until_idle(w, desk)
-    let assert [_] = reply_check.told(desk, first)
-    let assert [#(taken, _)] = reply_receipts(w, first)
-    let assert True = taken == id
-    id_is_free(w, first)
-    settled(second)
-  }
-  let erase = fn(name) {
-    runtime.erase(w.cases, fn(_, body, _) { Ok(opens(name, body)) })
-  }
-  share("alpha", "bravo")
-  let receipt = reply_receipts(w, "alpha")
-  // Only the one whose reply it is waits, and it cannot be taken.
-  let assert True = erase("bravo") == Ok(Erasure(0, [id], []))
-  working(w, fn() {
-    until("the quarantine", 500, fn() {
-      runtime.quarantined(w.cases, 10) != Ok([])
-    })
-  })
-  let assert Ok([held]) = runtime.quarantined(w.cases, 10)
-  let assert #(True, "reused id") = #(held.id == id, held.reason)
-  installed.execute(w.pool, "DELETE FROM office.folio_pending WHERE paused")
-  let assert Ok(Erasure(1, [], [])) = erase("bravo")
-  let assert True = reply_receipts(w, "alpha") == receipt
-  let assert Ok(Erasure(2, [], [])) = erase("alpha")
-  let assert 0 = replies_taken(w)
-  let assert Ok(_) = runtime.forget(w.cases, duration.milliseconds(1), 100)
-  let assert Ok(Erasure(1, [], [])) =
-    runtime.erase(w.cases, owing.about("bravo"))
-  process.sleep(5)
-  let assert Ok(_) = runtime.forget(w.cases, duration.milliseconds(1), 100)
-  // The first does not wait for the reply to the second.
-  share("charlie", "delta")
-  let assert Ok(Erasure(2, [], [])) = erase("charlie")
-  let assert [#("folio_reply", _)] =
-    owing_check.rows(
-      w.pool,
-      "SELECT split_part(machine, ':', 1), id FROM office.folio_pending",
-    )
-  io.println(
-    "postgres: two requests that an older Folio gave one reply were told apart by what the reply says, and the erasure of one left the other's receipt as it was",
-  )
 }
 
 /// The rights that OPERATIONS.md names, beside those of an application role.
