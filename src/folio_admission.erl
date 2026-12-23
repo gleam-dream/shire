@@ -18,8 +18,9 @@ start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 %% Until is when the caller's limit ends, in monotonic milliseconds.
 %% Who is caller or worker. Each has a queue of its own, and while both wait,
 %% places go to them in turn: a flood of callers cannot shut the worker out.
-%% Again is true for an attempt after a lost one. It was admitted before, so it
-%% goes in front and no full queue refuses it: its work is not thrown away.
+%% Again is true for an attempt after a lost one or a broken constraint. It was
+%% admitted before, so it goes in front and no full queue refuses it: its work is
+%% not thrown away.
 with_key(Key, Who, Until, Work) ->
     enter({key,Key}, Who, false, Until, Work, {error,busy}).
 with_slot(Scope, Who, Again, Until, Work) ->

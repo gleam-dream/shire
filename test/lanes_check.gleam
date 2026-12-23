@@ -9,6 +9,9 @@
 import folio/codec
 import folio/context
 import folio/error
+import folio/internal/meter
+import folio/internal/protocol
+import folio/internal/sql
 import folio/port.{type Postgres}
 import folio/runtime.{Accepted}
 import folio/telemetry
@@ -60,6 +63,7 @@ const scenarios = [
   #("killed", killed),
   #("crowd", crowd),
   #("letters", letters),
+  #("broken", broken),
 ]
 
 pub fn main() -> Nil {
@@ -524,5 +528,55 @@ fn letters(w: World) -> Nil {
   let assert Ok(Nil) = runtime.stop(worker)
   io.println(
     "postgres: a receiver took 40 letters beside one that it held, and the next of that name only after it",
+  )
+}
+
+/// A run of a call that waits, and whether its save is to break a constraint
+/// that the decision named.
+type Run {
+  Run(call: String, breaks: Subject(Bool))
+}
+
+/// The run after a broken constraint goes in front of those that wait for a
+/// place: the call was admitted before, and nobody was in its way.
+fn broken(w: World) -> Nil {
+  let schema = protocol.Schema("lanes", [], 1)
+  let db = pog.named_connection(w.pool)
+  let runs = process.new_subject()
+  let ask = fn(name) {
+    process.spawn(fn() {
+      let call = sql.call(db, schema, sql.within(60_000), meter.new(False))
+      use tx <- sql.serial(call)
+      let breaks = process.new_subject()
+      process.send(runs, Run(name, breaks))
+      case process.receive_forever(breaks) {
+        True -> sql.undo(tx)
+        False -> Ok(Nil)
+      }
+    })
+  }
+  let next = fn() {
+    let assert Ok(run) = process.receive(runs, 60_000)
+    run
+  }
+  list.each(["broken", ..numbers(at_once - 1)], ask)
+  let held = list.map(list.repeat(Nil, at_once), fn(_) { next() })
+  list.each(list.repeat("waits", 40), ask)
+  until("a queue", 3000, fn() { places(#(db, "lanes")) == #(at_once, 40) })
+  let assert #([first], held) =
+    list.partition(held, fn(run) { run.call == "broken" })
+  process.send(first.breaks, True)
+  // Its place went to one that waited, and the next one that is free is its own.
+  let other = next()
+  let assert "waits" = other.call
+  until("the second run", 3000, fn() { places(#(db, "lanes")).1 == 40 })
+  let assert [one, ..held] = held
+  process.send(one.breaks, False)
+  let again = next()
+  let assert "broken" = again.call
+  list.each([again, other, ..held], fn(run) { process.send(run.breaks, False) })
+  list.each(numbers(39), fn(_) { process.send(next().breaks, False) })
+  io.println(
+    "postgres: a turn that broke a constraint ran again before 39 that waited for a place",
   )
 }

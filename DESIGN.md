@@ -204,8 +204,8 @@ open, which that row pays for ([measured](RESULTS.md#more-commands-than-a-contex
 limit, and the next gets `Busy` at once. The worker has 256 of its own, and
 while both wait, places go to them in turn. So a flood of callers takes at most
 every second place from the worker, and the worker from them. An attempt that
-follows a lost one was admitted before: it goes in front, and no full queue
-refuses it. When a caller dies, its place is free.
+follows a lost one, or a [broken constraint](#the-limit-of-a-call), was admitted
+before: it goes in front, and no full queue refuses it. When a caller dies, its place is free.
 
 This only improves throughput. Correctness between VMs rests on the database. If
 the admission process dies, waiting callers get `Busy` and it starts again.
@@ -238,9 +238,9 @@ end under a living host, that is a lost connection like any other.
 [OPERATIONS.md](OPERATIONS.md#when-a-host-vanishes) says what this leaves open.
 
 The second run after a [named constraint](STORAGE.md#a-rule-that-every-writer-must-keep)
-belongs to the same call and its limit. It begins at once and is not contention:
-it takes none of a worker's attempts and does not count against the context's
-places. If the limit is over before it, the answer is `Busy`.
+belongs to the same call and its limit. It begins without a pause, in front of
+those that wait for a place, and is not contention: it takes none of a worker's
+attempts and does not count against the context's places. If the limit is over before it, the answer is `Busy`.
 
 Nothing stops the application's own code. A port that computes for longer than
 the limit is not interrupted, and its turn does not commit.

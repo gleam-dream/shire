@@ -403,17 +403,18 @@ fn connected(
 /// Run attempts until one is done or the call gives up. `tried` also spaces
 /// them: up to 100 ms apart.
 ///
-/// After a broken constraint the next attempt runs at once and loses nothing of
-/// `attempts`: nobody was in the way. It happens once in a call, because a
-/// marked attempt does not end so. If the call is over by then, the attempt
-/// gets no place and the answer is `Busy`: nothing was committed.
+/// After a broken constraint the next attempt goes in front of those that wait
+/// for a place and loses nothing of `attempts`: nobody was in the way. It happens
+/// once in a call, because a marked attempt does not end so. If the call is over
+/// by then, the attempt gets no place and the answer is `Busy`: nothing was
+/// committed.
 fn retry(
   call: Call,
   tried: Int,
   run: fn(Call, Bool) -> Attempt(a),
 ) -> Result(a, Fault) {
   meter.stage(call.spent, meter.Place)
-  let ended = run(call, tried > 1)
+  let ended = run(call, tried > 1 || call.marked)
   meter.stage(call.spent, meter.Rest)
   case ended {
     Contended(conflict) -> meter.count(call.spent, counted(conflict))
