@@ -7,7 +7,7 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | --- | --- | --- |
 | Contexts, workflows and ports | Yes | The open points in [PROPOSALS.md](PROPOSALS.md) and in the consumers' reports |
 | Transactions and concurrency | Yes. Nodes that are killed, cut off or replaced, clocks that differ, and a failover, [in containers of one machine](FAILURES.md#several-nodes) | The same on hosts of their own and over a real network |
-| Migrations and releases | Yes, up and down, from 0.1, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. |
+| Migrations and releases | Yes, up and down, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. An [upgrade of Folio's own tables](OPERATIONS.md#another-version-of-folio): there has been none. |
 | Delivery and outlets | Yes | Several workers on several hosts under sustained load. Two deployments of one context that send to one receiver. |
 | Operations | Backlog, quarantine, resume, pruning, erasure, events, and a host that vanishes in a turn | Metrics and alerts in a real deployment |
 | Changed message formats | One step, always with a new revision | A third form of a codec |

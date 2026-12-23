@@ -17,9 +17,8 @@ owner applies them, for example with Cigogne:
 gleam run -m cigogne all
 ```
 
-The first file, `folio_loans_4`, creates the schema, seven of Folio's tables and
-two views, and `folio_loans_5` adds the eighth. The next, `release_loans_1`,
-creates the application's tables. Then
+The first file, `folio_loans_1`, creates the schema, Folio's eight tables and two
+views. The next, `release_loans_1`, creates the application's tables. Then
 [grant the application role](#database-roles) its rights and start the
 application. `runtime.open` changes no table: it checks that Folio's tables
 are as this version of Folio made them and that the database is at the
@@ -86,7 +85,7 @@ given up.
 `gleam run -m cigogne down`, and deploy the old release. Run the down from the
 newer release's folder or package: the older one lacks the file, and Cigogne
 refuses. The down undoes the file with the newest stamp. Folio's first file
-refuses its own down while there are receipts or pending work.
+refuses its own down while there are receipts, pending work or subscriptions.
 
 Deploying only the old code changes nothing: it is refused until the down ran.
 For a file [beside running code](STORAGE.md#a-file-beside-running-code) the
@@ -184,118 +183,22 @@ stopped:
 4. start the new nodes.
 
 A copy beside running nodes misses what they write after it.
-`test/adoption.gleam` copies a million rows this way.
+`scripts/migrations` copies four million rows this way, and shows that a release
+with the same copy in it goes past its limit and changes nothing.
 
-### An upgrade of Folio itself
+### Another version of Folio
 
-A Folio with other tables of its own brings a migration that renames the view
-`folio_engine_<n>`. It works like a raised revision: it waits for the turns in
-flight, and every node with the older Folio is refused from its commit.
+The name of the view `folio_engine_1` holds the number of Folio's own tables, and
+every transaction names it. A version of Folio with other tables has another
+number, so it does not open this schema, and this version does not open its.
 
-An installation at `folio_engine_4` needs one file for each schema:
+There is no such version yet, and no command that writes an upgrade. One will
+have to come as a further migration file, because the first never changes once a
+release has carried it. From the commit that renames the view every node with this
+version is refused, as at a [raised
+revision](#a-release-that-raises-the-revision): `examples/src/deployment.gleam`
+renames it.
 
-```sh
-gleam run -m folio/migration -- loans upgrade   # writes folio_loans_5
-```
-
-1. Write it with the new Folio, and check it in as it is.
-   `folio/migration -- check` fails as long as it is missing.
-2. Apply it. It adds the empty table `folio_subscriptions`, and three columns
-   and an index to `folio_pending`. What waits there goes on, without an order and at
-   the start of its chain. Its time does not depend on what the schema holds, but
-   for one pass over the queue.
-3. Grant the application role `SELECT` and `INSERT` on that table
-   ([roles](#database-roles)). The grants on the view stay with it.
-4. Replace the nodes.
-
-Its down is refused while the table holds a subscription, because the older
-Folio would copy no event for it, and while a message waits that keeps its order.
-
-## Adopting an older Folio
-
-A schema made by Folio 0.1 (`5e8e15a`) or by `125af44` keeps its receipts and
-pending work. Those versions do not know the release check, so **stop the whole
-fleet first**.
-
-```sh
-gleam run -m folio/migration -- legacy adopt   # Folio's own tables
-gleam run -m folio/migration -- legacy 1       # the first release
-```
-
-1. Apply the `adopt` file.
-2. In the first release, create the application's tables, copy the rows of
-   the old ones into them, and drop the old ones. If they are large, copy
-   [before the release](#copying-a-large-table).
-3. Start the new nodes. Old IDs answer with their old outcome, and old
-   deadlines are delivered.
-
-An old receipt of a broken reference or a broken invariant has no outcome in
-this version: its ID answers with the fault `Corrupt`, and the turn never runs
-again.
-
-Every turn that an older version owed is open here, also if the application
-has answered it in a way of its own since. It stays open until a turn of its
-instance settles it. Nobody is told, unless the request comes again over a
-[link](#replies-that-were-owed).
-
-The down of the `adopt` file keeps every receipt and leaves the tables of
-`125af44`, which can then serve again. It drops the settlements, so a second
-adoption finds every owed turn open. For more than a few million receipts,
-build the old key first, with the fleet stopped and no limit. It took 1.6 s for
-four million. For the schema `legacy`:
-
-```sql
-SET statement_timeout = 0;
-CREATE UNIQUE INDEX folio_journal_key ON legacy.folio_journal (id);
-```
-
-The down also drops what is known of
-[erased](#retention-and-erasure) receipts: their messages run again if they are
-sent again, in `125af44` and after a second adoption. 0.1 cannot serve again: to
-go back to it, restore a backup.
-
-### Adopting a large journal
-
-The `adopt` file puts a [number in front of the journal's
-key](DESIGN.md#folios-tables), which writes the whole table again, and one
-statement of a migration may take 4 seconds. On one machine it took 2.2 s for a
-million small turns and 24 s for ten million, with the key's index. For 0.1 it
-also builds an index by time, in 0.6 s for a million and 9 s for ten million, and
-it copies the ID of each turn that owed its answer: finding them took 0.5 s in
-five million turns, and copying 0.2 s for 50,000 of them. A file that takes
-longer fails whole and changes nothing. For a journal of more than half a
-million turns, or with several hundred thousand owed ones, run its slow
-statements first, as the schema owner, with the fleet stopped and no limit. The table needs
-its size again on disk meanwhile. This is for the schema `legacy`:
-
-```sql
-SET statement_timeout = 0;
-ALTER TABLE legacy.folio_journal
-  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
-  ADD COLUMN IF NOT EXISTS shard smallint NOT NULL GENERATED ALWAYS AS (
-    get_byte(sha256(decode(replace(id, '\'::text, '\\'::text), 'escape'::text)), 0)) STORED;
-CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON legacy.folio_journal (shard, id);
-CREATE INDEX IF NOT EXISTS folio_trace_age
-  ON legacy.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
-CREATE INDEX IF NOT EXISTS folio_owing ON legacy.folio_journal (id) WHERE result = 'owe';
-CREATE TABLE IF NOT EXISTS legacy.folio_obligations (
-  id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
-  asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
-  reply text COLLATE "C",
-  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
-CREATE INDEX IF NOT EXISTS folio_owed ON legacy.folio_obligations (owner) WHERE turn IS NULL;
-INSERT INTO legacy.folio_obligations (id, owner)
-  SELECT id, owner FROM legacy.folio_journal WHERE result = 'owe'
-  ON CONFLICT (id) DO NOTHING;
-```
-
-Then apply the `adopt` file: it finds these, adds what was owed since, and
-takes milliseconds. 0.1 still runs on a schema prepared this way. `125af44`
-does not open on it: it refuses the column `shard` until the file and the new
-release are there. The same statements prepare its installations; those that it
-has done already change nothing. `scripts/migrations` proves these steps on four
-million turns of 0.1, up and down, and `scripts/qualify` on a million of
-`125af44`; they are the ones of `scripts/large_journal.sql`.
 
 ## Database roles
 
@@ -305,7 +208,7 @@ For a context `casedesk` with one table, `cases`:
 
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_5, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_1, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
 GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_subscriptions TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
@@ -753,9 +656,6 @@ and no value of a command, a row or an answer. The one exception is the text of
 a receiver of your own: write no data of a person into `Rejected` or
 `RetryLater`.
 
-An item that an older Folio paused keeps its reason, such as `invalid`,
-`contract` or `callback`, and `resume_all` takes it.
-
 A paused item blocks nothing else, except the messages that [follow
 it](#an-item-that-waits-for-another). To repair it:
 
@@ -1004,7 +904,7 @@ so name both:
 
 ```sql
 SELECT id, machine, result, detail, recorded_at
-FROM (VALUES ('input:order-7')) AS wanted (id) JOIN legacy.folio_journal USING (id)
+FROM (VALUES ('input:order-7')) AS wanted (id) JOIN loans.folio_journal USING (id)
 WHERE shard = get_byte(sha256(convert_to(id, 'UTF8')), 0);
 ```
 
@@ -1284,11 +1184,11 @@ formats:
 
 | What you find | Cause | Action |
 | --- | --- | --- |
-| No schema, or no views | Not installed, another database, or an older Folio | Apply the migrations, or [adopt](#adopting-an-older-folio). |
+| No schema, or no views | Not installed, or another database | Apply the migrations. |
 | `folio_revision_<n>` with another number than the code's | The release was not applied, or the node is of another release | Apply the release, or deploy the code that matches the database. |
 | The same number, but another format in `folio_formats` | A message format changed and nobody raised the revision | Restore the format, or raise the revision and release it. |
 | Another `folio_engine_<n>` | Another version of Folio made these tables | Deploy the matching Folio. |
-| All of these match | One of Folio's own tables was changed by hand: a column, key, index or constraint, row-level security, or an unlogged table | Compare with the migration files `folio_<schema>_4` and `_5` and undo the change. An extra index that is not unique does no harm. |
+| All of these match | One of Folio's own tables was changed by hand: a column, key, index or constraint, row-level security, or an unlogged table | Compare with the migration file `folio_<schema>_1` and undo the change. An extra index that is not unique does no harm. |
 
 On a node that was already running, `SchemaChanged` means that a release was
 applied or undone. Replace the node.

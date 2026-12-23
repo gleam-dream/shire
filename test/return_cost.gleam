@@ -30,8 +30,8 @@ pub fn main() -> Nil {
 fn looks(pool, backlog: Int) -> Nil {
   installed.execute(
     pool,
-    "INSERT INTO office.folio_pending (id, machine, command, due)
-      SELECT 'x' || i, 'cases', 'eA', i FROM generate_series((SELECT count(*) FROM office.folio_pending) + 1, " <> int.to_string(
+    "INSERT INTO office.folio_pending (id, machine, command, due, depth)
+      SELECT 'x' || i, 'cases', 'eA', i, 0 FROM generate_series((SELECT count(*) FROM office.folio_pending) + 1, " <> int.to_string(
       backlog,
     ) <> ") i",
   )

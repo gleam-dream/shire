@@ -1,0 +1,71 @@
+--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
+CREATE SCHEMA IF NOT EXISTS "booking";
+CREATE TABLE "booking".folio_journal (
+  id text COLLATE "C" NOT NULL, owner text NOT NULL, machine text NOT NULL,
+  command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
+  detail text NOT NULL, trace json NOT NULL,
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  shard smallint NOT NULL GENERATED ALWAYS AS (
+    get_byte(sha256(decode(replace(id, '\'::text, '\\'::text), 'escape'::text)), 0)) STORED,
+  PRIMARY KEY (shard, id));
+CREATE INDEX folio_trace_age
+  ON "booking".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
+CREATE TABLE "booking".folio_instances (
+  owner text COLLATE "C" PRIMARY KEY, revision bigint NOT NULL,
+  turn text COLLATE "C" NOT NULL);
+CREATE FUNCTION "booking".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
+  IF NOT EXISTS (SELECT FROM "booking".folio_journal
+    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\'::text, '\\'::text), 'escape'::text)), 0)
+      AND id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
+CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON "booking".folio_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "booking".folio_recorded();
+CREATE TABLE "booking".folio_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
+CREATE TABLE "booking".folio_pending (
+  id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
+  machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
+  slot text COLLATE "C" UNIQUE, available bigint NOT NULL DEFAULT 0,
+  failures integer NOT NULL DEFAULT 0, paused boolean NOT NULL DEFAULT false,
+  reason text NOT NULL DEFAULT '', line text COLLATE "C",
+  place integer NOT NULL DEFAULT 0, depth integer NOT NULL);
+CREATE INDEX folio_ready ON "booking".folio_pending (due, id);
+CREATE INDEX folio_line ON "booking".folio_pending (line, place) WHERE line IS NOT NULL;
+CREATE TABLE "booking".folio_formats (
+  workflow text COLLATE "C" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
+CREATE TABLE "booking".folio_obligations (
+  id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
+  asker text COLLATE "C", turn text COLLATE "C", result text, detail text,
+  reply text COLLATE "C",
+  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX folio_owed ON "booking".folio_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE "booking".folio_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
+CREATE TABLE "booking".folio_subscriptions (
+  event text COLLATE "C" NOT NULL, subscriber text COLLATE "C" NOT NULL,
+  names text[] COLLATE "C" NOT NULL, listener text COLLATE "C" NOT NULL,
+  since bigint NOT NULL, ended bigint,
+  PRIMARY KEY (event, subscriber));
+CREATE VIEW "booking".folio_engine_1 AS SELECT 1 AS engine;
+CREATE VIEW "booking".folio_revision_0 AS SELECT true AS released;
+--- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
+DROP VIEW "booking".folio_engine_1, "booking".folio_revision_0;
+DO $folio$ BEGIN
+  IF EXISTS (SELECT FROM "booking".folio_journal) OR EXISTS (SELECT FROM "booking".folio_erased)
+    OR EXISTS (SELECT FROM "booking".folio_pending) OR EXISTS (SELECT FROM "booking".folio_subscriptions) THEN
+    RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
+  END IF;
+END $folio$;
+DROP TABLE "booking".folio_instances, "booking".folio_pending, "booking".folio_journal, "booking".folio_formats,
+  "booking".folio_erased, "booking".folio_obligations, "booking".folio_deployment, "booking".folio_subscriptions;
+DROP FUNCTION "booking".folio_recorded();
+--- migration:end

@@ -194,7 +194,7 @@ With `c.member` as the key this does not compile: a `BookId` was expected.
 
 ### The tables
 
-Folio writes the migration files: two with its own eight tables, and one for
+Folio writes the migration files: one with its own eight tables, and one for
 your first release.
 
 ```sh
@@ -507,7 +507,7 @@ user that is not root.
 | Script | Does |
 | --- | --- |
 | `scripts/check` | The whole gate, several parts at a time. `scripts/check <part>` runs one alone. Without the tools it runs itself again in a pinned Nix shell. |
-| `scripts/qualify` | The gate, with upgrades of large older installations and 100,000 simulated schedules |
+| `scripts/qualify` | The gate, with what an event, an order and owed replies cost, and 100,000 simulated schedules |
 | `scripts/bench <module>` | One example module on its own cluster, for measurements |
 | `scripts/hosts` | Nodes that are killed, cut off or replaced, wrong clocks, and a failover, in containers of one machine. It needs Docker, and names an image that is missing. `--processes` needs no Docker. The gate only compiles it |
 | `scripts/generate <project>` | Writes the Gleam code of a project's SQL files |

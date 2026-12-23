@@ -522,7 +522,7 @@ pub fn stamped(
 
 /// The view that names this engine's tables. The migration of a newer engine
 /// renames it.
-const engine_view = "folio_engine_5"
+const engine_view = "folio_engine_1"
 
 fn revision_view(revision: Int) -> String {
   "folio_revision_" <> int.to_string(revision)
@@ -745,10 +745,10 @@ const system_tables = [
   #("folio_formats", "workflow:text/C,revision:integer,shape:text/default", [
     "workflow",
   ]),
-  #("folio_instances", "owner:text/C,revision:bigint,turn:text?/C", ["owner"]),
+  #("folio_instances", "owner:text/C,revision:bigint,turn:text/C", ["owner"]),
   #(
     "folio_pending",
-    "id:text/C,due:bigint,machine:text/C,command:text/C,slot:text?/C,available:bigint=0,failures:integer=0,paused:boolean=false,reason:text/default=''::text,line:text?/C,place:integer=0,depth:integer=0",
+    "id:text/C,due:bigint,machine:text/C,command:text/C,slot:text?/C,available:bigint=0,failures:integer=0,paused:boolean=false,reason:text/default=''::text,line:text?/C,place:integer=0,depth:integer",
     ["id"],
   ),
   #(
@@ -793,7 +793,7 @@ const system_constraints = [
 /// writes it.
 const recorded_check =
   " BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal
+  IF NOT EXISTS (SELECT FROM {schema}.folio_journal
     WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
       AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',

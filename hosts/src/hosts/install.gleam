@@ -49,7 +49,6 @@ pub fn context(
   tables: List(String),
 ) -> Nil {
   apply(db, [schema], [])
-  apply(db, [schema, "upgrade"], [])
   apply(db, [schema, "1"], tables)
 }
 

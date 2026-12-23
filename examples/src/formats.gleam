@@ -488,8 +488,8 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
   // A thousand timers the old code reads, then one it does not.
   releases.execute(
     db,
-    "INSERT INTO formats_down.folio_pending (id,due,machine,command)
-      SELECT 'work:'||lpad(i::text,5,'0'),due,machine,command
+    "INSERT INTO formats_down.folio_pending (id,due,machine,command,depth)
+      SELECT 'work:'||lpad(i::text,5,'0'),due,machine,command,depth
       FROM formats_down.folio_pending CROSS JOIN generate_series(1,1200) AS i",
   )
   let assert Ok(_) = runtime.submit(s, "new form", new.pay, Current(#(5, "z")))
@@ -507,7 +507,7 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
   let assert [] = compared(new.definition, pool)
   releases.execute(
     db,
-    "INSERT INTO formats_down.folio_pending (id,due,machine,command) VALUES ('work:zz',1,'later','x')",
+    "INSERT INTO formats_down.folio_pending (id,due,machine,command,depth) VALUES ('work:zz',1,'later','x',0)",
   )
   let assert [runtime.Unread("work:zz", "later")] =
     compared(new.definition, pool)

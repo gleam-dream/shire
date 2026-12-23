@@ -172,7 +172,7 @@ pub fn main() -> Nil {
   s.sql(admin, "INSERT INTO adv_poison.accounts VALUES ('sick','closing',0)")
   s.sql(
     admin,
-    "INSERT INTO adv_poison.folio_pending(id,due,machine,command) VALUES ('work:poison-garbage',0,'credit','garbage'),('work:poison-canon',0,'credit','aw.KzU')",
+    "INSERT INTO adv_poison.folio_pending(id,due,machine,command,depth) VALUES ('work:poison-garbage',0,'credit','garbage',0),('work:poison-canon',0,'credit','aw.KzU',0)",
   )
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "relay-sick", app.relay, #("sick", 3))

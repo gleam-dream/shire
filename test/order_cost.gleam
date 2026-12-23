@@ -47,8 +47,8 @@ fn beside(w: World, rows: Int) -> Nil {
   installed.execute(w.pool, "DELETE FROM near.folio_pending")
   installed.execute(
     w.pool,
-    "INSERT INTO near.folio_pending (id, due, machine, command, paused, line, place)
-       SELECT 'work:' || i || '.' || place, i, 'step', '', place = 0, 'work:' || i || '.0', place
+    "INSERT INTO near.folio_pending (id, due, machine, command, paused, line, place, depth)
+       SELECT 'work:' || i || '.' || place, i, 'step', '', place = 0, 'work:' || i || '.0', place, 0
        FROM generate_series(1, "
       <> int.to_string(rows)
       <> ") i, generate_series(0, 1) place",

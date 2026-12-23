@@ -55,17 +55,6 @@ part_store() {
   gleam run -m replay_restored
 }
 
-# Deadlines that the last commit armed in which they were strings.
-part_waiting() {
-  disposable
-  start_cluster
-  mkdir "$tmp/strings"
-  git archive ca45e29 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/strings"
-  cp scripts/waiting_seed.gleam "$tmp/strings/test/"
-  (cd "$tmp/strings" && gleam run -m waiting_seed)
-  gleam run -m waiting_check
-}
-
 # Requests whose answer is owed: who fetches a reply, and a race of three ends
 # during which the server is stopped at once.
 part_obligations() {
@@ -348,11 +337,10 @@ part_pilot() {
   "$pilot" run migrate
   "$pilot" run rollback
   "$pilot" run rollback
-  "$pilot" run rollback
   "$pilot" run migrate
   psql -X -v ON_ERROR_STOP=1 -h "$tmp" <<'SQL'
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_5, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
+GRANT SELECT ON casedesk.folio_engine_1, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
 GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_subscriptions TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
 GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
@@ -461,10 +449,7 @@ SQL
   "$pilot" run inspect timed-case | grep 'status=escalated revision=2'
   kill -TERM "$old"
   wait "$old" || { cat "$tmp/old.log"; exit 1; }
-  # Folio's upgrade is the last file, and nobody has subscribed to anything.
-  PGUSER=desk_owner "$pilot" run rollback
   PGUSER=desk_owner refused 'the case desk holds cases' "$pilot" run rollback
-  PGUSER=desk_owner "$pilot" run migrate
   echo "Packaged pilot: a release refused the older program, and its rollback served it again"
 }
 
@@ -511,50 +496,6 @@ part_load() {
   FOLIO_WINDOWS=1 FOLIO_WINDOW_MS=2000 FOLIO_REQUIRE_SETTLED=1 example sustained
 }
 
-# Three older installations, two of them with a million receipts, upgraded
-# after an abrupt stop. Only `scripts/qualify` runs it.
-part_upgrades() {
-  disposable
-  start_cluster
-  mkdir "$tmp/previous"
-  git archive 5e8e15a -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/previous"
-  cp scripts/previous.gleam scripts/previous_seed.gleam "$tmp/previous/test/"
-  (cd "$tmp/previous" && gleam run -m previous_seed)
-  mkdir "$tmp/layout"
-  git archive afa6f21 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/layout"
-  cp scripts/layout_seed.gleam scripts/layout_refused.gleam "$tmp/layout/test/"
-  (cd "$tmp/layout" && gleam run -m layout_seed)
-  mkdir "$tmp/last"
-  git archive 125af44 -- gleam.toml manifest.toml src test | tar -xf - -C "$tmp/last"
-  cp scripts/adopted_seed.gleam scripts/adopted_again.gleam scripts/owed_seed.gleam "$tmp/last/test/"
-  (cd "$tmp/last" && gleam run -m adopted_seed && gleam run -m adopted_again && gleam run -m owed_seed)
-  psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
-    -c "INSERT INTO legacy.totals SELECT '', 'load'||i, i::text FROM generate_series(1,1000000) AS i" \
-    -c "ANALYZE legacy.totals"
-  # A million turns more, with the trace of a real one.
-  for old in "legacy input:start" "alarms input:quiet"; do
-    read -r schema turn <<< "$old"
-    psql -X -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
-      -c "INSERT INTO $schema.folio_journal (id, owner, machine, command, moment, result, detail, trace)
-        SELECT 'input:load'||i, 'load:'||i, machine, command, moment, result, detail, trace
-        FROM $schema.folio_journal, generate_series(1,1000000) AS i WHERE id = '$turn'" \
-      -c "INSERT INTO $schema.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1,1000000) AS i"
-  done
-  pg_ctl -D "$tmp/db" -m immediate -w stop >/dev/null
-  resume_cluster
-  # A million receipts take the file near its limit, or past it on a busy
-  # machine. So the operator's statements run first, as OPERATIONS.md says, on
-  # both older engines.
-  for old in legacy alarms; do
-    began=$SECONDS
-    sed "s/legacy\./$old./g" scripts/large_journal.sql \
-      | psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres
-    echo "$old: a million receipts were prepared in $((SECONDS - began)) s"
-  done
-  gleam run -m adoption
-  (cd "$tmp/layout" && gleam run -m layout_refused)
-}
-
 # What the look for owed replies costs, and what an event and an order do. Only
 # `scripts/qualify` runs it.
 part_looks() {
@@ -579,11 +520,11 @@ fi
 # --- Every part -------------------------------------------------------------
 
 # What fails soonest, then the longest, so that none runs on alone at the end.
-beside="library hosts migrations restart turns store waiting obligations erasure planted listeners unguarded events unheard chains unchained lanes unshared newcomer delivery adversity pilot rehearsal reservations ledger rejections"
+beside="library hosts migrations restart turns store obligations erasure planted listeners unguarded events unheard chains unchained lanes unshared newcomer delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
 if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"
-  alone="$alone looks upgrades"
+  alone="$alone looks"
 fi
 cores=$(getconf _NPROCESSORS_ONLN)
 places=${FOLIO_PARTS:-$(((cores + 1) / 2))}

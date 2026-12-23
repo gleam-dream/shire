@@ -63,11 +63,11 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   let change = fn(sku) { part(part(sku) <> "." <> part("some.1")) <> "." }
   installed.execute(
     pool,
-    "INSERT INTO shop.folio_pending (id, due, machine, command) VALUES ('old', 0, 'edit', '"
+    "INSERT INTO shop.folio_pending (id, due, machine, command, depth) VALUES ('old', 0, 'edit', '"
       <> part("o")
       <> "."
       <> part(change("x\u{0000}") <> change("y"))
-      <> "')",
+      <> "', 0)",
   )
   let assert Ok([ticket]) = runtime.ready(pg, 1)
   let assert Ok(#(_, runtime.Recorded("edit", Refused("full")))) =

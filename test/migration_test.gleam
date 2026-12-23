@@ -27,9 +27,9 @@ CREATE INDEX folio_trace_age
   ON \"loans\".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE \"loans\".folio_instances (
   owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL,
-  turn text COLLATE \"C\");
+  turn text COLLATE \"C\" NOT NULL);
 CREATE FUNCTION \"loans\".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal
+  IF NOT EXISTS (SELECT FROM \"loans\".folio_journal
     WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
       AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
@@ -43,8 +43,10 @@ CREATE TABLE \"loans\".folio_pending (
   machine text COLLATE \"C\" NOT NULL, command text COLLATE \"C\" NOT NULL,
   slot text COLLATE \"C\" UNIQUE, available bigint NOT NULL DEFAULT 0,
   failures integer NOT NULL DEFAULT 0, paused boolean NOT NULL DEFAULT false,
-  reason text NOT NULL DEFAULT '');
+  reason text NOT NULL DEFAULT '', line text COLLATE \"C\",
+  place integer NOT NULL DEFAULT 0, depth integer NOT NULL);
 CREATE INDEX folio_ready ON \"loans\".folio_pending (due, id);
+CREATE INDEX folio_line ON \"loans\".folio_pending (line, place) WHERE line IS NOT NULL;
 CREATE TABLE \"loans\".folio_formats (
   workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
 CREATE TABLE \"loans\".folio_obligations (
@@ -55,131 +57,28 @@ CREATE TABLE \"loans\".folio_obligations (
 CREATE INDEX folio_owed ON \"loans\".folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE \"loans\".folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
-CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
---- migration:down
-SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-SET LOCAL lock_timeout = '2s';
-SET LOCAL statement_timeout = '4s';
-SET LOCAL idle_in_transaction_session_timeout = '4s';
-DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
-DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM \"loans\".folio_journal) OR EXISTS (SELECT FROM \"loans\".folio_erased)
-    OR EXISTS (SELECT FROM \"loans\".folio_pending) THEN
-    RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
-  END IF;
-END $folio$;
-DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_journal, \"loans\".folio_formats,
-  \"loans\".folio_erased, \"loans\".folio_obligations, \"loans\".folio_deployment;
-DROP FUNCTION \"loans\".folio_recorded();
---- migration:end
-"
-
-const adoption =
-  "--- migration:up
-SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-SET LOCAL lock_timeout = '2s';
-SET LOCAL statement_timeout = '4s';
-SET LOCAL idle_in_transaction_session_timeout = '4s';
-LOCK TABLE \"loans\".folio_versions IN ACCESS EXCLUSIVE MODE;
-ALTER TABLE \"loans\".folio_journal
-  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
-  ADD COLUMN IF NOT EXISTS shard smallint NOT NULL GENERATED ALWAYS AS (
-    get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)) STORED;
-CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON \"loans\".folio_journal (shard, id);
-ALTER TABLE \"loans\".folio_journal DROP CONSTRAINT folio_journal_pkey,
-  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
-CREATE INDEX IF NOT EXISTS folio_trace_age
-  ON \"loans\".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
-ALTER TABLE \"loans\".folio_pending
-  ADD COLUMN IF NOT EXISTS available bigint NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
-ALTER TABLE \"loans\".folio_instances ADD COLUMN turn text COLLATE \"C\";
-CREATE FUNCTION \"loans\".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM \"loans\".folio_journal
-    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
-      AND id = NEW.turn) THEN
-    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
-      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
-CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON \"loans\".folio_instances
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION \"loans\".folio_recorded();
-CREATE TABLE \"loans\".folio_erased (
-  digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
-INSERT INTO \"loans\".folio_versions (resource, shape) VALUES
-  ('engine:delivery', '2'), ('engine:retention', '1'), ('engine:turn', '1')
-  ON CONFLICT (resource) DO NOTHING;
-CREATE TABLE \"loans\".folio_formats (
-  workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
-INSERT INTO \"loans\".folio_formats (workflow, revision, shape)
-  SELECT substr(resource, 9), 0, shape FROM \"loans\".folio_versions
-  WHERE starts_with(resource, 'machine:');
-CREATE TABLE IF NOT EXISTS \"loans\".folio_obligations (
-  id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
-  asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
-  reply text COLLATE \"C\",
-  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
-CREATE INDEX IF NOT EXISTS folio_owed ON \"loans\".folio_obligations (owner) WHERE turn IS NULL;
-CREATE INDEX IF NOT EXISTS folio_owing ON \"loans\".folio_journal (id) WHERE result = 'owe';
-INSERT INTO \"loans\".folio_obligations (id, owner)
-  SELECT id, owner FROM \"loans\".folio_journal WHERE result = 'owe'
-  ON CONFLICT (id) DO NOTHING;
-DROP INDEX \"loans\".folio_owing;
-CREATE TABLE \"loans\".folio_deployment (
-  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE VIEW \"loans\".folio_engine_4 AS SELECT 4 AS engine;
-CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
---- migration:down
-SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-SET LOCAL lock_timeout = '2s';
-SET LOCAL statement_timeout = '4s';
-SET LOCAL idle_in_transaction_session_timeout = '4s';
-DROP VIEW \"loans\".folio_engine_4, \"loans\".folio_revision_0;
-DROP TABLE \"loans\".folio_formats, \"loans\".folio_erased, \"loans\".folio_obligations, \"loans\".folio_deployment;
-DROP TRIGGER folio_turn_recorded ON \"loans\".folio_instances;
-DROP FUNCTION \"loans\".folio_recorded();
-ALTER TABLE \"loans\".folio_instances DROP COLUMN turn;
-CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON \"loans\".folio_journal (id);
-ALTER TABLE \"loans\".folio_journal DROP COLUMN shard,
-  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
-DELETE FROM \"loans\".folio_versions WHERE resource = 'engine:turn';
---- migration:end
-"
-
-const upgrade =
-  "--- migration:up
-SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
-SET LOCAL lock_timeout = '2s';
-SET LOCAL statement_timeout = '4s';
-SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW \"loans\".folio_engine_4 RENAME TO folio_engine_5;
 CREATE TABLE \"loans\".folio_subscriptions (
   event text COLLATE \"C\" NOT NULL, subscriber text COLLATE \"C\" NOT NULL,
   names text[] COLLATE \"C\" NOT NULL, listener text COLLATE \"C\" NOT NULL,
   since bigint NOT NULL, ended bigint,
   PRIMARY KEY (event, subscriber));
-ALTER TABLE \"loans\".folio_pending
-  ADD COLUMN line text COLLATE \"C\", ADD COLUMN place integer NOT NULL DEFAULT 0,
-  ADD COLUMN depth integer NOT NULL DEFAULT 0;
-CREATE INDEX folio_line ON \"loans\".folio_pending (line, place) WHERE line IS NOT NULL;
+CREATE VIEW \"loans\".folio_engine_1 AS SELECT 1 AS engine;
+CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
 --- migration:down
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW \"loans\".folio_engine_5 RENAME TO folio_engine_4;
+DROP VIEW \"loans\".folio_engine_1, \"loans\".folio_revision_0;
 DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM \"loans\".folio_subscriptions) THEN
-    RAISE EXCEPTION 'the schema holds subscriptions to its events';
-  END IF;
-  IF EXISTS (SELECT FROM \"loans\".folio_pending WHERE place > 0) THEN
-    RAISE EXCEPTION 'the queue holds messages that keep their order';
+  IF EXISTS (SELECT FROM \"loans\".folio_journal) OR EXISTS (SELECT FROM \"loans\".folio_erased)
+    OR EXISTS (SELECT FROM \"loans\".folio_pending) OR EXISTS (SELECT FROM \"loans\".folio_subscriptions) THEN
+    RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
   END IF;
 END $folio$;
-DROP TABLE \"loans\".folio_subscriptions;
-DROP INDEX \"loans\".folio_line;
-ALTER TABLE \"loans\".folio_pending DROP COLUMN line, DROP COLUMN place, DROP COLUMN depth;
+DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_journal, \"loans\".folio_formats,
+  \"loans\".folio_erased, \"loans\".folio_obligations, \"loans\".folio_deployment, \"loans\".folio_subscriptions;
+DROP FUNCTION \"loans\".folio_recorded();
 --- migration:end
 "
 
@@ -220,18 +119,8 @@ SET LOCAL idle_in_transaction_session_timeout = '4s';
 "
 
 pub fn first_file_test() {
-  let assert Ok(#("folio_loans_4", text)) = migration.file(["loans"])
+  let assert Ok(#("folio_loans_1", text)) = migration.file(["loans"])
   assert text == first
-}
-
-pub fn adoption_file_test() {
-  let assert Ok(#("folio_loans_4", text)) = migration.file(["loans", "adopt"])
-  assert text == adoption
-}
-
-pub fn upgrade_file_test() {
-  let assert Ok(#("folio_loans_5", text)) = migration.file(["loans", "upgrade"])
-  assert text == upgrade
 }
 
 pub fn release_file_test() {
@@ -255,7 +144,7 @@ pub fn schema_name_test() {
   let longest = string.repeat("a", 40)
   list.each(["order", "a1_b", longest], fn(name) {
     let assert Ok(#(step, text)) = migration.file([name])
-    assert step == "folio_" <> name <> "_4"
+    assert step == "folio_" <> name <> "_1"
     assert text == string.replace(first, "\"loans\"", "\"" <> name <> "\"")
   })
   list.each(
@@ -276,8 +165,6 @@ pub fn schema_name_test() {
     fn(name) {
       let assert Error(reason) = migration.file([name])
       assert string.contains(reason, "is not a context name")
-      let assert Error(_) = migration.file([name, "adopt"])
-      let assert Error(_) = migration.file([name, "upgrade"])
       let assert Error(_) = migration.file([name, "1"])
     },
   )
@@ -288,7 +175,7 @@ pub fn revision_test() {
   let assert Ok(#("release_loans_2147483647", _)) =
     migration.file(["loans", "2147483647"])
   list.each(
-    ["0", "-1", "+1", "01", "1.0", "one", "", "Adopt", "2147483648"],
+    ["0", "-1", "+1", "01", "1.0", "one", "", "2147483648"],
     fn(revision) {
       let assert Error(reason) = migration.file(["loans", revision])
       assert string.contains(reason, "is not a revision")
@@ -306,7 +193,7 @@ pub fn usage_test() {
 /// that name.
 pub fn command_word_test() {
   list.each(
-    [["check"], ["check", "1"], ["check", "adopt"], ["check", "upgrade"]],
+    [["check"], ["check", "1"], ["check", "beside", "notes"]],
     fn(arguments) {
       let assert Error(reason) = migration.file(arguments)
       assert string.contains(reason, "a word of this command")
@@ -373,14 +260,12 @@ pub fn check_several_schemas_test() {
     written(6, ["orders", "1"]),
     own(7, up, "-- folio:beside the old code does not name the column\n"),
     written(5, ["loans", "2"]),
-    written(3, ["orders", "adopt"]),
-    written(4, ["orders", "upgrade"]),
-    written(8, ["loans", "upgrade"]),
+    written(3, ["orders"]),
     ..base()
   ]
   assert migration.check(files)
     == Ok(
-      "Checked 8 files in priv/migrations. Schemas: 2, releases: 3, files beside running code: 1
+      "Checked 6 files in priv/migrations. Schemas: 2, releases: 3, files beside running code: 1
   loans is at revision 2
   orders is at revision 1
   20260101000007-block_members.sql goes on beside running code: the old code does not name the column",
@@ -390,8 +275,7 @@ pub fn check_several_schemas_test() {
 pub fn check_accepts_test() {
   let assert [install, release] = base()
   let accepted = fn(files) {
-    let assert Ok(_) =
-      migration.check([written(9, ["loans", "upgrade"]), ..files])
+    let assert Ok(_) = migration.check(files)
     Nil
   }
   // A release with changes, comments of its own and the line ends of Windows.
@@ -614,21 +498,8 @@ pub fn check_first_file_test() {
     |> edited("--- migration:end", "DROP SCHEMA loans;\n--- migration:end")
   let assert Error(problems) = migration.check([file])
   assert string.contains(problems, "is not the file that")
-  let file = written(3, ["loans", "adopt"])
+  let file = written(3, ["loans"])
   refused([file, ..base()], file, "a file before it creates")
-}
-
-pub fn check_upgrade_test() {
-  let file = written(3, ["loans", "upgrade"])
-  // Without it no release of this version starts.
-  let assert Error(problem) = migration.check(base())
-  assert string.contains(problem, "folio/migration -- loans upgrade")
-  let wrong = edited(file, "since bigint NOT NULL", "since bigint")
-  refused([wrong, ..base()], wrong, "is not the file that")
-  let early = written(0, ["loans", "upgrade"])
-  refused([early, ..base()], early, "no file before it creates")
-  let again = written(4, ["loans", "upgrade"])
-  refused([file, again, ..base()], again, "a file before it upgrades")
 }
 
 /// Only what Cigogne reads.

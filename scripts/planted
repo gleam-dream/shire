@@ -76,7 +76,6 @@ without() {
 erasure() {
 without "a look for the digest" owed "$postgres" 'WHERE digest=$2' 'WHERE digest=$2 AND false'
 without "a settled turn is named by its digest" settling "$queries" 'WHERE o.turn = gone.id AND' 'WHERE false AND'
-without "an adopted row goes too" adopted "$queries" '(i.turn IS NULL OR i.turn = gone.id)' 'i.turn = gone.id'
 without "a taken reply's receipt goes with its request" late "$queries" 'id FROM replies)' 'id FROM replies WHERE false)'
 without "a reply's ID names its request" used_again src/folio/internal/protocol.gleam 'child_id(owed, receipt.id' 'child_id("", receipt.id'
 without "a reply's receipt is its request's" older "$queries" 'r.id = s.reply AND starts_with(r.command,' 'r.id = s.reply AND true OR starts_with(r.command,'

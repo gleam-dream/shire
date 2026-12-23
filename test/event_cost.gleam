@@ -78,7 +78,7 @@ fn orphans(pool: Pool, store: Store, say) -> Nil {
   installed.execute(pool, "DELETE FROM shop.folio_pending")
   installed.execute(
     pool,
-    "INSERT INTO shop.folio_pending (id, due, machine, command) SELECT 'work:' || i, i, 'order_placed/gone', '' FROM generate_series(1, "
+    "INSERT INTO shop.folio_pending (id, due, machine, command, depth) SELECT 'work:' || i, i, 'order_placed/gone', '', 0 FROM generate_series(1, "
       <> int.to_string(rows)
       <> ") i",
   )

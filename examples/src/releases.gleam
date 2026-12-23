@@ -43,8 +43,8 @@ pub fn install(
   schema: String,
   tables: List(String),
 ) -> Nil {
-  let files = list.append(file([schema], Up), file([schema, "upgrade"], Up))
-  let assert Ok(Nil) = applied(db, files, schema, tables, fn() { Ok(Nil) })
+  let assert Ok(Nil) =
+    applied(db, file([schema], Up), schema, tables, fn() { Ok(Nil) })
   Nil
 }
 

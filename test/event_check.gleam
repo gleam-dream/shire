@@ -645,7 +645,7 @@ fn unserved(w: World) -> Nil {
   // Linked, and its database does not let it in.
   installed.execute(
     pool_of(w, "loyalty"),
-    "ALTER VIEW loyalty.folio_engine_5 RENAME TO folio_engine_6",
+    "ALTER VIEW loyalty.folio_engine_1 RENAME TO folio_engine_2",
   )
   let linked = process_with_any(w, ["billing", "loyalty"])
   use <- supervised(linked)
@@ -659,7 +659,7 @@ fn unserved(w: World) -> Nil {
   let assert 0 = seen(linked, "loyalty").queued.paused
   installed.execute(
     pool_of(w, "loyalty"),
-    "ALTER VIEW loyalty.folio_engine_6 RENAME TO folio_engine_5",
+    "ALTER VIEW loyalty.folio_engine_2 RENAME TO folio_engine_1",
   )
   until("loyalty", fn() { list.length(heard(w, "loyalty")) == 3 })
   until("an empty queue", fn() { waits(w) == [] })
@@ -1142,7 +1142,7 @@ fn granted(admin: Pool, w: World) -> Nil {
   list.each(
     [
       "GRANT USAGE ON SCHEMA shop TO seller",
-      "GRANT SELECT ON shop.folio_engine_5, shop.folio_revision_1, shop.folio_erased TO seller",
+      "GRANT SELECT ON shop.folio_engine_1, shop.folio_revision_1, shop.folio_erased TO seller",
       "GRANT SELECT, INSERT ON shop.folio_journal, shop.folio_deployment, shop.orders TO seller",
       "GRANT SELECT, INSERT, UPDATE ON shop.folio_instances, shop.folio_formats, shop.folio_obligations TO seller",
       "GRANT SELECT, INSERT, UPDATE, DELETE ON shop.folio_pending TO seller",

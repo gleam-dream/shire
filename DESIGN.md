@@ -285,10 +285,8 @@ index wrote 795 bytes of WAL instead of 645. After 100,000 turns of one instance
 the table and its indexes held 4 to 5 MB instead of 25 kB.
 
 Two views hold no data. Their names say which engine and which release the
-schema is at: `folio_engine_5` and `folio_revision_<n>`.
+schema is at: `folio_engine_1` and `folio_revision_<n>`.
 [`folio/migration`](src/folio/migration.gleam) writes the files that make them.
-A schema adopted from an older Folio also keeps `folio_versions`, which makes
-that older Folio refuse.
 
 `runtime.open` compares the catalog of Folio's own tables with what this version
 expects: columns, types, defaults, collation, keys, indexes, the trigger,
@@ -324,7 +322,7 @@ views' names as data, in a transaction that cannot write.
 
 `examples/src/release_fence.gleam` and `upgrade_safety.gleam` hold the evidence;
 [FAILURES.md](FAILURES.md#releases) lists the cases, and what fails when a part
-of the fence is taken away. Folio 0.1 and `125af44` do not know this fence.
+of the fence is taken away.
 
 ## Delivery
 

@@ -292,7 +292,7 @@ pub fn until_idle(w: World, desk: Pool) -> Nil {
 /// The desk is restored from a backup of before its requests were delivered,
 /// takes its original's place and sends them again. One was settled and its
 /// reply taken, one is settled and its reply still waits, and one is open at an
-/// office that does not know who asked, as after an adoption.
+/// office that does not know who asked, as after a detach.
 fn restored(admin: Pool, hub: Pool) -> Nil {
   let asked = ["taken", "waiting", "unheard"]
   let approve = fn(w: World, id) {

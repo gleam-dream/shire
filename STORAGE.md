@@ -834,8 +834,7 @@ gleam run -m folio/migration -- check
 Run it in CI. It needs no database, and fails unless every file in
 `priv/migrations` is one of these:
 
-- **Folio's own files for a schema**, `folio_<schema>_4` and `_5`, exactly as
-  written.
+- **Folio's own file for a schema**, `folio_<schema>_1`, exactly as written.
 - **A release**, named `release_<schema>_<revision>`. Each schema's numbers go
   up by one in the order of the stamps. Both parts start with the lines that
   the command wrote, so the down turns the revision back. Your own comments may

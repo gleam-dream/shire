@@ -55,22 +55,11 @@ pub fn new(
   revision: Int,
   tables: List(String),
 ) -> Nil {
-  first(pool, context)
-  upgrade(pool, context)
+  up(pool, [context], [])
   int.range(from: 1, to: revision, with: Nil, run: fn(_, n) {
     release(pool, context, n, [])
   })
   release(pool, context, revision, tables)
-}
-
-/// The tables as engine 4 had them.
-pub fn first(pool: process.Name(pog.Message), context: String) -> Nil {
-  up(pool, [context], [])
-}
-
-/// Their upgrade to this engine.
-pub fn upgrade(pool: process.Name(pog.Message), context: String) -> Nil {
-  up(pool, [context, "upgrade"], [])
 }
 
 /// The release to `revision`, with these statements of the application.
@@ -81,12 +70,6 @@ pub fn release(
   changes: List(String),
 ) -> Nil {
   up(pool, [context, int.to_string(revision)], changes)
-}
-
-/// Take over an installation of an older Folio, in place.
-pub fn adopt(pool: process.Name(pog.Message), context: String) -> Nil {
-  up(pool, [context, "adopt"], [])
-  upgrade(pool, context)
 }
 
 fn up(

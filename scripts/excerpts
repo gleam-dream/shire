@@ -44,8 +44,7 @@ compare README.md examples/src/loans.gleam examples/src/doc_readme.gleam \
   examples/src/ids.gleam \
   examples/src/handoff.gleam examples/src/announced.gleam \
   examples/src/loans/sql/loan.sql examples/priv/migrations/*-release_loans_1.sql
-compare OPERATIONS.md scripts/large_journal.sql scripts/old_key.sql \
-  scripts/one_receipt.sql scripts/waits_for.sql scripts/refused.sql \
+compare OPERATIONS.md scripts/one_receipt.sql scripts/waits_for.sql scripts/refused.sql \
   scripts/check pilot/src/pilot.gleam \
   examples/src/measures.gleam
 compare STORAGE.md consumers/reservations/priv/migrations/*-release_inventory_1.sql \

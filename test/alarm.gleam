@@ -8,7 +8,6 @@ import folio/port.{type Memory, type Port, type Postgres}
 import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
-import gleam/list
 import gleam/option
 import gleam/result
 import gleam/set.{type Set}
@@ -133,24 +132,6 @@ pub fn tables(name: String) -> List(String) {
     "CREATE TABLE " <> name <> ".counts (
       id text PRIMARY KEY, rings bigint NOT NULL CHECK (rings > 0))",
   ]
-}
-
-/// The first release over an adopted installation, which kept both states as
-/// text: copy them and drop the old tables.
-pub fn release(name: String) -> List(String) {
-  list.append(tables(name), [
-    "INSERT INTO "
-      <> name
-      <> ".alarms SELECT item FROM "
-      <> name
-      <> ".armed WHERE value = 'true'",
-    "INSERT INTO "
-      <> name
-      <> ".counts SELECT item, value::bigint FROM "
-      <> name
-      <> ".rings",
-    "DROP TABLE " <> name <> ".armed, " <> name <> ".rings",
-  ])
 }
 
 pub fn postgres(name: String) -> Ports(Postgres) {

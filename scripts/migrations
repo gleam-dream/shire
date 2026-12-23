@@ -56,13 +56,13 @@ waits_until() { # waits_until <condition>
   fail "did not happen: $1"
 }
 
-# turn_in_flight <revision> <id> [<engine>]: a turn of the schema loans, in
+# turn_in_flight <revision> <id>: a turn of the schema loans, in
 # the background. It reads the two names, claims, records, and commits only once
 # a migration waits for it.
 turn_in_flight() {
-  PGAPPNAME=turn sql -v engine="folio_engine_${3:-5}" -v name="folio_revision_$1" -v id="$2" > "$tmp/turn.log" 2>&1 <<'SQL' &
+  PGAPPNAME=turn sql -v name="folio_revision_$1" -v id="$2" > "$tmp/turn.log" 2>&1 <<'SQL' &
 BEGIN ISOLATION LEVEL SERIALIZABLE;
-SELECT engine, released FROM loans.:engine, loans.:name;
+SELECT engine, released FROM loans.folio_engine_1, loans.:name;
 INSERT INTO loans.folio_instances (owner, revision, turn) VALUES ('o' || :'id', 1, :'id');
 INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
   VALUES (:'id', 'o', 'm', 'c', 0, 'ok', '', 'null');
@@ -78,15 +78,13 @@ SQL
   waits_until "EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'turn' AND relation = 'loans.folio_revision_$1'::regclass)"
 }
 
-# Folio's tables and views in a schema, without the schema's name. The
-# versions table of an older installation has no place in a new one.
+# Folio's tables and views in a schema, without the schema's name.
 shape() {
   sql -v schema="$1" <<'SQL'
 WITH relation AS (
   SELECT c.oid, c.relname, c.relkind FROM pg_class c
   WHERE c.relnamespace = quote_ident(:'schema')::regnamespace
-    AND c.relname LIKE 'folio\_%' AND c.relname NOT LIKE 'folio\_versions%'
-    AND c.relkind IN ('r', 'v'))
+    AND c.relname LIKE 'folio\_%' AND c.relkind IN ('r', 'v'))
 SELECT replace(line, quote_ident(:'schema') || '.', '') FROM (
   SELECT concat_ws(' ', 'column', relname, row_number() OVER (PARTITION BY oid ORDER BY attnum),
     attname, format_type(atttypid, atttypmod), CASE WHEN attnotnull THEN 'not null' END,
@@ -102,13 +100,6 @@ SELECT replace(line, quote_ident(:'schema') || '.', '') FROM (
 SQL
 }
 
-# Everything an older installation recorded, in the columns 0.1 had.
-recorded() {
-  sql -c "SELECT id, owner, machine, command, moment, result, detail, trace::text FROM $1.folio_journal ORDER BY id" \
-    -c "SELECT id, due, machine, command, slot FROM $1.folio_pending ORDER BY id" \
-    -c "SELECT owner, revision FROM $1.folio_instances ORDER BY owner"
-}
-
 # --- The first file ---------------------------------------------------------
 # A snapshot taken before the file waits for a turn would miss what the turn
 # commits. The files must not depend on the database's default, so this
@@ -117,65 +108,34 @@ snapshots() { sql -c "ALTER DATABASE $PGDATABASE SET default_transaction_isolati
 fresh first
 snapshots
 does step loans
-refuses "-folio_loans_4.sql already holds this step" step loans
-refuses "-folio_loans_4.sql already holds this step" step loans adopt
+refuses "-folio_loans_1.sql already holds this step" step loans
 refuses "is not a context name" step Loans
 refuses "is not a revision" step loans 0
-[[ $(find "$files" -type f | wc -l) -eq 2 ]] || fail "a refused step left a file"
+[[ $(find "$files" -type f | wc -l) -eq 1 ]] || fail "a refused step left a file"
 does cigogne all
 shape loans > "$tmp/new"
-does cigogne down --count 2
+does cigogne down
 expect 0 "SELECT count(*) FROM pg_class WHERE relnamespace = 'loans'::regnamespace"
 does cigogne all
 shape loans > "$tmp/again"
 same "the second installation" "$tmp/new" "$tmp/again"
 echo "First file: up, down and up on an empty database; a step is written once"
 
-sql -c "INSERT INTO loans.folio_pending (id, due, machine, command) VALUES ('p', 0, 'm', 'c')"
-refuses "the schema holds Folio receipts or pending work" cigogne down --count 2
-sql -c "DELETE FROM loans.folio_pending"
+kept="the schema holds Folio receipts, pending work or subscriptions"
+sql -c "INSERT INTO loans.folio_pending (id, due, machine, command, depth) VALUES ('p', 0, 'm', 'c', 0)"
+refuses "$kept" cigogne down
+sql -c "DELETE FROM loans.folio_pending" -c "INSERT INTO loans.folio_subscriptions VALUES ('e', 's', '{s}', 'c.a', 0)"
+refuses "$kept" cigogne down
+sql -c "DELETE FROM loans.folio_subscriptions" -c "INSERT INTO loans.folio_erased VALUES ('d', now())"
+refuses "$kept" cigogne down
+sql -c "DELETE FROM loans.folio_erased"
 turn_in_flight 0 r
-refuses "the schema holds Folio receipts or pending work" cigogne down --count 2
+refuses "$kept" cigogne down
 wait "$turn" || { cat "$tmp/turn.log" >&2; fail "the turn in flight failed"; }
 expect "1 1" "SELECT (SELECT count(*) FROM loans.folio_journal) || ' ' || (SELECT count(*) FROM loans.folio_instances)"
 shape loans > "$tmp/again"
 same "the refused installation" "$tmp/new" "$tmp/again"
-echo "First file: its down refused pending work, and the receipt of a turn that was in flight"
-
-# --- The upgrade --------------------------------------------------------------
-# An installation of engine 4, at work until the file. It keeps every row.
-fresh upgraded
-snapshots
-does step loans
-rm "$files"/*-folio_loans_5.sql
-does step loans 1
-does cigogne all
-refuses "folio/migration -- loans upgrade" step check
-sql -c "INSERT INTO loans.folio_pending (id, due, machine, command) VALUES ('p', 0, 'm', 'c')"
-does step loans upgrade
-refuses "-folio_loans_5.sql already holds this step" step loans upgrade
-does step check
-recorded loans > "$tmp/rows"
-turn_in_flight 1 last 4
-does cigogne up
-wait "$turn" || { cat "$tmp/turn.log" >&2; fail "the turn in flight failed"; }
-expect "folio_engine_5,folio_revision_1" "SELECT string_agg(viewname, ',' ORDER BY viewname) FROM pg_views WHERE schemaname = 'loans'"
-expect last "SELECT id FROM loans.folio_journal"
-sql -c "DELETE FROM loans.folio_journal; DELETE FROM loans.folio_instances"
-recorded loans > "$tmp/again"
-same "what an upgraded installation recorded" "$tmp/rows" "$tmp/again"
-sed s/folio_revision_1/folio_revision_0/ <(shape loans) > "$tmp/again"
-same "an upgraded installation" "$tmp/new" "$tmp/again"
-sql -c "INSERT INTO loans.folio_subscriptions VALUES ('e', 's', '{s}', 'c.a', 0)"
-refuses "the schema holds subscriptions to its events" cigogne down
-sql -c "DELETE FROM loans.folio_subscriptions" \
-  -c "UPDATE loans.folio_pending SET line = 'first', place = 1, depth = 7"
-refuses "the queue holds messages that keep their order" cigogne down
-sql -c "UPDATE loans.folio_pending SET line = NULL, place = 0"
-does cigogne down
-expect t "SELECT to_regclass('loans.folio_engine_4') IS NOT NULL AND to_regclass('loans.folio_subscriptions') IS NULL"
-does cigogne up
-echo "Upgrade: an installation of engine 4 became a new one behind a turn in flight and kept its rows, and its down refused subscriptions and messages that keep their order"
+echo "First file: its down refused pending work, a subscription, what is known of an erased receipt, and the receipt of a turn that was in flight"
 
 # Behind another migration of the same batch the snapshot is already taken.
 fresh batches
@@ -188,7 +148,7 @@ refuses "SET TRANSACTION ISOLATION LEVEL must be called before any query" cigogn
 expect t "SELECT to_regclass('mine') IS NULL AND to_regnamespace('loans') IS NULL"
 does cigogne up
 does cigogne all
-expect t "SELECT to_regclass('mine') IS NOT NULL AND to_regclass('loans.folio_engine_5') IS NOT NULL"
+expect t "SELECT to_regclass('mine') IS NOT NULL AND to_regclass('loans.folio_engine_1') IS NOT NULL"
 echo "First file: refused whole behind a migration that fixed an unsafe snapshot, and applied after it"
 
 # --- Releases ---------------------------------------------------------------
@@ -197,14 +157,15 @@ snapshots
 does step loans
 does step loans 1
 does cigogne all
-expect "folio_engine_5,folio_revision_1" "SELECT string_agg(viewname, ',' ORDER BY viewname) FROM pg_views WHERE schemaname = 'loans'"
+expect "folio_engine_1,folio_revision_1" "SELECT string_agg(viewname, ',' ORDER BY viewname) FROM pg_views WHERE schemaname = 'loans'"
 does cigogne down
 shape loans > "$tmp/again"
 same "a release as written, and its down," "$tmp/new" "$tmp/again"
 
 # add <file> <up> <down>: write the application's part under the marked lines.
 add() {
-  local text up='-- Add this release'\''s changes below.' down='-- Undo them below.'
+  local text up down='-- Undo them below.'
+  up=$(grep -m 1 '^-- Add .* below\.$' "$1")
   text=$(cat "$1")
   [[ "$text" == *"$up"*"$down"* ]] || fail "no marked lines in $1"
   local middle=${text#*"$up"}
@@ -340,7 +301,7 @@ fresh names
 for name in order "$longest"; do does step "$name"; done
 for name in order "$longest"; do does step "$name" 1; done
 does cigogne all
-does cigogne down --count 6
+does cigogne down --count 4
 does cigogne all
 for name in order "$longest"; do
   expect t "SELECT to_regclass('\"$name\".folio_revision_1') IS NOT NULL"
@@ -353,111 +314,54 @@ done
 refuses "is not a context name" step "${longest}7"
 echo "Names: a reserved word and the longest name, up, down and up"
 
-# --- Adoption ---------------------------------------------------------------
-# Installations as two older releases wrote them, in one database: 0.1, and the
-# last one before these files. Both commits are in the history of `production`.
-older() { # older <commit> <module>...: that release's tree, with modules added
-  local tree="$tmp/$1"
-  mkdir "$tree"
-  git archive "$1" -- gleam.toml manifest.toml src test | tar -xf - -C "$tree"
-  cp "${@:2}" "$tree/test/"
-}
-older 5e8e15a scripts/previous.gleam scripts/previous_seed.gleam scripts/previous_between.gleam
-older 125af44 scripts/owed_seed.gleam scripts/adopted_seed.gleam scripts/adopted_refused.gleam scripts/adopted_again.gleam
-(cd "$tmp/5e8e15a" && gleam run -m previous_seed)
-(cd "$tmp/125af44" && gleam run -m adopted_seed && gleam run -m owed_seed)
-export PGDATABASE=postgres
-schemas="legacy legacy_links alarms office"
-keep() { # keep <label>: what the older installations hold now
-  local schema
-  for schema in $schemas; do
-    shape "$schema" > "$tmp/$1.$schema.shape"
-    recorded "$schema" > "$tmp/$1.$schema.rows"
-    sql -c "SELECT resource, shape FROM $schema.folio_versions ORDER BY version" > "$tmp/$1.$schema.versions"
-  done
-}
-keep old
-[[ $(cat "$tmp"/old.*.rows | wc -l) -gt 10 ]] || fail "the older releases recorded nothing"
-
-# A copy of 0.1's database with four million turns more, each with the trace of
-# a real one. The number in the journal's key takes 2 seconds for a million, so
-# the file goes past its 4 seconds. The way through is the one in OPERATIONS.md.
-turns() { # what 0.1 recorded, as one number
-  sql -c "SELECT count(*), sum(hashtextextended(
-    concat_ws('|', id, owner, machine, command, moment, result, detail, trace), 0)) FROM legacy.folio_journal"
-}
-createdb -T postgres large
-export PGDATABASE=large
-sql -c "ALTER TABLE legacy.folio_journal SET (autovacuum_enabled = off)" \
-  -c "INSERT INTO legacy.folio_journal (id, owner, machine, command, moment, result, detail, trace)
-    SELECT 'input:load'||i, 'load:'||i, machine, command, moment,
-      CASE WHEN i % 800 = 0 THEN 'owe' ELSE result END, detail, trace
-    FROM legacy.folio_journal, generate_series(1, 4000000) AS i WHERE id = 'input:start'" \
-  -c "INSERT INTO legacy.folio_instances (owner, revision) SELECT 'load:'||i, 1 FROM generate_series(1, 500000) AS i"
-turns > "$tmp/turns"
-[[ $(cat "$tmp/turns") == 4000002\|* ]] || fail "the journal did not grow"
-shape legacy > "$tmp/before"
-rm -rf "$files"
-does step legacy adopt
-refuses "canceling statement due to statement timeout" cigogne all
-shape legacy > "$tmp/again"
-same "a large journal after the refused adoption" "$tmp/before" "$tmp/again"
-sql -f scripts/large_journal.sql
-# 0.1 goes on until the file, and owes one turn more.
-(cd "$tmp/5e8e15a" && gleam run -m previous_between)
-sql -c "UPDATE legacy.folio_journal SET result = 'owe' WHERE id = 'input:load1'"
-turns > "$tmp/turns"
+# --- Large tables -----------------------------------------------------------
+# Four million rows of the application's and a million receipts. One statement
+# of a release may take 4 seconds, and this copy takes longer. The way through
+# is the one in OPERATIONS.md.
+fresh large
+does step loans
+does step loans 1
+add "$files"/*-release_loans_1.sql \
+  "CREATE TABLE loans.members (id text PRIMARY KEY, name text NOT NULL);" "DROP TABLE loans.members;"
 does cigogne all
-expect 5001 "SELECT count(*) FROM legacy.folio_obligations o JOIN legacy.folio_journal j USING (id, owner)
-  WHERE o.turn IS NULL AND j.result = 'owe'"
-shape legacy > "$tmp/again"
-same "a large journal, adopted," "$tmp/new" "$tmp/again"
-turns > "$tmp/again"
-same "what a large journal recorded" "$tmp/turns" "$tmp/again"
+sql -c "INSERT INTO loans.members SELECT 'm' || i, 'name ' || i FROM generate_series(1, 4000000) AS i" \
+  -c "INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+    SELECT 'input:' || id, 'lend:' || id, 'lend', 'a', 0, 'ok', '', 'null'
+    FROM (SELECT 'order-7' UNION ALL SELECT 'load' || i FROM generate_series(1, 1000000) AS i) AS sent (id)" \
+  -c "VACUUM ANALYZE loans.members, loans.folio_journal"
+rows() { sql -c "SELECT count(*), sum(hashtextextended(concat_ws('|', id, name), 0)) FROM loans.$1"; }
+receipts() { sql -c "SELECT count(*), sum(hashtextextended(concat_ws('|', id, owner, machine, command, moment, result, detail, trace), 0)) FROM loans.folio_journal"; }
+rows members > "$tmp/rows"
+receipts > "$tmp/receipts"
+[[ $(cat "$tmp/rows") == 4000000\|* && $(cat "$tmp/receipts") == 1000001\|* ]] || fail "the tables did not grow"
+readers="CREATE TABLE loans.readers (id text PRIMARY KEY, name text NOT NULL, since bigint NOT NULL);"
+copy="INSERT INTO loans.readers SELECT id, name, 0 FROM loans.members;"
+does step loans 2
+add "$files"/*-release_loans_2.sql "$readers
+$copy
+DROP TABLE loans.members;" ""
+refuses "canceling statement due to statement timeout" cigogne up
+expect t "SELECT to_regclass('loans.folio_revision_1') IS NOT NULL AND to_regclass('loans.readers') IS NULL"
+rows members > "$tmp/again"
+same "a large table after the refused release" "$tmp/rows" "$tmp/again"
+rm "$files"/*-release_loans_2.sql
+does step loans beside readers
+sed -i.bak 's/<why the code.*/the old code does not know the table/' "$files"/*-beside_loans_readers.sql
+rm "$files"/*.bak
+add "$files"/*-beside_loans_readers.sql "$readers" "DROP TABLE loans.readers;"
+does cigogne up
+sql -c "$copy"
+does step loans 2
+add "$files"/*-release_loans_2.sql "DROP TABLE loans.members;" ""
+does step check
+does cigogne up
+rows readers > "$tmp/again"
+same "a large table, copied," "$tmp/rows" "$tmp/again"
+receipts > "$tmp/again"
+same "the receipts after two releases" "$tmp/receipts" "$tmp/again"
 # An operator finds a receipt by its ID, through the key.
 sql -f scripts/one_receipt.sql > "$tmp/out"
-[[ $(cat "$tmp/out") == input:order-7\|step\|ok\|* ]] || { cat "$tmp/out" >&2; fail "one receipt by its ID"; }
+[[ $(cat "$tmp/out") == input:order-7\|lend\|ok\|* ]] || { cat "$tmp/out" >&2; fail "one receipt by its ID"; }
 { echo "EXPLAIN"; cat scripts/one_receipt.sql; } | sql > "$tmp/out"
 grep -q "Index Scan .*folio_journal_pkey" "$tmp/out" || { cat "$tmp/out" >&2; fail "one receipt without the key"; }
-sql -f scripts/old_key.sql
-does cigogne down --count 2
-shape legacy > "$tmp/again"
-same "a large journal after the down" "$tmp/old.alarms.shape" "$tmp/again"
-turns > "$tmp/again"
-same "what a large journal recorded, after the down" "$tmp/turns" "$tmp/again"
-dropdb large
-export PGDATABASE=postgres
-echo "Large journal: over four million turns of 0.1 the adoption went past its 4 seconds and changed nothing, and succeeded once the operator's statements had run, with 0.1 at work in between, and down again"
-
-rm -rf "$files"
-does step alarms
-refuses 'relation "folio_journal" already exists' cigogne all
-rm -rf "$files"
-shape alarms > "$tmp/again"
-same "an older installation under the first file" "$tmp/old.alarms.shape" "$tmp/again"
-
-for schema in $schemas; do does step "$schema" adopt; done
-for round in once again; do
-  does cigogne all
-  keep adopted
-  for schema in $schemas; do
-    same "adopted $round, $schema" "$tmp/new" "$tmp/adopted.$schema.shape"
-    same "what adopted $schema recorded" "$tmp/old.$schema.rows" "$tmp/adopted.$schema.rows"
-    sql -c "SELECT 'machine:' || workflow, shape FROM $schema.folio_formats WHERE revision = 0 ORDER BY 1" > "$tmp/formats"
-    grep '^machine:' "$tmp/old.$schema.versions" | sort > "$tmp/machines"
-    same "the formats of $schema" "$tmp/machines" "$tmp/formats"
-  done
-  (cd "$tmp/125af44" && gleam run -m adopted_refused)
-  does cigogne down --count 8
-  keep down
-  for schema in $schemas; do
-    # The columns that 125af44 had added to 0.1 stay: they hold no less.
-    same "the layout of $schema after the down" "$tmp/old.alarms.shape" "$tmp/down.$schema.shape"
-    same "what $schema recorded" "$tmp/old.$schema.rows" "$tmp/down.$schema.rows"
-  done
-  same "the versions of alarms after the down" "$tmp/old.alarms.versions" "$tmp/down.alarms.versions"
-done
-(cd "$tmp/125af44" && gleam run -m adopted_again)
-does cigogne all
-(cd "$root" && gleam run -m adopted_check && gleam run -m owed_check)
-echo "Adoption: 0.1 and 125af44 became a new installation, twice, and kept every row, up and down"
+echo "Large tables: a release that copied four million rows went past its 4 seconds and changed nothing, the same copy between two files came through, and one receipt of a million was found by its key"

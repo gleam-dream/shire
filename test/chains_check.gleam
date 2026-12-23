@@ -63,7 +63,6 @@ const scenarios = [
   #("damaged", damaged),
   #("elsewhere", elsewhere),
   #("agreed", agreed),
-  #("older", older),
 ]
 
 pub fn main() -> Nil {
@@ -507,8 +506,8 @@ fn untracked(w: World) -> Nil {
   // Enough rows that PostgreSQL reads by the index, as in a queue in use.
   installed.execute(
     w.pool,
-    "INSERT INTO near.folio_pending (id, due, machine, command, line, place)
-       SELECT 'work:' || i, 9000000000000000, 'gone', '', 'line ' || i, 0 FROM generate_series(1, 5000) i",
+    "INSERT INTO near.folio_pending (id, due, machine, command, line, place, depth)
+       SELECT 'work:' || i, 9000000000000000, 'gone', '', 'line ' || i, 0, 0 FROM generate_series(1, 5000) i",
   )
   installed.execute(w.pool, "ANALYZE near.folio_pending")
   gated(w.pool, "near.folio_journal", "step")
@@ -918,32 +917,4 @@ fn agreed(w: World) -> Nil {
   let assert True =
     string.contains(why, "the queued work follows a message to an outlet")
   io.println("postgres: memory and PostgreSQL kept the same order")
-}
-
-/// Items that an engine 4 queued go on after the upgrade: due, paused and with a
-/// deadline.
-fn older(w: World) -> Nil {
-  installed.execute(w.pool, "DROP SCHEMA near CASCADE")
-  installed.first(w.pool, "near")
-  installed.execute(
-    w.pool,
-    "INSERT INTO near.folio_pending (id, due, machine, command, slot, paused, failures, reason) VALUES
-       ('work:1', 1, 'step', 'old 1', NULL, false, 0, ''),
-       ('work:2', 2, 'out', 'old 2', NULL, false, 0, ''),
-       ('work:3', 3, 'step', 'old 3', NULL, true, 3, 'raised'),
-       ('work:4', 4, 'step', 'old 4', 'a slot', false, 1, 'busy')",
-  )
-  installed.upgrade(w.pool, "near")
-  installed.release(w.pool, "near", 1, [steps.table("near")])
-  let w = opened(w.pool)
-  use <- working(w.here, 5)
-  until("what was due", 1000, fn() { list.length(noted(w)) == 3 })
-  let assert Ok(1) = runtime.resume_all(w.here, paused_for: "raised")
-  until("what was paused", 1000, fn() { list.length(noted(w)) == 4 })
-  go(w, "a", "line")
-  until("the new ones", 1000, fn() { list.length(noted(w)) == 7 })
-  let assert ["a 1", "a 2", "a 3"] = list.drop(noted(w), 4)
-  io.println(
-    "postgres: what an engine 4 had queued was delivered after the upgrade, and what it had paused was after a resume",
-  )
 }

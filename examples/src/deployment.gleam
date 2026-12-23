@@ -63,7 +63,7 @@ type Grant =
 
 const grants = [
   #("USAGE", "SCHEMA bank"),
-  #("SELECT", "bank.folio_engine_5"),
+  #("SELECT", "bank.folio_engine_1"),
   #("SELECT", "bank.folio_revision_1"),
   #("SELECT", "bank.folio_erased"),
   #("SELECT", "bank.folio_journal"),
@@ -310,7 +310,7 @@ fn engine(db: pog.Connection, role: Name, app: bank.Bank(Postgres)) -> Nil {
   let assert Ok(s) = runtime.open(app.program, role)
   releases.execute(
     db,
-    "ALTER VIEW bank.folio_engine_5 RENAME TO folio_engine_6",
+    "ALTER VIEW bank.folio_engine_1 RENAME TO folio_engine_2",
   )
   let assert Error(error.SchemaChanged) =
     runtime.submit(s, "fenced", app.credit, #("c", 1))
@@ -318,7 +318,7 @@ fn engine(db: pog.Connection, role: Name, app: bank.Bank(Postgres)) -> Nil {
   let assert Error(error.SchemaChanged) = runtime.open(app.program, role)
   releases.execute(
     db,
-    "ALTER VIEW bank.folio_engine_6 RENAME TO folio_engine_5",
+    "ALTER VIEW bank.folio_engine_2 RENAME TO folio_engine_1",
   )
   let assert Ok(#(_, runtime.Accepted(2))) =
     runtime.submit(s, "fenced", app.credit, #("c", 2))

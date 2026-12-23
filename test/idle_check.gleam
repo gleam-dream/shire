@@ -87,8 +87,8 @@ fn written(pool: Pool, look: Pool) -> Nil {
   let assert Ok(_) = runtime.deliver(s, ticket)
   installed.execute(
     look,
-    "INSERT INTO office.folio_pending (id, due, machine, command)
-      VALUES ('work:none', 0, 'cases', 'no command')",
+    "INSERT INTO office.folio_pending (id, due, machine, command, depth)
+      VALUES ('work:none', 0, 'cases', 'no command', 0)",
   )
   let assert Ok(run) = runtime.start(s, duration.milliseconds(10))
   until("the pause", 500, fn() {

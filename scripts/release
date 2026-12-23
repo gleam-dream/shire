@@ -5,8 +5,8 @@
 #
 # Produces: a source archive (tracked files only), API documentation, an
 # Erlang shipment of the pilot built from that archive, a Git bundle with
-# the production and baseline history, the checkpoint tags and the release
-# tags (v<version>), SHA256SUMS and a MANIFEST of the pinned refs. Nothing is
+# the history of production, the checkpoint tags and the release tags
+# (v<version>), SHA256SUMS and a MANIFEST of the pinned refs. Nothing is
 # published. A Hex package is not built: the package has no licence yet, which
 # Hex requires and which only the owner can choose.
 #
@@ -29,7 +29,6 @@ fi
 # Pin every input ref before building.
 head=$(git rev-parse --verify HEAD)
 production=$(git rev-parse --verify refs/heads/production)
-baseline=$(git rev-parse --verify refs/heads/baseline)
 tags=$(git for-each-ref --sort=refname --format='%(objectname) %(refname)' 'refs/tags/checkpoint/*' 'refs/tags/v*')
 if [[ "$head" != "$production" ]]; then
   echo "release: HEAD $head is not production $production; the bundle would not hold the released source" >&2
@@ -110,8 +109,7 @@ build() { # build <output-dir>: every artifact, from clean
   #    across threads makes the pack, and so the bundle, vary between runs.
   # shellcheck disable=SC2046
   git -c pack.threads=1 bundle create "$dir/$name.bundle" \
-    refs/heads/production refs/heads/baseline \
-    $(awk '{print $2}' <<< "$tags") 2>/dev/null
+    refs/heads/production $(awk '{print $2}' <<< "$tags") 2>/dev/null
   # 5. The source archive alone builds cleanly and passes the unit suite.
   (cd "$src" && gleam build --warnings-as-errors >/dev/null && gleam test >/dev/null)
   (cd "$src/examples" && gleam build --warnings-as-errors >/dev/null)
@@ -130,7 +128,7 @@ fi
 # exactly the pinned ones.
 bundle="$stage/second/$name.bundle"
 git bundle verify "$bundle" >/dev/null 2>&1
-expected=$(printf '%s refs/heads/production\n%s refs/heads/baseline\n%s\n' "$production" "$baseline" "$tags" | sed '/^$/d' | sort)
+expected=$(printf '%s refs/heads/production\n%s\n' "$production" "$tags" | sed '/^$/d' | sort)
 listed=$(git bundle list-heads "$bundle" | sort)
 if [[ "$listed" != "$expected" ]]; then
   echo "release: the bundle's refs differ from the refs pinned before building" >&2
@@ -139,8 +137,8 @@ if [[ "$listed" != "$expected" ]]; then
 fi
 
 # Qualify from the bundle alone: clone it, check out the pinned commit, and
-# run the upgrade qualification and the gate there. The source archive
-# lacks the baseline history this needs.
+# run the qualification there. The source archive lacks the release tags, with
+# whose files the gate compares its own.
 git clone -q --no-checkout "$bundle" "$check/folio"
 git -C "$check/folio" checkout -q --detach "$head"
 fetch "$check/folio"
@@ -162,7 +160,6 @@ rm -rf -- "$stage/first" "$stage/second"
   echo "folio $version"
   echo "commit $head"
   echo "production $production"
-  echo "baseline $baseline"
   sed 's/^\([0-9a-f]*\) refs\/tags\/\(.*\)$/tag \2 \1/' <<< "$tags"
   echo "built $(date -u +%Y-%m-%dT%H:%M:%SZ)"
   echo "gleam $(gleam --version | awk '{print $2}')"

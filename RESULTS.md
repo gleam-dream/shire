@@ -17,7 +17,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Unit tests | `test/*_test.gleam` | On memory stores: declarations, codecs, ports, deliveries, the clock, replay, rules over many rows, simulations of one and two contexts and their links. A run that is cut after any commit, or goes on in another simulation, ends as one that was not (`resumption_test`). The text of every migration file is held whole. |
 | Compiler rejections | `scripts/rejections` | Invalid programs do not compile, each with the expected message, and corrected twins do. |
 | README and guides | `scripts/excerpts`, `examples/src/doc_readme.gleam` | Every Gleam and SQL block equals the source it is taken from, and the README's example runs on both stores. |
-| Migration files | `scripts/migrations` | With the real Cigogne: Folio's first file goes up, down and up, and its down refuses receipts and pending work. A release goes up and down; behind a long reader it fails whole and applies later. Installations of 0.1 and `125af44` become equal to a new one and keep every row. A large journal of 0.1 goes past the file's limit and is adopted after the operator's statements. |
+| Migration files | `scripts/migrations` | With the real Cigogne: Folio's first file goes up, down and up, and its down refuses receipts, what is known of erased ones, pending work and subscriptions. A release goes up and down; behind a long reader it fails whole and applies later. A release that copies four million rows goes past its limit and changes nothing, and the copy [between two files](OPERATIONS.md#copying-a-large-table) comes through. One receipt of a million is found by its key. |
 | Every file says what it does to running code | `test/migration_test.gleam`, `scripts/migrations` | `folio/migration -- check` passes the files of the examples, the pilot and both consumers, and files beside running code that Cigogne then applies. It refuses a file without a reason, a gap or a repeated number, an edited start or down, a hidden rename, a file Cigogne would not read, and an empty folder. |
 | Migration templates | `scripts/templates` | Each file that the last release (a tag `v<version>`) writes is the file that the present source writes. There is no release yet, and the gate says so. |
 | Generated queries | `scripts/cluster` | Squirrel checks Folio's own queries and each project's against a database that the migrations made. A stale query is found. |
@@ -33,7 +33,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Several nodes | `scripts/hosts`, not in the gate | Eight scenarios, each with a control, between containers of one machine: see [FAILURES.md](FAILURES.md#several-nodes). |
 | Events | `test/telemetry_check.gleam`, `observed_cost`, `measures` in `examples/src/` | See [FAILURES.md](FAILURES.md). The parts of a call's time are the whole call. 200 items make fewer than ten series of a metric. |
 | Links | `test/link_check.gleam` | Between two contexts on PostgreSQL: answers, refusals, `Owe`, faults on either side, a release of the other context, one connection for both, and two deployments with one receiver. |
-| Declared deadlines | `test/deadline_test.gleam`; `waiting_check` (part `waiting`) | A deadline of another workflow or builder is refused. Deadlines that `ca45e29` armed, when they were strings and the engine was 4, are delivered, cancelled and moved after the upgrade, and its receipts replay. |
+| Declared deadlines | `test/deadline_test.gleam` | A deadline of another workflow or builder is refused. |
 | Times | `test/time_test.gleam`; `clock_check` (part `store`) | A due time with a finer part than a millisecond is rounded up, on both stores, and no deadline is taken before the time asked for. `scripts/rejections` holds that a number is neither a time nor a length. |
 | Faults and reasons | `test/fault_test.gleam`; `port_check`, `held_check` (part `store`) | An `Invalid` names the workflow and the part. A reason in the quarantine names the constraint, the code or the part, and nothing that a port or a trigger wrote. |
 | Rules that repeat | `test/repeated_test.gleam` | On a checked store a `key`, `decide`, `evolve` or `react` that gives something else the second time is a `Port` fault that names it. A store that does not check goes on. |
@@ -41,7 +41,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Listeners | `test/apart_check.gleam`, `behind_check.gleam`, `past_check.gleam`, `standby_check.gleam` (parts `listeners` and `unguarded`) | One that is stopped, slow, failing, on a standby, away at the start or a release ahead holds up nothing else, pauses nothing that can pass, and is named with its reason. One call resumes 1,200 items paused for one reason and leaves the others. A listener is added, sent the past and removed. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
 | Announced events | `test/event_test.gleam`, `event_check.gleam`, `event_crash.gleam`, `scripts/event_race`, `scripts/planted events` (parts `library`, `events`, `newcomer` and `unheard`); `examples/src/announced.gleam` | Each listener has each event once, under 300 simulated schedules and on PostgreSQL, also one that subscribes late, comes back, is renamed or is sent the past. The same event queues the same copies on both stores. The application's role can subscribe and not end. Thirteen guards are taken out one at a time, and the scenario for each fails. See [FAILURES.md](FAILURES.md). |
 | What follows a turn | `test/chains_test.gleam`, `chains_check.gleam`, `chains_crash.gleam`, `scripts/planted chains` (parts `library`, `chains` and `unchained`); `examples/src/ordered.gleam` | Messages that keep their order do so with several workers, behind one that is paused, discarded or held back in a copy, and when programs are killed. A chain without an end is paused, over a link too. A sender's receipt says that its delivery was refused. The simulation finds a rule that relies on an order it did not ask for. Twenty-one guards are taken out one at a time, and the scenario for each fails. See [FAILURES.md](FAILURES.md). |
-| Erasure | `test/erase_check.gleam` (parts `erasure` and `planted`); `ledger_erasure`, `reservations_erasure` in the consumers | A person is in no table after it, and what is not over is listed and kept: pending work, open requests and replies not taken. Rows of an adopted installation go too, and a detached copy has its own. The four rights it needs. One that was ended between two pages is finished by the next call. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
+| Erasure | `test/erase_check.gleam` (parts `erasure` and `planted`); `ledger_erasure`, `reservations_erasure` in the consumers | A person is in no table after it, and what is not over is listed and kept: pending work, open requests and replies not taken. A detached copy has its own. The four rights it needs. One that was ended between two pages is finished by the next call. `scripts/planted` takes out one guard at a time, and its scenario fails. See [FAILURES.md](FAILURES.md). |
 | Copies | `test/copy_check.gleam` | Two deployments, a restored database and a detached copy each send under the right IDs. A copy that is not detached sends its original's message. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice, also to compare, and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
 | Releases and formats | `upgrade_safety`, `release_fence`, `formats`, `replies` in `examples/src/` | See [FAILURES.md](FAILURES.md#releases). |
@@ -74,11 +74,6 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 
 `scripts/qualify` runs the same gate and adds:
 
-- the upgrade of three older installations after an abrupt stop of PostgreSQL:
-  0.1 with a million rows and a million receipts, `125af44` with a million
-  receipts, and an earlier layout of Folio's tables. Old receipts, pending work
-  and IDs keep their meaning (`test/adoption.gleam`). It prints times, so it
-  runs alone at the end;
 - what a worker's look for owed replies costs the other context
   (`test/return_cost.gleam`), and what an event and an order cost
   (`test/event_cost.gleam`, `test/order_cost.gleam`);
@@ -401,17 +396,6 @@ of the index.
 Turns that owe an answer and turns that settle one, 1,250 a second each and for
 different instances, lost 1% of their attempts, as many as plain turns. The
 other caller's p95 was 1.0 ms in both cases.
-
-### Adopting a journal of ten million turns
-
-An installation of 0.1 with ten million small turns, before the journal's key
-had its number. The `adopt` file alone failed after 5 seconds and changed
-nothing. The [statements to run first](OPERATIONS.md#adopting-a-large-journal)
-took 0.4 s for the time of each receipt and 9.3 s for its index, and the file then
-0.7 s. Every row was kept.
-
-The number and its key took 24 s for ten million receipts, and 2.2 s for one
-million. `scripts/migrations` adopts four million, up and down, on every run.
 
 ## Not covered
 

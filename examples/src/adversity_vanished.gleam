@@ -373,8 +373,8 @@ fn ended(pool, look: pog.Connection) -> Nil {
   again()
   let assert Ok(command) =
     codec.encode(codec.pair(codec.text, codec.integer), #("item", 1))
-  s.sql(look, "INSERT INTO bank.folio_pending (id, due, machine, command)
-      VALUES ('work:item', 0, 'credit', '" <> command <> "')")
+  s.sql(look, "INSERT INTO bank.folio_pending (id, due, machine, command, depth)
+      VALUES ('work:item', 0, 'credit', '" <> command <> "', 0)")
   let #(store, _) = slow(12)
   let assert Ok(run) = runtime.start(store, duration.milliseconds(10))
   s.until(

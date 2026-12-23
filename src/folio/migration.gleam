@@ -4,16 +4,12 @@
 ////
 //// ```sh
 //// gleam run -m folio/migration -- loans         # a new installation
-//// gleam run -m folio/migration -- loans adopt   # the same over an older Folio
-//// gleam run -m folio/migration -- loans upgrade # the second file alone
 //// gleam run -m folio/migration -- loans 7       # a release, revision 6 to 7
 //// gleam run -m folio/migration -- loans beside notes   # running code goes on
 //// gleam run -m folio/migration -- check         # every file, for CI
 //// ```
 ////
-//// A new installation and an adoption are two files: Folio's tables as engine 4
-//// has them, and the step to engine 5. An installation that has the first gets
-//// the second with `upgrade`. Apply them as they are.
+//// A new installation is one file with Folio's own tables. Apply it as it is.
 ////
 //// Add a release's own changes under the marked lines, below the rename: turns
 //// wait for the rename, and the timeouts bound that wait, also if the host that
@@ -22,15 +18,14 @@
 
 import folio/context
 import gleam/bool
-import gleam/erlang/process
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/result
 import gleam/string
 
-// The templates up to engine 5. A template never changes once a release of
-// Folio has carried it: `test/migration_test.gleam` holds each file whole.
+// A template never changes once a release of Folio has carried it:
+// `test/migration_test.gleam` holds each file whole.
 
 const up_guard = "--- migration:up"
 
@@ -61,9 +56,9 @@ CREATE INDEX folio_trace_age
   ON {schema}.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
 CREATE TABLE {schema}.folio_instances (
   owner text COLLATE \"C\" PRIMARY KEY, revision bigint NOT NULL,
-  turn text COLLATE \"C\");
+  turn text COLLATE \"C\" NOT NULL);
 CREATE FUNCTION {schema}.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal
+  IF NOT EXISTS (SELECT FROM {schema}.folio_journal
     WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
       AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
@@ -77,8 +72,10 @@ CREATE TABLE {schema}.folio_pending (
   machine text COLLATE \"C\" NOT NULL, command text COLLATE \"C\" NOT NULL,
   slot text COLLATE \"C\" UNIQUE, available bigint NOT NULL DEFAULT 0,
   failures integer NOT NULL DEFAULT 0, paused boolean NOT NULL DEFAULT false,
-  reason text NOT NULL DEFAULT '');
+  reason text NOT NULL DEFAULT '', line text COLLATE \"C\",
+  place integer NOT NULL DEFAULT 0, depth integer NOT NULL);
 CREATE INDEX folio_ready ON {schema}.folio_pending (due, id);
+CREATE INDEX folio_line ON {schema}.folio_pending (line, place) WHERE line IS NOT NULL;
 CREATE TABLE {schema}.folio_formats (
   workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
 CREATE TABLE {schema}.folio_obligations (
@@ -89,121 +86,28 @@ CREATE TABLE {schema}.folio_obligations (
 CREATE INDEX folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
 CREATE TABLE {schema}.folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE VIEW {schema}.folio_engine_4 AS SELECT 4 AS engine;
+CREATE TABLE {schema}.folio_subscriptions (
+  event text COLLATE \"C\" NOT NULL, subscriber text COLLATE \"C\" NOT NULL,
+  names text[] COLLATE \"C\" NOT NULL, listener text COLLATE \"C\" NOT NULL,
+  since bigint NOT NULL, ended bigint,
+  PRIMARY KEY (event, subscriber));
+CREATE VIEW {schema}.folio_engine_1 AS SELECT 1 AS engine;
 CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
 "
 
 // Dropping the views waits for the turns in flight, which read them, so the
 // check after it sees what they committed.
 const first_down =
-  "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
+  "DROP VIEW {schema}.folio_engine_1, {schema}.folio_revision_0;
 DO $folio$ BEGIN
   IF EXISTS (SELECT FROM {schema}.folio_journal) OR EXISTS (SELECT FROM {schema}.folio_erased)
-    OR EXISTS (SELECT FROM {schema}.folio_pending) THEN
-    RAISE EXCEPTION 'the schema holds Folio receipts or pending work';
+    OR EXISTS (SELECT FROM {schema}.folio_pending) OR EXISTS (SELECT FROM {schema}.folio_subscriptions) THEN
+    RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
   END IF;
 END $folio$;
 DROP TABLE {schema}.folio_instances, {schema}.folio_pending, {schema}.folio_journal, {schema}.folio_formats,
-  {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment;
+  {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment, {schema}.folio_subscriptions;
 DROP FUNCTION {schema}.folio_recorded();
-"
-
-// The lock keeps out the older engines that read their fence from this table.
-// It stays, for them only: the engine it now names is one they do not know.
-// What `IF NOT EXISTS` and `ON CONFLICT` pass over ran ahead of the file.
-const adopt_up =
-  "LOCK TABLE {schema}.folio_versions IN ACCESS EXCLUSIVE MODE;
-ALTER TABLE {schema}.folio_journal
-  ADD COLUMN IF NOT EXISTS recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
-  ADD COLUMN IF NOT EXISTS shard smallint NOT NULL GENERATED ALWAYS AS (
-    get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)) STORED;
-CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON {schema}.folio_journal (shard, id);
-ALTER TABLE {schema}.folio_journal DROP CONSTRAINT folio_journal_pkey,
-  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
-CREATE INDEX IF NOT EXISTS folio_trace_age
-  ON {schema}.folio_journal (recorded_at, id) WHERE trace::text <> 'null';
-ALTER TABLE {schema}.folio_pending
-  ADD COLUMN IF NOT EXISTS available bigint NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS failures integer NOT NULL DEFAULT 0,
-  ADD COLUMN IF NOT EXISTS paused boolean NOT NULL DEFAULT false,
-  ADD COLUMN IF NOT EXISTS reason text NOT NULL DEFAULT '';
-ALTER TABLE {schema}.folio_instances ADD COLUMN turn text COLLATE \"C\";
-CREATE FUNCTION {schema}.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NEW.turn IS NOT NULL AND NOT EXISTS (SELECT FROM {schema}.folio_journal
-    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
-      AND id = NEW.turn) THEN
-    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
-      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
-CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON {schema}.folio_instances
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION {schema}.folio_recorded();
-CREATE TABLE {schema}.folio_erased (
-  digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
-INSERT INTO {schema}.folio_versions (resource, shape) VALUES
-  ('engine:delivery', '2'), ('engine:retention', '1'), ('engine:turn', '1')
-  ON CONFLICT (resource) DO NOTHING;
-CREATE TABLE {schema}.folio_formats (
-  workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
-INSERT INTO {schema}.folio_formats (workflow, revision, shape)
-  SELECT substr(resource, 9), 0, shape FROM {schema}.folio_versions
-  WHERE starts_with(resource, 'machine:');
-CREATE TABLE IF NOT EXISTS {schema}.folio_obligations (
-  id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
-  asker text COLLATE \"C\", turn text COLLATE \"C\", result text, detail text,
-  reply text COLLATE \"C\",
-  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
-CREATE INDEX IF NOT EXISTS folio_owed ON {schema}.folio_obligations (owner) WHERE turn IS NULL;
-CREATE INDEX IF NOT EXISTS folio_owing ON {schema}.folio_journal (id) WHERE result = 'owe';
-INSERT INTO {schema}.folio_obligations (id, owner)
-  SELECT id, owner FROM {schema}.folio_journal WHERE result = 'owe'
-  ON CONFLICT (id) DO NOTHING;
-DROP INDEX {schema}.folio_owing;
-CREATE TABLE {schema}.folio_deployment (
-  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE VIEW {schema}.folio_engine_4 AS SELECT 4 AS engine;
-CREATE VIEW {schema}.folio_revision_0 AS SELECT true AS released;
-"
-
-const adopt_down =
-  "DROP VIEW {schema}.folio_engine_4, {schema}.folio_revision_0;
-DROP TABLE {schema}.folio_formats, {schema}.folio_erased, {schema}.folio_obligations, {schema}.folio_deployment;
-DROP TRIGGER folio_turn_recorded ON {schema}.folio_instances;
-DROP FUNCTION {schema}.folio_recorded();
-ALTER TABLE {schema}.folio_instances DROP COLUMN turn;
-CREATE UNIQUE INDEX IF NOT EXISTS folio_journal_key ON {schema}.folio_journal (id);
-ALTER TABLE {schema}.folio_journal DROP COLUMN shard,
-  ADD CONSTRAINT folio_journal_pkey PRIMARY KEY USING INDEX folio_journal_key;
-DELETE FROM {schema}.folio_versions WHERE resource = 'engine:turn';
-"
-
-// The rename keeps out the older engine, and waits for its turns in flight.
-const upgrade_up =
-  "ALTER VIEW {schema}.folio_engine_4 RENAME TO folio_engine_5;
-CREATE TABLE {schema}.folio_subscriptions (
-  event text COLLATE \"C\" NOT NULL, subscriber text COLLATE \"C\" NOT NULL,
-  names text[] COLLATE \"C\" NOT NULL, listener text COLLATE \"C\" NOT NULL,
-  since bigint NOT NULL, ended bigint,
-  PRIMARY KEY (event, subscriber));
-ALTER TABLE {schema}.folio_pending
-  ADD COLUMN line text COLLATE \"C\", ADD COLUMN place integer NOT NULL DEFAULT 0,
-  ADD COLUMN depth integer NOT NULL DEFAULT 0;
-CREATE INDEX folio_line ON {schema}.folio_pending (line, place) WHERE line IS NOT NULL;
-"
-
-// The older engine copies no event, so its listeners would miss what follows,
-// and it takes the messages of a line in any order.
-const upgrade_down =
-  "ALTER VIEW {schema}.folio_engine_5 RENAME TO folio_engine_4;
-DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM {schema}.folio_subscriptions) THEN
-    RAISE EXCEPTION 'the schema holds subscriptions to its events';
-  END IF;
-  IF EXISTS (SELECT FROM {schema}.folio_pending WHERE place > 0) THEN
-    RAISE EXCEPTION 'the queue holds messages that keep their order';
-  END IF;
-END $folio$;
-DROP TABLE {schema}.folio_subscriptions;
-DROP INDEX {schema}.folio_line;
-ALTER TABLE {schema}.folio_pending DROP COLUMN line, DROP COLUMN place, DROP COLUMN depth;
 "
 
 const release_up =
@@ -230,7 +134,7 @@ const beside_down =
 "
 
 const usage =
-  "Usage: gleam run -m folio/migration -- <schema> [adopt | upgrade | <revision> | beside <name>]
+  "Usage: gleam run -m folio/migration -- <schema> [<revision> | beside <name>]
        gleam run -m folio/migration -- check"
 
 /// The migration that the command's arguments ask for, as its name and text,
@@ -244,14 +148,6 @@ pub fn file(arguments: List(String)) -> Result(#(String, String), String) {
     [schema] -> {
       use Nil <- result.map(context_name(schema))
       #(installs(schema), migration(first_up, first_down, schema))
-    }
-    [schema, "adopt"] -> {
-      use Nil <- result.map(context_name(schema))
-      #(installs(schema), migration(adopt_up, adopt_down, schema))
-    }
-    [schema, "upgrade"] -> {
-      use Nil <- result.map(context_name(schema))
-      #(upgrades(schema), migration(upgrade_up, upgrade_down, schema))
     }
     [schema, revision] -> {
       use Nil <- result.try(context_name(schema))
@@ -299,19 +195,16 @@ fn file_name(name: String) -> Result(Nil, String) {
 // --- The check ---------------------------------------------------------------
 
 type Step {
-  /// Folio's tables as engine 4 has them, at revision 0.
+  /// Folio's own tables, at revision 0.
   Creates(schema: String)
-  /// Those tables as this engine has them.
-  Upgrades(schema: String)
   Moves(schema: String, revision: Int)
   Beside(reason: String)
 }
 
 /// Check an application's migrations, each given by its file name and text.
-/// Each is a file with Folio's tables or their upgrade as this module writes
-/// it, a release to the next revision, or a file that says why running code may
-/// go on beside it. The answer says what was found, or each file that is wrong
-/// and why.
+/// Each is a file with Folio's tables as this module writes it, a release to the
+/// next revision, or a file that says why running code may go on beside it. The
+/// answer says what was found, or each file that is wrong and why.
 ///
 /// It reads the files as Cigogne does, and only Cigogne's: a name
 /// `<14 digits>-<name>.sql`, and the three `--- migration:` lines.
@@ -322,12 +215,12 @@ pub fn check(files: List(#(String, String))) -> Result(String, String) {
     |> list.fold(#([], [], []), fn(seen, file) {
       let #(reached, found, problems) = seen
       let #(name, text) = file
-      case step(name, text, reached, found) {
+      case step(name, text, reached) {
         Ok(step) -> {
           let reached = case step {
             Creates(schema) -> list.key_set(reached, schema, 0)
             Moves(schema, revision) -> list.key_set(reached, schema, revision)
-            Upgrades(_) | Beside(_) -> reached
+            Beside(_) -> reached
           }
           #(reached, [#(name, step), ..found], problems)
         }
@@ -337,27 +230,14 @@ pub fn check(files: List(#(String, String))) -> Result(String, String) {
         ])
       }
     })
-  let behind = list.find(reached, fn(at) { !upgraded(at.0, found) })
-  case problems, reached, behind {
-    [_, ..], _, _ -> Error(string.join(list.reverse(problems), "\n"))
-    [], _, Ok(#(schema, _)) ->
-      Error(
-        "No file brings Folio's tables in \""
-        <> schema
-        <> "\" to this version of Folio. Write it: gleam run -m folio/migration -- "
-        <> schema
-        <> " upgrade",
-      )
-    [], [], _ ->
+  case problems, reached {
+    [_, ..], _ -> Error(string.join(list.reverse(problems), "\n"))
+    [], [] ->
       Error(
         "There is no file that creates Folio's tables in priv/migrations, so there is nothing to check",
       )
-    [], _, _ -> Ok(summary(list.sort(reached, by_schema), list.reverse(found)))
+    [], _ -> Ok(summary(list.sort(reached, by_schema), list.reverse(found)))
   }
-}
-
-fn upgraded(schema: String, found: List(#(String, Step))) -> Bool {
-  list.any(found, fn(file) { file.1 == Upgrades(schema) })
 }
 
 fn by_schema(a: #(String, Int), b: #(String, Int)) {
@@ -404,42 +284,15 @@ fn step(
   file: String,
   text: String,
   reached: List(#(String, Int)),
-  found: List(#(String, Step)),
 ) -> Result(Step, String) {
   use name <- result.try(name(file))
   use parts <- result.try(parts(text))
-  case
-    named(name, installs),
-    named(name, upgrades),
-    released_name(name, reached)
-  {
-    Ok(schema), _, _ -> creates(schema, text, reached)
-    _, Ok(schema), _ -> brings_up(schema, text, reached, found)
-    _, _, Ok(#(schema, last, revision)) -> moves(parts, schema, last, revision)
-    _, _, _ -> beside(parts, text)
+  case installed(name), released_name(name, reached) {
+    Ok(schema), _ -> creates(schema, text, reached)
+    _, Ok(#(schema, last, revision)) -> moves(parts, schema, last, revision)
+    _, _ -> beside(parts, text)
   }
 }
-
-fn brings_up(
-  schema: String,
-  text: String,
-  reached: List(#(String, Int)),
-  found: List(#(String, Step)),
-) -> Result(Step, String) {
-  let text = string.replace(text, "\r\n", "\n")
-  let whole = text == migration(upgrade_up, upgrade_down, schema)
-  case list.key_find(reached, schema), upgraded(schema, found), whole {
-    Error(Nil), _, _ ->
-      Error("no file before it creates Folio's tables in \"" <> schema <> "\"")
-    _, True, _ ->
-      Error("a file before it upgrades Folio's tables in \"" <> schema <> "\"")
-    _, _, False -> Error(rewritten)
-    _, _, True -> Ok(Upgrades(schema))
-  }
-}
-
-const rewritten =
-  "it is not the file that `folio/migration` writes. Restore it, and put changes into a release"
 
 fn name(file: String) -> Result(String, String) {
   let digits = string.to_graphemes("0123456789")
@@ -484,12 +337,12 @@ fn parts(text: String) -> Result(Parts, String) {
 
 /// The schema of a file with Folio's tables, by the name that this module
 /// gives it.
-fn named(name: String, gives: fn(String) -> String) -> Result(String, Nil) {
+fn installed(name: String) -> Result(String, Nil) {
   use schema <- result.try(case name {
     "folio_" <> rest -> Ok(string.drop_end(rest, 2))
     _ -> Error(Nil)
   })
-  case gives(schema) == name && context_name(schema) == Ok(Nil) {
+  case installs(schema) == name && context_name(schema) == Ok(Nil) {
     True -> Ok(schema)
     False -> Error(Nil)
   }
@@ -520,13 +373,14 @@ fn creates(
   reached: List(#(String, Int)),
 ) -> Result(Step, String) {
   let text = string.replace(text, "\r\n", "\n")
-  let whole =
-    text == migration(first_up, first_down, schema)
-    || text == migration(adopt_up, adopt_down, schema)
+  let whole = text == migration(first_up, first_down, schema)
   case list.key_find(reached, schema), whole {
     Ok(_), _ ->
       Error("a file before it creates Folio's tables in \"" <> schema <> "\"")
-    _, False -> Error(rewritten)
+    _, False ->
+      Error(
+        "it is not the file that `folio/migration` writes. Restore it, and put changes into a release",
+      )
     _, True -> Ok(Creates(schema))
   }
 }
@@ -661,13 +515,8 @@ fn renames(part: List(String)) -> Int {
   list.length(string.split(words, "rename to folio_revision_")) - 1
 }
 
-/// A new installation and an adoption are the same step: a schema has one.
 fn installs(schema: String) -> String {
-  "folio_" <> schema <> "_4"
-}
-
-fn upgrades(schema: String) -> String {
-  "folio_" <> schema <> "_5"
+  "folio_" <> schema <> "_1"
 }
 
 fn migration(up: String, down: String, schema: String) -> String {
@@ -729,22 +578,13 @@ fn read() -> Result(List(#(String, String)), String)
 @external(erlang, "folio_migration_ffi", "has_letter")
 fn has_letter(text: String) -> Bool
 
-fn written(arguments: List(String)) -> Result(String, String) {
-  use #(name, text) <- result.try(file(arguments))
-  write(name, text) |> result.map(string.append("Wrote ", _))
-}
-
 pub fn main() -> Nil {
   let done = case arguments() {
     ["check"] -> result.try(read(), check)
-    [schema] | [schema, "adopt"] -> {
-      use first <- result.try(written(arguments()))
-      // Cigogne orders files by their second.
-      process.sleep(1000)
-      use second <- result.map(written([schema, "upgrade"]))
-      first <> "\n" <> second
+    arguments -> {
+      use #(name, text) <- result.try(file(arguments))
+      write(name, text) |> result.map(string.append("Wrote ", _))
     }
-    arguments -> written(arguments)
   }
   case done {
     Ok(said) -> io.println(said)

@@ -335,10 +335,22 @@ fn due(
   items: Int,
   command: String,
 ) -> String {
-  "INSERT INTO " <> schema <> ".folio_pending (id, due, machine, command, slot)
-  SELECT 'work:' || md5('" <> run <> "' || n),
-    floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 700, '" <> workflow <> "', " <> command <> ", NULL
-  FROM (SELECT command FROM " <> schema <> ".folio_journal
+  "INSERT INTO "
+  <> schema
+  <> ".folio_pending (id, due, machine, command, slot, depth)
+  SELECT 'work:' || md5('"
+  <> run
+  <> "' || n),
+    floor(extract(epoch FROM clock_timestamp()) * 1000)::bigint + 700, '"
+  <> workflow
+  <> "', "
+  <> command
+  <> ", NULL, 0
+  FROM (SELECT command FROM "
+  <> schema
+  <> ".folio_journal
       WHERE id = 'input:sample') s,
-    generate_series(1, " <> int.to_string(items) <> ") AS n"
+    generate_series(1, "
+  <> int.to_string(items)
+  <> ") AS n"
 }

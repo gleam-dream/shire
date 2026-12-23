@@ -48,7 +48,6 @@ const scenarios = [
   #("used_again", used_again),
   #("several", several),
   #("older", older),
-  #("adopted", adopted),
   #("granted", granted),
   #("copied", copied),
   #("compared", compared),
@@ -537,7 +536,7 @@ fn settling(admin: Pool) -> Nil {
   )
 }
 
-// --- a worker, an adopted row, a copy and the comparisons ------------------
+// --- a worker, a copy and the comparisons ------------------
 
 /// Work of the desk's own: a deadline that is delivered.
 fn remind(w: World, id: String, of: String) -> Nil {
@@ -1152,23 +1151,6 @@ fn older(admin: Pool) -> Nil {
   )
 }
 
-/// The rows that an older Folio left of its instances name no turn.
-fn adopted(admin: Pool) -> Nil {
-  let #(desk, w) = world(admin, "adopted")
-  let tell = fn(id, of) {
-    let assert Accepted(Nil) = insist(w.asking, id, w.desk.told, #(of, "x"))
-  }
-  tell("1", person)
-  tell("2", "other")
-  installed.execute(desk, "UPDATE desk.folio_instances SET turn = NULL")
-  let assert Ok(Erasure(1, [], [])) =
-    runtime.erase(w.asking, owing.about(person))
-  let assert ["desk.told"] = named(desk, person)
-  let assert 1 =
-    installed.number(desk, "SELECT count(*) FROM desk.folio_instances")
-  io.println("postgres: an instance's row that names no turn went too")
-}
-
 /// The rights that OPERATIONS.md names, beside those of an application role.
 fn granted(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "granted")
@@ -1178,7 +1160,7 @@ fn granted(admin: Pool) -> Nil {
     [
       "CREATE ROLE keeper LOGIN",
       "GRANT USAGE ON SCHEMA desk TO keeper",
-      "GRANT SELECT ON desk.folio_engine_5, desk.folio_revision_1, desk.folio_erased TO keeper",
+      "GRANT SELECT ON desk.folio_engine_1, desk.folio_revision_1, desk.folio_erased TO keeper",
       "GRANT SELECT, INSERT ON desk.folio_journal, desk.folio_deployment TO keeper",
       "GRANT SELECT, INSERT, UPDATE ON desk.folio_instances, desk.folio_formats, desk.folio_obligations TO keeper",
       "GRANT SELECT, INSERT, UPDATE, DELETE ON desk.folio_pending TO keeper",
@@ -1510,9 +1492,9 @@ fn apart(admin: Pool) -> Nil {
           <> "', 'erased:"
           <> p.digest(id)
           <> "')",
-        "INSERT INTO desk.folio_instances (owner, revision) VALUES ('"
+        "INSERT INTO desk.folio_instances (owner, revision, turn) VALUES ('"
           <> id
-          <> "', 1)",
+          <> "', 1, 'input:k')",
       ],
       fn(sql) { pog.query(sql) |> pog.execute(db) },
     )

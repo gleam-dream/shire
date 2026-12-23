@@ -167,8 +167,8 @@ fn large(
   )
   installed.execute(
     one,
-    "INSERT INTO crowded.folio_pending (id, due, machine, command)
-      SELECT 'work:' || n, 9000000000000000, 'ring', 'a'
+    "INSERT INTO crowded.folio_pending (id, due, machine, command, depth)
+      SELECT 'work:' || n, 9000000000000000, 'ring', 'a', 0
       FROM generate_series(1, 20000) AS n",
   )
   installed.execute(one, "ANALYZE crowded.folio_journal, crowded.folio_pending")
