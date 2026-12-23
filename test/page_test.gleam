@@ -956,6 +956,69 @@ pub fn a_page_remembers_a_bounded_number_of_instances_test() {
   Nil
 }
 
+@external(erlang, "shire_test_ffi", "heap")
+fn heap() -> Int
+
+@external(erlang, "shire_test_ffi", "shared")
+fn shared(worker: Pid) -> Bool
+
+/// A worker starts a process for each look and several for each delivery. None
+/// of them gets a copy of the store, however large that is.
+pub fn a_process_of_a_worker_gets_no_copy_of_the_store_test() {
+  let store = list.repeat("part", 1_000_000)
+  let sizes = process.new_subject()
+  let tell = fn(what) {
+    let assert ["part", ..] = store
+    process.send(sizes, #(what, heap()))
+  }
+  let worker = {
+    use loop, rules <- looping(idle, 60_000)
+    let deliver = fn(_) {
+      tell("delivery")
+      let assert Ok(_) = call_within(fn() { Ok(tell("receiver")) }, 1000)
+      Ok(Nil)
+    }
+    let look = fn(after) {
+      tell("look")
+      case after {
+        None -> Ok([#("one", 1)])
+        Some(_) -> Ok([])
+      }
+    }
+    let tick = fn(errors, halted, _) {
+      tell("page")
+      let _ = page.step(Rules(..rules, look:, deliver:, halted:))
+      #(errors, idle)
+    }
+    let assert Ok(started) = start(0, fn() { Nil }, [tick], [])
+    Loop(..loop, pid: started.pid)
+  }
+  list.each(["page", "look", "delivery", "receiver"], fn(what) {
+    let words = told(sizes, what)
+    assert words < 200_000
+  })
+  assert shared(worker.pid)
+  let assert Ok(Nil) = stop(worker.pid)
+  until(fn() { !shared(worker.pid) })
+}
+
+/// What the store takes is given back when a worker is killed, too.
+pub fn a_killed_worker_leaves_nothing_behind_test() {
+  let worker = worker(60_000)
+  assert shared(worker.pid)
+  process.unlink(worker.pid)
+  process.kill(worker.pid)
+  until(fn() { !shared(worker.pid) })
+}
+
+fn told(sizes: Subject(#(String, Int)), what: String) -> Int {
+  let #(said, words) = next(sizes)
+  case said == what {
+    True -> words
+    False -> told(sizes, what)
+  }
+}
+
 fn until(holds: fn() -> Bool) -> Nil {
   looking(holds, 2000)
 }

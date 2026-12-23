@@ -15,8 +15,7 @@
 %% How long a stopping worker waits for its pages. Below the ten-second
 %% shutdown timeout of runtime.supervised.
 -define(DRAIN_MS, 8000).
-%% Words that a small delivery needs, with its copy of the store. Else its process
-%% grows step by step and copies the store each time, which takes 8% of it.
+%% Words that a small delivery needs. Else its process grows step by step.
 -define(HEAP, 50000).
 %% A flag shared with the pages.
 -define(HALT, 1).
@@ -205,13 +204,29 @@ ends_with(Caller, Receiver) ->
 
 %% The next turn is a tagged timer message, so unrelated messages neither
 %% cancel the wait nor force an early database poll.
-init({Initial,Lost,Ticks}) ->
+init({Initial,Given,Ticks}) ->
     process_flag(trap_exit,true),
-    Numbered = lists:zip(lists:seq(1, length(Ticks)), Ticks),
+    {Lost, Kept} = shared({Given, Ticks}),
+    Numbered = lists:zip(lists:seq(1, length(Kept)), Kept),
     Loops = maps:from_list(
               [{N, schedule(N, #loop{tick=Tick, poll=Initial, own=Own}, 0)}
                || {N, {Tick, Own}} <- Numbered]),
-    {ok,#state{loops=Loops, flags=atomics:new(1, []), lost=Lost}}.
+    {ok,#state{loops=Loops, flags=atomics:new(1, []), lost=Lost}, hibernate}.
+
+%% Term, where every process reads it in place. The ticks hold the store, with
+%% all that the application's functions hold, and a process that is started with
+%% a function gets a copy of what is in it, without its sharing: a worker starts
+%% one for each look and several for each delivery. A term from here is not
+%% copied. It is erased when the worker is gone, in whatever way.
+shared(Term) ->
+    Worker = self(),
+    Key = {?MODULE, Worker},
+    spawn(fun() ->
+              Ref = monitor(process, Worker),
+              receive {'DOWN', Ref, process, _, _} -> persistent_term:erase(Key) end
+          end),
+    persistent_term:put(Key, Term),
+    persistent_term:get(Key).
 
 schedule(N,Loop,Delay) ->
     Ref = make_ref(),

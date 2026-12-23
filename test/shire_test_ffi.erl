@@ -2,12 +2,20 @@
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
 -export([driver_raises/0, unstarted/0]).
--export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1, places/1, one/1, wake/1, linked/1]).
+-export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1, places/1, one/1, wake/1, linked/1, heap/0, shared/1, copied/1]).
 env(Name) -> list_to_binary(os:getenv(binary_to_list(Name), "")).
 %% Run the test of this module that SHIRE_SCENARIO names.
 one(Module) ->
     {ok, _} = application:ensure_all_started(shire),
     apply(binary_to_atom(Module), binary_to_atom(scenario()), []).
+%% Words of this process, with what it was started with.
+heap() ->
+    {total_heap_size, Words} = process_info(self(), total_heap_size),
+    Words.
+%% Whether a worker's store is still there for all processes.
+shared(Worker) -> persistent_term:get({shire_poller, Worker}, none) =/= none.
+%% The words that a term has in another process.
+copied(Term) -> erts_debug:flat_size(Term).
 linked(Pid) ->
     {links, Pids} = process_info(Pid, links),
     Pids.
