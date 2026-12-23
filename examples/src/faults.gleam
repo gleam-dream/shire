@@ -183,6 +183,18 @@ fn corrupt(name: process.Name(pog.Message)) -> Nil {
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int
 
+/// This ends with `Busy`. A limit that comes while COMMIT is outstanding gives
+/// `Uncertain`, and then it is called again, as a caller would.
+fn busy(tries: Int, call: fn() -> Result(a, error.Fault)) -> Nil {
+  case call() {
+    Error(error.Uncertain) if tries > 1 -> busy(tries - 1, call)
+    answer -> {
+      let assert Error(error.Busy) = answer
+      Nil
+    }
+  }
+}
+
 fn deferred(name: process.Name(pog.Message)) -> Nil {
   let pool = pog.named_connection(name)
   // Holds outlast the check, so only the notice ever becomes due.
@@ -199,10 +211,13 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   sql(pool, trigger)
   // A conflict is tried again until the limit.
   let limited = runtime.within(s, duration.milliseconds(1000))
-  let from = micros()
-  let assert Error(error.Busy) =
-    runtime.submit(limited, "go", app.booking, booking.Hold("r", "b"))
-  let assert True = micros() - from < 1_100_000
+  busy(5, fn() {
+    let from = micros()
+    let answer =
+      runtime.submit(limited, "go", app.booking, booking.Hold("r", "b"))
+    let assert True = micros() - from < 1_100_000
+    answer
+  })
   let assert True = scalar(pool, "SELECT last_value FROM faulty.tries") > 5
   let assert True = dict.is_empty(booking.stored(name).holds)
   // Neither the notice nor the expiry a minute out survived a failed commit.
@@ -215,7 +230,7 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   // The notice is due; the expiry is the one future item.
   let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
   sql(pool, trigger)
-  let assert Error(error.Busy) = runtime.deliver(limited, work)
+  busy(5, fn() { runtime.deliver(limited, work) })
   let assert Ok([same]) = runtime.ready(s, 10)
   let assert True = same == work
   let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
