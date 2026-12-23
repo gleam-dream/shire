@@ -56,5 +56,5 @@ compare STORAGE.md consumers/reservations/priv/migrations/*-release_inventory_1.
   consumers/ledger/src/ledger.gleam consumers/ledger/src/ledger/memory.gleam \
   test/past_check.gleam test/event_check.gleam test/shop.gleam \
   examples/src/announced.gleam examples/src/handoff.gleam \
-  examples/src/ordered.gleam
+  examples/src/ordered.gleam examples/src/new_case.gleam
 exit "$status"

@@ -269,6 +269,18 @@ fn swapped() -> Codec(#(Int, String)) {
   codec.pair(codec.integer, codec.text)
 }
 
+/// A command with one case, whose payload has a codec of its own.
+type Sole(p) {
+  Sole(payload: p)
+}
+
+fn sole(payload: Codec(p)) -> Codec(Sole(p)) {
+  let pay = codec.variant("pay", payload, Sole)
+  codec.variants([codec.case_of(pay)], fn(command: Sole(p)) {
+    codec.tag(pay, command.payload)
+  })
+}
+
 /// For a command that was never wrapped: a codec whose type remembers which
 /// form it read, and writes that form back.
 fn remembering() -> Codec(codec.Revision(Payment, #(Int, String))) {
@@ -336,6 +348,18 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
       pool,
     )
   as_before(kept("formats_wrapped", upgraded))
+  // Only the payload of one case, wrapped from the first release.
+  let paid = fn(command: Sole(Payment)) { command.payload }
+  let wrapped = with_command(sole(codec.initial("payment", plain())), paid)
+  before(pool, "formats_payload", wrapped, Sole)
+  as_before(
+    after(
+      pool,
+      "formats_payload",
+      with_command(sole(upgraded), fn(command) { turned(command.payload) }),
+      fn(payment) { Sole(Previous(payment)) },
+    ),
+  )
   // Never wrapped, with a codec that remembers the form.
   before(pool, "formats_remembered", first(), same)
   as_before(kept("formats_remembered", remembering()))
@@ -371,7 +395,7 @@ fn commands(pool: process.Name(pog.Message)) -> Nil {
     },
   )
   io.println(
-    "Commands: a wrapped or remembering codec kept old IDs and timers; one that converts or replaces answered ReusedId, and its timer was listed as unread, counted and paused",
+    "Commands: a wrapped command, a wrapped payload and a remembering codec kept old IDs and timers; one that converts or replaces answered ReusedId, and its timer was listed as unread, counted and paused",
   )
 }
 

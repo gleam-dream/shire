@@ -875,42 +875,98 @@ another migration tool there is no check.
 ### When a message format changes
 
 Commands, answers and refusals are stored as text, and a new codec meets the
-old text. `formats` and `replies` in `examples/src/` change each on its own:
+old text. In the first release, wrap each of their codecs in
+`codec.initial(family, codec)`. Then change them in one of two ways.
+
+**First choice: a new case beside the old one.** `Submit(claim, amount)` needs a
+purpose. Leave it as it is, and add a case to the type and to the
+`codec.variants` or `codec.enum` inside the same `codec.initial`. From
+[`new_case.gleam`](examples/src/new_case.gleam):
+
+```gleam
+let submit =
+  codec.variant("submit", codec.pair(codec.text, codec.integer), fn(c) {
+    Submit(c.0, c.1)
+  })
+let check = codec.variant("check", codec.text, Check)
+let remind = codec.variant("remind", codec.text, Remind)
+let submit_for =
+  codec.variant(
+    "submit for",
+    codec.pair(codec.text, codec.pair(codec.integer, codec.text)),
+    fn(c) {
+      let #(claim, #(amount, purpose)) = c
+      SubmitFor(claim, amount, purpose)
+    },
+  )
+```
+
+- **Raise the revision.** Old code cannot read the new case.
+- **Nothing else moves.** The old cases are written as before. So an old ID has
+  its old outcome, and old messages, deadlines and requests in an outlet arrive.
+  Callers of the other cases stay as they are, and the next release can add
+  another case.
+- **Keep the old case**, and its rule in `decide`, for as long as somebody may
+  retry an old ID or an old message waits. Never give its tag to something else.
+
+**Second choice: `codec.upgrade(family, old, next)`**, for a text that is no list
+of cases, such as an answer that was an integer, or for one case that must keep
+its name and get another payload. It takes the place of the `codec.initial` with
+the same family and the same first codec. For the payload of one case that is a
+`codec.initial` around that payload, so it must have been there in the first
+release. Raise the revision here too.
+
+The type becomes `codec.Revision(old, new)`: old text decodes as `Previous(_)`,
+new text is `Current(_)`, and every caller has to say which it means. It is one
+step: there is no third form.
+
+`formats` and `replies` in `examples/src/` change each format on its own:
 
 | Changed | An old ID, submitted again | Work already pending |
 | --- | --- | --- |
-| Command, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome | delivered |
+| Command, answer or refusal, with a new case | its old outcome | delivered |
+| Command, or the payload of a case, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome, if it is sent as `Previous` | delivered |
 | Command, never wrapped | `ReusedId` | `Corrupt`, paused at the third failure |
 | Answer or refusal, wrapped by `codec.initial`, now `codec.upgrade` | its old outcome, as `Previous` | not affected |
 | Answer or refusal, and the old text does not read | `Corrupt` | not affected |
 | Answer or refusal, and **the old text reads as something else** | **a wrong answer, undetected** | not affected |
 | Key | `ReusedId` | delivered to a new instance; the old one's deadline is neither replaced nor cancelled |
 
-So:
+- **For a command that was never wrapped and is no list of cases**, write a
+  `codec.custom` whose type remembers which form it read and writes that form
+  back. A codec that turns the old form into the new one does not work: the text
+  must come back byte for byte.
+- **Treat a key's format as permanent.** To change it, let every deadline run
+  out first.
 
-1. **Wrap every command, answer and refusal codec in `codec.initial(family,
-   codec)` in the first release.** The first codec and the family's name fix
-   its format.
-2. To change one, use `codec.upgrade(family, old, next)`, and raise the
-   revision, because old code cannot read the new messages. The type becomes
-   `codec.Revision(old, new)`: old text decodes as `Previous(_)`, new text is
-   `Current(_)`.
-3. A caller that resubmits an old ID sends `Previous` with the original value.
-   Otherwise it gets `ReusedId`.
-4. For a codec that was never wrapped, write a `codec.custom` whose type
-   remembers which form it read and writes that form back. A codec that turns
-   the old form into the new one does not work: the text must come back byte
-   for byte.
-5. **Treat a key's format as permanent.** To change it, let every deadline run
-   out first.
+#### A client that retries across the release
 
-`codec.upgrade` expresses one step. There is no settled way to add a third
-form.
+A browser sends a request again, and the server cannot know which release took
+its ID. **Submit the new form. On `ReusedId`, submit the old one**, built from the
+same request:
+
+```gleam
+case submit(SubmitFor(claim, amount, purpose)) {
+  // The older release may have taken this ID, with the command it knew.
+  Error(error.ReusedId) -> submit(Submit(claim, amount))
+  done -> done
+}
+```
+
+If the old release took it, the second call returns that outcome. If somebody
+else's request has the ID, it is `ReusedId` again, and that is the answer. Never
+the other way round: the old form first would record every new request in it.
+With `codec.upgrade` it is `Current` first and then `Previous`. Keep the second
+call for as long as a client may retry. A request that still has the old form,
+from a page that was open during the release, is submitted as the old case.
+
+#### What `open` and `compare` see
 
 `open` compares the formats with those recorded at the revision. Other formats
-at the same number are `SchemaChanged`: the new number was forgotten. An
-upgraded codec is another format. Only a `codec.custom` or `codec.map` that
-writes other text under its old `format` stays unseen.
+at the same number are `SchemaChanged`: the new number was forgotten. A codec
+with a new case is another format, and so is an upgraded one. Only a
+`codec.custom` or `codec.map` that writes other text under its old `format` stays
+unseen.
 
 After a down, the old code reads its own receipts, but an ID that the newer
 code answered in the new form is `Corrupt`.

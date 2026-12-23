@@ -97,7 +97,7 @@ that case fail in a copy of the engine.
 | A release that fails, or whose program is killed inside its file | P4 | `scripts/rehearsal`: the old code serves, the new code is refused, and the repaired file applies. | |
 | Old code beside a file with a false reason, or a rule that changed without a number | P1 | `scripts/rehearsal`: a renamed or required column fails the old code, and `runtime.compare` names the turn. A column with a default passes. | |
 | A release undone from the older package, or a file undone under the code that needs it | P4 | `scripts/rehearsal`: Cigogne refuses the first. After the second the new code fails with `Storage("42703")`, and the old code serves. | |
-| A changed message format | P2, P5 | `formats`, `replies`: see the table in [STORAGE.md](STORAGE.md#when-a-message-format-changes). | |
+| A changed message format | P2, P5 | `new_case`, `formats`, `replies`: see the table in [STORAGE.md](STORAGE.md#when-a-message-format-changes). | |
 
 Everything ran on one host.
 

@@ -728,7 +728,8 @@ at `REPEATABLE READ`, and the message runs a second time.
   shows. Folio does not say in a turn who sent the command.
 - An effect whose target belongs to another definition is found by the turn that
   produces it, not by `context.build`.
-- `codec.upgrade` expresses one step after `codec.initial`.
+- `codec.upgrade` expresses one step after `codec.initial`. A new case in
+  `codec.variants` or `codec.enum` has no such limit.
 - `SchemaChanged` does not say what differs. `runtime.compare` does, except
   which of Folio's own tables was altered.
 - A simulation runs one turn at a time, so it finds no race and runs no SQL.

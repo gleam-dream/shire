@@ -224,6 +224,7 @@ part_turns() {
   example upgrade_safety
   example release_fence
   example formats
+  example new_case
   example replies
   example catalog_checks
   example handoff

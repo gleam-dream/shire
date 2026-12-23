@@ -501,6 +501,7 @@ Examples to read, in [`examples/src/`](examples/src/):
 | `announced` | An event with two listeners, in memory |
 | `handoff`, `payout` | A link to another context, in memory and on PostgreSQL; a receiver written by hand. In both an acknowledgement is lost |
 | `automatic` | The worker, quarantine, repair and resume |
+| `new_case` | A command that gets another case, twice, and a client that retries across the release |
 | `formats`, `replies`, `upgrade_safety` | Changed message formats; a release beside open nodes |
 
 Three complete applications use only the public API:

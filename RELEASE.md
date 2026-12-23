@@ -10,7 +10,7 @@ For the owner. **Folio is not ready for 1.0.** The evidence so far is local
 | Migrations and releases | Yes, up and down, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. An [upgrade of Folio's own tables](OPERATIONS.md#another-version-of-folio): there has been none. |
 | Delivery and outlets | Yes | Several workers on several hosts under sustained load. Two deployments of one context that send to one receiver. |
 | Operations | Backlog, quarantine, resume, pruning, erasure, events, and a host that vanishes in a turn | Metrics and alerts in a real deployment |
-| Changed message formats | One step, always with a new revision | A third form of a codec |
+| Changed message formats | A new case at each release, and one other step for each codec, always with a new revision | A third form of a codec that is no list of cases |
 | Backup and restore | One schema with pending work | Production size, and recovery to a point in time |
 | Pilot | Packaged, under a restricted role | A deployment |
 | Public surface | Thirteen modules; [SURFACE.md](SURFACE.md) has the decisions | A freeze at a published 1.0. A new variant of `Fault` is then a major change. |

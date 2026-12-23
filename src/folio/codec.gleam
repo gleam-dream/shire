@@ -214,9 +214,11 @@ pub fn case_of(variant: Variant(a, p)) -> Case(a) {
 ///
 /// The format is `variants.` followed by a JSON array of `[tag, payload
 /// format]` pairs in the listed order, so renaming, reordering, adding or
-/// removing a case, or changing a payload, changes the contract. A value is
-/// written as its tag, then `.` and the payload's encoding unless that is
-/// empty: `dot`, `circle.3`.
+/// removing a case, or changing a payload, changes the contract and takes a new
+/// `context.revision`. A new case is the first choice for a command that
+/// changes: the text of the others stays as it was, so what is recorded or
+/// pending is read as before. A value is written as its tag, then `.` and the
+/// payload's encoding unless that is empty: `dot`, `circle.3`.
 ///
 /// What the types cannot check is refused by the round-trip check before
 /// anything is written: a value tagged with a variant that is not listed,
@@ -259,7 +261,9 @@ pub type Revision(a, b) {
 
 /// The first form of a command, answer or refusal that may change later. Wrap
 /// its codec in the first release: `upgrade` reads what this wrote. The family
-/// and the codec stay as they are from then on.
+/// stays as it is from then on. A codec of `variants` or `enum` in it may get
+/// more cases, each time under a new `context.revision`; any other change of the
+/// codec leaves old text unread, and is for `upgrade`.
 pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
   coding.compound(
     "revision." <> coding.pack(family, coding.format(old)),
@@ -273,9 +277,9 @@ pub fn initial(family: String, old: Codec(a)) -> Codec(a) {
   )
 }
 
-/// The next form beside the first. What `initial` wrote reads as `Previous`,
-/// and is written back byte for byte; the new form is `Current`. Older code
-/// does not read it, so this is another format and takes a new
+/// The next form beside the first, for a text that a new case in `variants`
+/// cannot change. What `initial` wrote reads as `Previous`, and is written back
+/// byte for byte; the new form is `Current`. Older code does not read it, so this is another format and takes a new
 /// `context.revision`: under the old number `open` answers `SchemaChanged`.
 pub fn upgrade(
   family: String,
