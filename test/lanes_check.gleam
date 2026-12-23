@@ -648,11 +648,37 @@ fn letters(w: World) -> Nil {
   let worker = worker(w.store, 20)
   let first = taken(w)
   let assert "held first" = first.item
+  let ended = process.monitor(first.by)
+  // A receiver has 5 seconds. One other letter fits in there on a busy machine too.
+  queued(w, "1 x", "alone")
+  until("the letter to another", 3000, fn() { gone() == 1 })
+  let assert True = process.is_alive(first.by)
+    as "a letter waited for one of another name"
   queued(w, "held second", "alone")
   queued(w, "none", "alone")
-  list.each(numbers(40), fn(n) { queued(w, n <> " x", "alone") })
-  until("the letters to others", 400, fn() { gone() == 40 })
-  one_by_one(w, first, 3000, fn() { gone() == 42 })
+  list.each(list.drop(numbers(40), 1), fn(n) { queued(w, n <> " x", "alone") })
+  until("the letters to others", 3000, fn() { gone() == 40 })
+  // The others may take longer than that. Then the call was ended, and its letter
+  // comes again or the next one of its name overtakes it. Neither comes before
+  // the end of the call: what came first is received first.
+  let since =
+    process.new_selector()
+    |> process.select_map(w.held, Ok)
+    |> process.select_specific_monitor(ended, Error)
+    |> process.selector_receive(0)
+  let assert True = case since {
+    Ok(Ok(_)) -> False
+    Ok(Error(_)) | Error(Nil) -> True
+  }
+    as "two letters of one name were on their way at once"
+  process.send(first.go, Nil)
+  until("the held letters", 3000, fn() {
+    case process.receive(w.held, 0) {
+      Ok(held) -> process.send(held.go, Nil)
+      Error(Nil) -> Nil
+    }
+    gone() == 42
+  })
   until("the pause", 3000, fn() { runtime.quarantined(w.store, 9) != Ok([]) })
   let assert Ok([runtime.Quarantined(workflow: "letters", reason: "raised", ..)]) =
     runtime.quarantined(w.store, 9)
@@ -660,25 +686,6 @@ fn letters(w: World) -> Nil {
   io.println(
     "postgres: a receiver took 40 letters beside one that it held, and the next of that name only after it",
   )
-}
-
-/// Let the calls of one name go, each of which finds the one before it gone. On
-/// a slow machine a call takes too long and is ended: then its letter comes
-/// again, and perhaps after the next one.
-fn one_by_one(w: World, held: Held, left: Int, done: fn() -> Bool) -> Nil {
-  let assert True = left > 0 as "waited for the held letters"
-  case process.receive(w.held, 20) {
-    Ok(next) -> {
-      let assert False = process.is_alive(held.by)
-        as "two letters of one name were on their way at once"
-      one_by_one(w, next, left - 1, done)
-    }
-    Error(Nil) -> {
-      process.send(held.go, Nil)
-      use <- bool.guard(done(), Nil)
-      one_by_one(w, held, left - 1, done)
-    }
-  }
 }
 
 /// A run of a call that waits, and whether its save is to break a constraint
