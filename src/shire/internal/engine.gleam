@@ -2705,6 +2705,7 @@ pub fn link(
       )
       use origin <- result.try(deployment(store))
       use _ <- result.try(keep(store, link, address))
+      let to = alone(to)
       let asker = asker(link, store.program.schema.name, origin)
       // Runs as a receiver does, outside any transaction of `store`.
       let forward = fn(from, offer: Offer) {
@@ -2725,13 +2726,20 @@ pub fn link(
       let returns = case asker {
         None -> store.returns
         Some(asker) ->
-          together(store.returns, returning(link, store, to, asker))
+          together(store.returns, returning(link, alone(store), to, asker))
       }
       let sinks = dict.insert(store.sinks, name, Sink(forward, lane))
       Ok(Store(..store, sinks:, returns:))
     }
     _, _ -> Error(error.Mismatch(link.outlet.name))
   }
+}
+
+/// What a link keeps of a store: enough for a turn, which delivers nothing. With
+/// its links the store would hold those that were made before it, and each of
+/// them those before, so its size would double with every link.
+fn alone(store: Store(mode)) -> Store(mode) {
+  Store(..store, sinks: dict.new(), returns: [])
 }
 
 /// The other context's store, serving only the replies it owes `asker`.

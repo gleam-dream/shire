@@ -75,6 +75,10 @@ fn opened(pool: process.Name(pog.Message)) -> World {
   World(pool:, asker:, helper:, asking:, helping:)
 }
 
+/// The words that a term has in another process.
+@external(erlang, "shire_test_ffi", "copied")
+fn copied(term: a) -> Int
+
 /// A link joins only the two stores that it was written for.
 fn wired(w: World) -> Nil {
   let bare = installed.open(w.asker.definition, w.pool)
@@ -91,6 +95,13 @@ fn wired(w: World) -> Nil {
   wrong(bare, pair.questions(w.asker, pair.helper()), w.helping)
   // An outlet has one receiver.
   wrong(w.asking, questions, w.helping)
+  // A link keeps nothing of the links that were made before it.
+  let news = pair.news(w.asker, w.helper)
+  let assert Ok(first) = runtime.link(bare, news, to: w.helping)
+  let assert Ok(first) = runtime.link(first, questions, to: w.helping)
+  let assert Ok(last) = runtime.link(bare, questions, to: w.helping)
+  let assert Ok(last) = runtime.link(last, news, to: w.helping)
+  assert copied(first) == copied(last)
   // A worker starts only when each outlet has one.
   let assert Ok(half) = runtime.link(bare, questions, to: w.helping)
   let assert Error(_) = runtime.start(half, duration.milliseconds(10))
