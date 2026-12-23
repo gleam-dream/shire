@@ -400,12 +400,12 @@ deliveries. The looks take turns:
   it that was passed over is before that. When the instance has no lane any more, a
   look begins there. Of several such instances the one with the oldest place comes
   first, and what the look goes through or finds counts for all of them. So they
-  share the way. The place of an instance that has a lane does not move. Every second of these looks is for the instance whose turn it is.
-  Otherwise one whose items fail and are due again would always be first. What
-  another look finds of an instance before its place was reached is later in its
-  order, and is passed over too. An item that is due again while its instance has a
-  lane is looked for first, so an instance that never runs out of work comes back
-  to it.
+  share the way. The place of an instance that has a lane does not move. Every
+  second of these looks is for the instance whose turn it is. Otherwise one whose
+  items fail and are due again would always be first. What another look finds of an
+  instance before its place was reached is later in its order, and is passed over
+  too. An item that is due again while its instance has a lane is looked for first,
+  so an instance that never runs out of work comes back to it.
 - **A walk** goes through what is behind the front, for items that are due there
   again or were committed late. One begins after each poll interval, and at once
   when a message is gone that another one follows. Beside deliveries it rests for
