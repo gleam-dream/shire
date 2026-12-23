@@ -37,10 +37,13 @@ read(Path) -> {ok, Text} = file:read_file(Path), Text.
 os_pid() -> list_to_binary(os:getpid()).
 
 %% Another program with this code, whose environment has Name as Value. It runs
-%% `Module:child()`, and its output is dropped.
+%% `Module:child()`, and its output is dropped. It ends with the process that
+%% began it, whose end closes its input, because a check that fails never comes
+%% to its `kill`.
 child(Module, Name, Value) ->
     Paths = lists:append([["-pa", P] || P <- code:get_path(), filelib:is_dir(P)]),
-    Run = "{ok, _} = application:ensure_all_started(shire), " ++ binary_to_list(Module) ++ ":child().",
+    Run = "spawn(fun() -> io:get_line([]), halt() end), "
+        "{ok, _} = application:ensure_all_started(shire), " ++ binary_to_list(Module) ++ ":child().",
     Port = open_port({spawn_executable, os:find_executable("erl")},
         [{args, ["-noshell"] ++ Paths ++ ["-eval", Run]}, stderr_to_stdout, exit_status, binary,
          {env, [{binary_to_list(Name), binary_to_list(Value)}]}]),
