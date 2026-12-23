@@ -67,3 +67,7 @@ The title is `type(scope): subject`, with `!` before the colon if the change
 breaks an application. The subject starts in lower case and says what is so
 afterwards. Add no trailers and no attribution. Commits are GPG-signed; never use
 `--no-verify`.
+
+`main` takes a pull request by fast-forward or by squash, never by a merge
+commit. Fast-forward keeps each commit with its signature: rebase the branch on
+`main` if it has moved, let CI pass, then `git push origin <branch>:main`.
