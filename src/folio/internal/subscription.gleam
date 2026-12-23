@@ -4,8 +4,9 @@
 import folio/error.{type Fault}
 import folio/internal/protocol as p
 import gleam/bool
+import gleam/int
 import gleam/list
-import gleam/option.{type Option, None}
+import gleam/option.{type Option, None, Some}
 import gleam/result
 
 pub type Subscription {
@@ -42,6 +43,19 @@ pub fn find(
 /// Who gets a copy of the event now.
 pub fn heard_by(event: List(Subscription)) -> List(Subscription) {
   list.filter(event, fn(one) { one.ended == None })
+}
+
+/// It ends now, and in any case later than it began. A beginning is no earlier
+/// than the ending before it, so the time of an ending names it: no two of a
+/// subscription are equal, whatever the clock does.
+pub fn end(one: Subscription, now: Int) -> Subscription {
+  Subscription(..one, ended: Some(int.max(now, one.since + 1)))
+}
+
+/// It begins again now.
+pub fn begin_again(one: Subscription, now: Int) -> Subscription {
+  let since = int.max(now, option.unwrap(one.ended, now))
+  Subscription(..one, since:, ended: None)
 }
 
 /// What the code says: this listener hears the event under this name, and is

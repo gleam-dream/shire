@@ -576,6 +576,12 @@ application's tables after the person's rows went. A copying needs no such lock:
 moves an item from one queue to others in one transaction, and `erase` finds
 either the event, its copies, or its receipt.
 
+**A discard belongs to one ending.** It deletes in pages, and each page reads the
+subscription again: it locks the row and goes on only if the ending is still the one
+that the call found. So a subscription that begins again waits for the open page, and
+no later page touches its copies. An ending is later than any before it, whatever the
+clock does, so its time names it.
+
 **A name is not an identity.** The first name of a subscriber stays in its queue and in the
 IDs. `event.rename` adds a name in front, and any of them finds the row.
 

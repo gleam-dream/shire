@@ -3014,6 +3014,21 @@ pub fn subscribed(
   run(tx, now, all)
 }
 
+/// Delete a page of the copies that wait for a subscriber, after the one with this
+/// ID, as long as its subscription has the ending that is meant. Gives how many,
+/// and the last of them.
+pub fn discard_page(
+  store: Store(Postgres),
+  one: Subscription,
+  ending: Int,
+  after: String,
+) -> Result(#(Int, Option(String)), Fault) {
+  use tx <- aside(store)
+  use found <- result.try(pg.ending(tx, one))
+  use <- bool.guard(found != Some(ending), Error(error.Obsolete))
+  pg.discard(tx, subscription.queue(one), after)
+}
+
 /// Queue past events for one subscriber: a page that the application reads from
 /// its own tables, in the transaction that queues it. Gives the last event of
 /// the page, how many it had, and how many were new.

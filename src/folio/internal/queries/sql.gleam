@@ -477,6 +477,45 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.execute(db)
 }
 
+/// A row you get from running the `ending` query
+/// defined in `./src/folio/internal/queries/sql/ending.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type EndingRow {
+  EndingRow(ended: Option(Int))
+}
+
+/// When a subscription ended. It cannot begin again until this transaction is
+/// over, and a transaction that began before it did so fails here.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn ending(
+  db: pog.Connection,
+  event: String,
+  subscriber: String,
+) -> Result(pog.Returned(EndingRow), pog.QueryError) {
+  let decoder = {
+    use ended <- decode.field(0, decode.optional(decode.int))
+    decode.success(EndingRow(ended:))
+  }
+
+  "-- When a subscription ended. It cannot begin again until this transaction is
+-- over, and a transaction that began before it did so fails here.
+SELECT ended FROM folio_subscriptions
+WHERE event = $1 AND subscriber = $2
+FOR SHARE
+"
+  |> pog.query
+  |> pog.parameter(pog.text(event))
+  |> pog.parameter(pog.text(subscriber))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
 /// A row you get from running the `erase` query
 /// defined in `./src/folio/internal/queries/sql/erase.sql`.
 ///

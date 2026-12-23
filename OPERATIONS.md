@@ -231,7 +231,7 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 - `folio_subscriptions` belongs to contexts that declare [events](#subscribers).
   With `SELECT` the application's role copies events, and with `INSERT` it
   subscribes and imports. It cannot end a subscription. `event.unsubscribe`,
-  `resubscribe` and `rename` need `UPDATE` there, and so does `runtime.erase` for
+  `resubscribe`, `rename` and `discard` need `UPDATE` there, and so does `runtime.erase` for
   a context with events. Give that to the operator's role only.
 
 Only the application's workflows should write the tables that a decision reads.
@@ -856,7 +856,7 @@ While nothing waits there is nothing to see from the queue. Then only
 | To | Call | It answers |
 | --- | --- | --- |
 | end a subscription | `event.unsubscribe` | `Obsolete` if it has ended |
-| delete what still waits for an ended one | `event.discard` | how many. `Invalid("subscriber")` if it has not ended |
+| delete what still waits for an ended one | `event.discard` | how many. `Invalid("subscriber")` if it has not ended, and `Obsolete` if it began again meanwhile |
 | begin it again, from now on | `event.resubscribe`, then `import_past` | |
 | give it another name | `event.rename`, **before** the release with the new name | |
 | send what it has lost once more | `runtime.send_again` with the ID of each copy | also for a copy made under an old name |

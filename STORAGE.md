@@ -686,7 +686,8 @@ the listener, does not end it: copies wait for it, and
 1. Let an operator run `event.unsubscribe(store, event, "loyalty")`. No event is
    copied for it from then on, and an old node that still has the link does not
    bring it back.
-2. Let its queue run out, or delete what waits with `event.discard`.
+2. Let its queue run out, or delete what waits with `event.discard`. If the
+   subscription begins again meanwhile, the discard stops with `Obsolete`.
 3. Take the link out of the code.
 
 `event.resubscribe` begins it again from that moment, and an import closes the gap.

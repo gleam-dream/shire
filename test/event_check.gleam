@@ -6,7 +6,9 @@ import folio/codec
 import folio/conformance.{call}
 import folio/error
 import folio/event.{type Subscriber, Announced, Imported}
+import folio/internal/engine
 import folio/internal/moment
+import folio/internal/subscription
 import folio/port.{type Postgres}
 import folio/runtime.{
   type Queued, Accepted, Erasure, Event, Queued, Subscriber, Unserved,
@@ -56,6 +58,7 @@ const scenarios = [
   #("since", since),
   #("past", past),
   #("ended", ended),
+  #("restarted", restarted),
   #("renamed", renamed),
   #("twice", twice),
   #("keys", keys),
@@ -477,6 +480,82 @@ fn ended(w: World) -> Nil {
   let assert [#("a", 1), #("b", 1), #("c", 1), #("d", 1)] = heard(w, "loyalty")
   io.println(
     "postgres: a listener that was taken out of the code kept its copies until it was ended, an old process did not bring it back, and a new start with an import left no gap",
+  )
+}
+
+/// A subscription begins again while a `discard` has a page open. That page
+/// deletes what waited before, or nothing: what comes with the new beginning
+/// stays, also where it is a copy that the page was about to delete.
+fn restarted(w: World) -> Nil {
+  let s = process_with(w, ["loyalty"])
+  let placed = w.selling.placed
+  place(w, "a", 1)
+  let copy = fn() {
+    let assert Ok(tickets) = runtime.ready(s, 1000)
+    use ticket <- list.each(tickets)
+    case runtime.workflow(ticket) {
+      "order_placed" -> {
+        let assert Ok(_) = runtime.deliver(s, ticket)
+        Nil
+      }
+      _ -> Nil
+    }
+  }
+  copy()
+  let assert Ok(Nil) = event.unsubscribe(s, placed, "loyalty")
+  list.each(
+    [
+      "CREATE FUNCTION public.shut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(78); RETURN OLD; END $$",
+      "CREATE TRIGGER shut BEFORE DELETE ON shop.folio_pending FOR EACH ROW WHEN (OLD.machine = 'order_placed/loyalty') EXECUTE FUNCTION public.shut()",
+    ],
+    installed.execute(w.pool, _),
+  )
+  let begun = process.new_subject()
+  let done = process.new_subject()
+  let discarded =
+    held(w.pool, fn() { event.discard(s, placed, "loyalty") }, fn() {
+      process.spawn(fn() {
+        let assert Ok(Nil) = event.resubscribe(s, placed, "loyalty")
+        let past = event.import_past(s, placed, "loyalty", shop.past(10))
+        process.send(begun, Nil)
+        list.each(numbered("fresh", 32), place(w, _, 1))
+        copy()
+        process.send(done, past)
+      })
+      // It has to wait for the page, which waits here.
+      process.receive(begun, 500)
+    })
+  let assert Ok(past) = process.receive(done, 20_000)
+  installed.execute(w.pool, "DROP TRIGGER shut ON shop.folio_pending")
+  let assert [] = work(s)
+  let assert 33 = list.length(heard(w, "loyalty"))
+    as string.inspect(#(discarded, past, heard(w, "loyalty")))
+  // The page came first, or it had to begin anew and came too late.
+  let assert True =
+    #(discarded, past) == #(Ok(1), Ok(Imported(1, 0)))
+    || #(discarded, past) == #(Error(error.Obsolete), Ok(Imported(1, 0)))
+    || #(discarded, past) == #(Error(error.Obsolete), Ok(Imported(0, 1)))
+  // An ending between two pages, after a new beginning, is another one.
+  let ending = fn() {
+    let assert Ok(Nil) = event.unsubscribe(s, placed, "loyalty")
+    let look = fn(_, _, all) {
+      let assert Ok(one) = subscription.find(all, "loyalty")
+      let assert Some(ending) = one.ended
+      Ok(#(one, ending))
+    }
+    let assert Ok(found) = engine.subscribed(s, placed, look)
+    found
+  }
+  let #(one, first) = ending()
+  let assert Ok(Nil) = event.resubscribe(s, placed, "loyalty")
+  place(w, "b", 1)
+  copy()
+  let #(_, second) = ending()
+  let assert Error(error.Obsolete) = engine.discard_page(s, one, first, "")
+  let assert [#("order_placed/loyalty", 1)] = waits(w)
+  let assert Ok(#(1, Some(_))) = engine.discard_page(s, one, second, "")
+  io.println(
+    "postgres: a subscription that began again while a discard was at work lost none of 33 copies, and one that had ended again since lost none to the first discard",
   )
 }
 
@@ -1192,7 +1271,12 @@ fn granted(admin: Pool, w: World) -> Nil {
   let assert True =
     event.rename(s, placed, "billing", "invoices") == Error(denied)
   run("GRANT UPDATE ON shop.folio_subscriptions TO operator")
-  let assert [Ok(Nil), Ok(Nil), Ok(Nil)] = changes(opened("operator"))
+  let operator = opened("operator")
+  let assert Ok(Nil) = event.unsubscribe(operator, placed, "billing")
+  let assert Error(error.Storage("42501")) = event.discard(s, placed, "billing")
+  let assert Ok(0) = event.discard(operator, placed, "billing")
+  let assert Ok(Nil) = event.resubscribe(operator, placed, "billing")
+  let assert [Ok(Nil), Ok(Nil), Ok(Nil)] = changes(operator)
   // An erasure waits for imports by a lock that needs `UPDATE` too.
   run(
     "GRANT DELETE ON shop.folio_journal, shop.folio_instances, shop.folio_obligations TO seller",
@@ -1200,9 +1284,9 @@ fn granted(admin: Pool, w: World) -> Nil {
   run("GRANT INSERT ON shop.folio_erased TO seller")
   let assert True =
     runtime.erase(s, about) |> result.replace(Nil) == Error(denied)
-  let assert Ok(Erasure(0, [], [])) = runtime.erase(opened("operator"), about)
+  let assert Ok(Erasure(0, [], [])) = runtime.erase(operator, about)
   io.println(
-    "postgres: the application's role subscribed, copied and imported with two rights on the subscriptions, and could not end, rename or erase, which the operator's did",
+    "postgres: the application's role subscribed, copied and imported with two rights on the subscriptions, and could not end, discard, rename or erase, which the operator's did",
   )
 }
 

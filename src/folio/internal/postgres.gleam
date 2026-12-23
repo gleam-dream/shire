@@ -162,6 +162,30 @@ pub fn resubscribe(tx: Tx, changed: Subscription) -> Result(Nil, Fault) {
   |> result.replace(Nil)
 }
 
+/// When the subscription ended, which stays so until this transaction is over.
+pub fn ending(tx: Tx, one: Subscription) -> Result(Option(Int), Fault) {
+  use rows <- result.map(
+    sql.rows(tx, queries.ending(_, one.event, one.subscriber)),
+  )
+  case rows {
+    [row] -> row.ended
+    _ -> None
+  }
+}
+
+/// Delete a page of the copies in this queue after an ID: how many, and the last.
+pub fn discard(
+  tx: Tx,
+  queue: String,
+  after: String,
+) -> Result(#(Int, Option(String)), Fault) {
+  use rows <- result.map(sql.rows(tx, queries.discard(_, queue, after)))
+  case rows {
+    [row] -> #(row.discarded, row.last)
+    _ -> #(0, None)
+  }
+}
+
 fn saved() -> d.Decoder(p.Saved) {
   use id <- d.field(4, d.string)
   use owner <- d.field(5, d.string)

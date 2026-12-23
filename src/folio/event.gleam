@@ -31,9 +31,7 @@ import folio/error.{type Fault}
 import folio/internal/engine
 import folio/internal/moment
 import folio/internal/postgres as pg
-import folio/internal/queries/sql as queries
-import folio/internal/sql
-import folio/internal/subscription.{type Subscription, Subscription}
+import folio/internal/subscription.{type Subscription}
 import folio/link.{type Link}
 import folio/port.{type Postgres}
 import folio/runtime.{type Queued, type Store, Queued}
@@ -167,7 +165,7 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
 /// waits, and is delivered by such a process: `discard` deletes it.
 /// `Obsolete` if there is none of this name, or it has ended.
 ///
-/// This, `resubscribe` and `rename` need the right to `UPDATE`
+/// This, `resubscribe`, `rename` and `discard` need the right to `UPDATE`
 /// `folio_subscriptions`, which is the operator's and not the application's.
 pub fn unsubscribe(
   store: Store(Postgres),
@@ -176,7 +174,7 @@ pub fn unsubscribe(
 ) -> Result(Nil, Fault) {
   use one, now <- change(store, event, subscriber)
   use <- bool.guard(one.ended != None, Error(error.Obsolete))
-  Ok(Subscription(..one, ended: Some(now)))
+  Ok(subscription.end(one, now))
 }
 
 /// Begin an ended subscription again, from now on. `import_past` closes the gap.
@@ -187,7 +185,7 @@ pub fn resubscribe(
 ) -> Result(Nil, Fault) {
   use one, now <- change(store, event, subscriber)
   use <- bool.guard(one.ended == None, Error(error.Obsolete))
-  Ok(Subscription(..one, since: now, ended: None))
+  Ok(subscription.begin_again(one, now))
 }
 
 fn change(
@@ -221,34 +219,35 @@ pub fn rename(
 /// Delete the copies that wait for a subscriber that was ended, and give how
 /// many. A copying that was open when it ended may still queue one: `overview`
 /// shows it, and the next call deletes it.
+///
+/// It deletes 500 in a transaction, and only for the ending that it found. If the
+/// subscription begins again meanwhile, it stops with `Obsolete`, and what comes
+/// from then on stays.
 pub fn discard(
   store: Store(Postgres),
   event: Event(c),
   subscriber: String,
 ) -> Result(Int, Fault) {
-  use queue <- result.try({
+  use one <- result.try({
     use _, _, all <- engine.subscribed(store, event)
-    use one <- result.try(subscription.find(all, subscriber))
-    use <- bool.guard(one.ended == None, Error(error.Invalid("subscriber")))
-    Ok(subscription.queue(one))
+    subscription.find(all, subscriber)
   })
-  discard_after(store, queue, "", 0)
+  use ending <- result.try(option.to_result(
+    one.ended,
+    error.Invalid("subscriber"),
+  ))
+  discard_after(engine.discard_page(store, one, ending, _), "", 0)
 }
 
 fn discard_after(
-  store: Store(Postgres),
-  queue: String,
+  page: fn(String) -> Result(#(Int, Option(String)), Fault),
   after: String,
   gone: Int,
 ) -> Result(Int, Fault) {
-  use rows <- result.try({
-    use tx <- engine.aside(store)
-    sql.rows(tx, queries.discard(_, queue, after))
-  })
-  case rows {
-    [queries.DiscardRow(discarded: n, last: Some(last))] ->
-      discard_after(store, queue, last, gone + n)
-    _ -> Ok(gone)
+  use #(n, last) <- result.try(page(after))
+  case last {
+    Some(last) -> discard_after(page, last, gone + n)
+    None -> Ok(gone)
   }
 }
 
