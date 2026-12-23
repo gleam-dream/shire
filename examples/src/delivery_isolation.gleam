@@ -299,9 +299,15 @@ fn source(pool, admin: pog.Connection) {
   #(db, out)
 }
 
-/// Run one worker with an observer for `ms`, then stop it. Returns how
-/// many of its calls failed that were no delivery.
-fn serve(db: runtime.Store(Postgres), ms: Int) -> Int {
+/// Run one worker with an observer for `ms`, and on until so many items are
+/// left and so many of them paused, then stop it. Returns how many of its calls
+/// failed that were no delivery.
+fn serve(
+  db: runtime.Store(Postgres),
+  ms: Int,
+  left left: Int,
+  paused paused: Int,
+) -> Int {
   let events = process.new_subject()
   let assert Ok(tree) =
     supervisor.new(supervisor.OneForOne)
@@ -319,9 +325,23 @@ fn serve(db: runtime.Store(Postgres), ms: Int) -> Int {
     ))
     |> supervisor.start
   process.sleep(ms)
+  until_left(db, left, paused, 1500)
   process.unlink(tree.pid)
   stop(tree.pid)
   drain(events, 0)
+}
+
+fn until_left(db, left: Int, paused: Int, looks: Int) -> Nil {
+  case runtime.backlog(db) {
+    Ok(runtime.Backlog(pending: n, paused: held, ..))
+      if n == left && held == paused
+    -> Nil
+    _ if looks == 0 -> Nil
+    _ -> {
+      process.sleep(20)
+      until_left(db, left, paused, looks - 1)
+    }
+  }
 }
 
 fn drain(events: process.Subject(a), n: Int) -> Int {
@@ -350,7 +370,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
         _ -> Ok(Nil)
       }
     })
-  let unavailable = serve(db, 1500)
+  let unavailable = serve(db, 1500, left: 1, paused: 0)
   let retried = count("retry:fail")
   s.check(
     list.all(healthy_calls("retry"), fn(n) { n == 1 }),
@@ -377,7 +397,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
         _ -> Ok(Nil)
       }
     })
-  let unavailable = serve(db, 1500)
+  let unavailable = serve(db, 1500, left: 1, paused: 1)
   s.check(
     list.all(healthy_calls("reject"), fn(n) { n == 1 }),
     "every healthy item behind a rejecting receiver was delivered once",
@@ -422,7 +442,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
         }
       }
     })
-  let unavailable = serve(db, 1500)
+  let unavailable = serve(db, 1500, left: 1, paused: 1)
   s.check(
     list.all(healthy_calls("destination"), fn(n) { n == 1 }),
     "healthy items were delivered beside a destination schema mismatch: "
@@ -446,7 +466,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   // under the same stable ID.
   s.sql(admin, "ALTER SCHEMA iso_dest_moved RENAME TO iso_dest_gone")
   let assert Ok(Nil) = runtime.resume(db, work)
-  let _ = serve(db, 1000)
+  let _ = serve(db, 1000, left: 0, paused: 0)
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(db)
   let calls = collect(ids, [])
   s.check(list.length(calls) == 4, "three counted calls and one after resume")

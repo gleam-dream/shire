@@ -305,7 +305,9 @@ fn slow(admin: Pool) -> Nil {
 }
 
 /// More than a page of items fail at `one` each time, after two seconds. The
-/// listener is well otherwise, and its other events reach it between them.
+/// listener is well otherwise, and its other events reach it between them. One
+/// that failed is due again at once here: a loop that always began at the oldest
+/// would never come to the others.
 fn stubborn(admin: Pool) -> Nil {
   let w = world(admin, "stubborn")
   submitted(w, w.hub.note, numbered("stuck", 20))
@@ -316,6 +318,13 @@ fn stubborn(admin: Pool) -> Nil {
     "IF starts_with(NEW.owner, 'answer:stuck') THEN PERFORM pg_sleep(2);
      RAISE EXCEPTION 'stuck' USING ERRCODE = '53400'; END IF;",
   )
+  list.each(
+    [
+      "CREATE FUNCTION public.at_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.available = 0; RETURN NEW; END $$",
+      "CREATE TRIGGER at_once BEFORE UPDATE ON hub.folio_pending FOR EACH ROW EXECUTE FUNCTION public.at_once()",
+    ],
+    installed.execute(w.pool, _),
+  )
   let _ = {
     use <- working(w)
     in_time(w, "a listener with 20 events that keep failing", "beside")
@@ -325,7 +334,7 @@ fn stubborn(admin: Pool) -> Nil {
         "SELECT count(*) FROM one.folio_journal WHERE starts_with(owner, 'answer:beside')",
       )
     }
-    until("the other events of that listener", 750, fn() { at_one() == 100 })
+    until("the other events of that listener", 3000, fn() { at_one() == 100 })
     // The listener has an event a moment before its sender is done with it.
     until("only what keeps failing", 250, fn() { waiting(w) == 20 })
     process.sleep(100)
