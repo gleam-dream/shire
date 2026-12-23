@@ -70,6 +70,12 @@ pub type Fault {
   /// An outlet's receiver did not acknowledge the delivery. Only a
   /// delivery returns it, carrying the receiver's own answer.
   Unacknowledged(declined: Declined)
+  /// An outlet's receiver, or the other context of a link, gave no answer in the
+  /// 5 seconds that a delivery has for it, or what was left of its limit. The
+  /// call was ended, but what it did elsewhere stays done, and nobody here knows
+  /// whether it did. Deliver again later: the receiver gets the same ID. Only a
+  /// delivery and `runtime.send_again` return it.
+  Unanswered
 }
 
 /// What an outlet's receiver answers when it did not durably accept a

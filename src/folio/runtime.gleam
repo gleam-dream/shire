@@ -776,7 +776,8 @@ fn handling(fault: Fault) -> Handling {
         False -> Count(reason)
       }
     // The receiver's own answer, never one of this context's faults.
-    error.Unacknowledged(error.RetryLater(_)) -> Postpone(reason)
+    error.Unacknowledged(error.RetryLater(_)) | error.Unanswered ->
+      Postpone(reason)
     error.Unacknowledged(error.Rejected(_)) -> Count(reason)
     // Another worker took it and an erasure followed: then there is no item to
     // count for. Or it is here again, because the turn that queued it was

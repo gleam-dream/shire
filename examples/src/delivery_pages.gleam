@@ -419,9 +419,10 @@ fn killed_observer(pool, admin: pog.Connection) -> Nil {
   )
 }
 
-/// R6: a receiver call that outlives its deadline is ended and treated as
-/// uncertain: its late success acknowledges nothing, and the item is
-/// offered again under the same ID.
+/// R6: a receiver call that outlives its deadline is ended, and the event
+/// says that the receiver gave no answer, not that COMMIT did not: its late
+/// success acknowledges nothing, and the item is offered again under the same
+/// ID.
 fn receiver_deadline(pool, admin: pog.Connection) -> Nil {
   let source = source(pool, ["out"])
   publish(source, "out", "x")
@@ -460,7 +461,7 @@ fn receiver_deadline(pool, admin: pog.Connection) -> Nil {
   )
   process.unlink(tree.pid)
   stop_tree(tree.pid)
-  let assert Ok(telemetry.Uncertain) = process.receive(faults, 0)
+  let assert Ok(telemetry.Failed("unanswered")) = process.receive(faults, 0)
   case process.receive(late, 1500) {
     Ok(_) -> panic as "the expired receiver call went on after its deadline"
     Error(Nil) -> Nil
@@ -470,7 +471,7 @@ fn receiver_deadline(pool, admin: pog.Connection) -> Nil {
   s.check(list.length(list.unique(calls)) == 1, "under one stable ID")
   s.check(receipts(admin, "out") == 1, "one receipt")
   io.println(
-    "Pages: a receiver call past its 5 s deadline was ended as Uncertain and the item delivered on the next call under the same ID",
+    "Pages: a receiver call past its 5 s deadline was ended and told as unanswered, and the item delivered on the next call under the same ID",
   )
 }
 

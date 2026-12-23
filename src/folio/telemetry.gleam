@@ -83,7 +83,8 @@ pub type Ending {
   /// Any other `Fault`: its name, with the SQLSTATE or the constraint's name
   /// as the database gives them, or `raised` for an exception. `obsolete` is
   /// no error: the item was replaced or cancelled after the worker read it.
-  /// `retry later` is a receiver's answer.
+  /// `retry later` is a receiver's answer, and `unanswered` one that gave none
+  /// in its time.
   Failed(fault: String)
 }
 

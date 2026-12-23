@@ -158,6 +158,7 @@ pub fn label(fault: Fault) -> String {
     error.LongChain -> "long chain"
     error.Unacknowledged(error.RetryLater(_)) -> "retry later"
     error.Unacknowledged(error.Rejected(_)) -> "rejected"
+    error.Unanswered -> "unanswered"
   }
 }
 
@@ -193,7 +194,8 @@ pub fn reason(fault: Fault) -> String {
     | error.ReusedId
     | error.Erased
     | error.Obsolete
-    | error.TooEarly -> label(fault)
+    | error.TooEarly
+    | error.Unanswered -> label(fault)
   }
 }
 

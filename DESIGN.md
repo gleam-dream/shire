@@ -157,7 +157,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Connection | It leads to a server that takes no writes, seen before the application's code has run | `Standby`. The connection is closed, so that the next one looks the address up again. |
 | Connection | Lost, or the limit reached, while COMMIT was outstanding | `Uncertain`: **perhaps recorded** |
 | Admission | Too many callers, or no place until the limit | `Busy` |
-| Delivery | A ticket of another store; before its time, or behind [another item](#order); replaced, cancelled, paused, or resumed since it was read; no receiver; not acknowledged; at the end of a [chain](#chains) that is too long | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged`, `LongChain` |
+| Delivery | A ticket of another store; before its time, or behind [another item](#order); replaced, cancelled, paused, or resumed since it was read; no receiver; not acknowledged; no answer in the receiver's time; at the end of a [chain](#chains) that is too long | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged`, `Unanswered`, `LongChain` |
 | Delivery | The workflow at the other end of a link refused | `Refused("")`, **recorded**, and the reason only there |
 | Replay | The trace was pruned | `TraceExpired` |
 | Every use of a message ID | Its receipt was [erased](OPERATIONS.md#erasing-a-person) | `Erased` |
@@ -501,7 +501,9 @@ two workers can call it at the same time.
 
 A receiver answers with its own type, `error.Declined`, and a delivery returns
 that as `Unacknowledged(declined)`. So nothing a receiver says is taken for a
-failure of the context that sent the command.
+failure of the context that sent the command. A receiver that is not back in its
+time gives `Unanswered`: it may have done its work, and no COMMIT of the sender was
+under way.
 
 ### Links
 

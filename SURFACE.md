@@ -135,6 +135,7 @@ The rest takes both.
 | `Erased` | The ID was decided before, and its receipt was erased |
 | `DuplicateDeadline(name)` | One turn armed or cancelled a deadline twice |
 | `Unacknowledged(declined)` | An outlet's receiver, or the other context of a link, answered `Declined` |
+| `Unanswered` | It gave no answer in its time, and may have done its work |
 | `Internal(reason)` | Folio could not complete an attempt |
 
 `Declined` (`RetryLater`, `Rejected`) is what a receiver answers.

@@ -2189,7 +2189,7 @@ pub fn connected(store: Store(Postgres)) -> Bool {
 }
 
 /// How long a receiver may take, if the delivery has that left. A call still
-/// running then is killed and treated as `Uncertain`: its late answer is
+/// running then is killed, and the delivery is `Unanswered`: a late answer is
 /// never read, and the item is postponed and offered again under the same ID.
 const receiver_ms = 5000
 
@@ -2228,7 +2228,7 @@ fn offer(
   meter.stage(call.spent, meter.Rest)
   // Without an answer the call may have acted: the next attempt uses the same
   // ID.
-  result.unwrap(answer, Error(error.Uncertain))
+  result.unwrap(answer, Error(error.Unanswered))
 }
 
 /// The first half of a delivery to an outlet: offer the message, unless its

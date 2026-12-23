@@ -244,7 +244,7 @@ fn faults(w: World) -> Nil {
   until_in_time("a delivery to a contended helper", fn(round) {
     let #(fault, ms, said) = there("40001", "40001" <> round)
     let in_time = fault == postponed(error.Busy)
-    let ended = fault == Error(error.Uncertain) && ms > 4900
+    let ended = fault == Error(error.Unanswered) && ms > 4900
     let assert True = in_time || ended as said
     case in_time {
       True -> Ok(Nil)
@@ -266,8 +266,8 @@ fn faults(w: World) -> Nil {
 }
 
 /// A turn over a link has what is left of its delivery's limit. If it took a
-/// full one of its own, the delivery would end it, and answer `Uncertain`
-/// where nothing was committed.
+/// full one of its own, the delivery would end it, and answer
+/// `Unanswered` where nothing was committed.
 ///
 /// A turn gives up 100 ms before its delivery would end it. A machine that
 /// stands still for longer than that gives the other answers here, and they are
@@ -310,11 +310,12 @@ fn limited(w: World) -> Nil {
   }
   // Late, the delivery ends while it looks at its own item, or is ended while
   // the helper still tries.
-  let there = try("helper", later(error.Busy), [error.Busy, error.Uncertain])
+  let there = try("helper", later(error.Busy), [error.Busy, error.Unanswered])
   // Late, the delivery is ended while the reply still tries, or the helper has
   // had no time to answer or to hear that its answer was committed.
   let back =
     try("asker", error.Busy, [
+      error.Unanswered,
       error.Uncertain,
       later(error.Busy),
       later(error.Uncertain),

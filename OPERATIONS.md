@@ -623,9 +623,9 @@ application's role has.
 
 A worker postpones an item that met a passing problem and does not count it:
 `Busy`, `Uncertain`, `Standby`, a database short of resources (SQLSTATE class
-53), or a receiver that answered `RetryLater`. A [link](#links) answers so while
-the other context is busy, on a standby or being released. The pause is a
-quarter of the item's lateness, between 100 ms and 10 seconds. While an item
+53), or a receiver that answered `RetryLater` or did not answer in its time. A
+[link](#links) answers so while the other context is busy, on a standby or being
+released. The pause is a quarter of the item's lateness, between 100 ms and 10 seconds. While an item
 waits, later items of the same workflow instance can overtake it; in loaded runs
 20 to 39 did. Only messages of a rule that [asked for an
 order](STORAGE.md#messages-that-keep-their-order) cannot.
@@ -764,7 +764,9 @@ delivery. The receiver:
 
 A call may take 5 seconds, or what is left of the delivery's limit. Then it is
 killed and the item is delivered again later; what the call had done elsewhere
-stays done.
+stays done. The delivery ends with `Failed("unanswered")` in events, and
+`runtime.queues` gives `unanswered` as the reason. It is never counted, so a
+receiver that is always too slow is not paused: alert on the age of its queue.
 
 **Calls run side by side only if you say what may.** `runtime.connect` takes
 `one_at_a_time_by`, a function from the command to a name. A worker calls the
@@ -815,7 +817,8 @@ by hand (`SchemaChanged` too), and an address that stays on a standby. The
 sender's work waits, with pauses of up to 10 seconds, and nothing else waits
 with it. `runtime.queues` shows it: `late` and `now - oldest` of that outlet
 grow, and `reason` names the fault. In events it is deliveries that end with
-`Failed("retry later")` again and again for the same `work`. Alert on the age.
+`Failed("retry later")` or `Failed("unanswered")` again and again for the same
+`work`. Alert on the age.
 `backlog` counts such an item as `due` only between its pauses, so do not take
 that number for it. If the other context has been released, replace the node.
 
