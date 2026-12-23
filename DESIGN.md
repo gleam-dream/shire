@@ -715,10 +715,15 @@ at `REPEATABLE READ`, and the message runs a second time.
   to another one is never taken for it. If the turn had settled a request that stays,
   that settlement names it by the digest.
 - A request whose reply was not taken yet stays whole, because the reply is found
-  through it.
+  through it. In the context that asked it stays until its answer has come. Whether
+  it has is not written anywhere: the receipt of the answer's turn, whose ID follows
+  from the request's, or its digest, says it.
+- So an answer goes only with its request. If the digest of an answer were
+  forgotten and its request stood, that would have no answer again.
 - A link's step that meets `Erased` is done if nothing depends on what it came
-  to: a message without a reply, or a reply that was taken. A request that needs
-  its reply is rejected, and goes to the quarantine.
+  to: a message without a reply, a reply that was taken, or one to a request that is
+  erased, which had its answer. A request that needs its reply is rejected, and
+  goes to the quarantine.
 
 ## Known limitations
 

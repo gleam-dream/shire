@@ -864,25 +864,34 @@ Take two releases:
 
 1. Stop publishing to it, and keep the outlet and its link. Raise
    `context.rules`.
-2. When the last old node has stopped and nothing waits in the outlet, paused
-   items included, remove the outlet
+2. When the last old node has stopped, nothing waits in the outlet, paused
+   items included, and each of its requests [has its
+   answer](OPERATIONS.md#requests-without-an-answer), remove the outlet
    ([`past_check.gleam`](test/past_check.gleam)):
 
 ```gleam
-fn drained(store: Store(Postgres), name: String) -> Bool {
+fn drained(store: Store(Postgres), name: String, outlet: Outlet(c)) -> Bool {
   let assert Ok(queues) = runtime.queues(store)
-  list.all(queues, fn(queued) {
-    queued.pending == 0
-    || { queued.queue != Outlet(name) && queued.queue != Unserved(name) }
-  })
+  let assert Ok(unanswered) = runtime.unanswered(store, outlet)
+  let gone =
+    list.all(queues, fn(queued) {
+      queued.pending == 0 || queued.queue != Outlet(name)
+    })
+  gone && unanswered == []
 }
 ```
 
 What is left when an outlet is removed too early is not lost, but no worker of
 that release delivers it. `runtime.queues` shows it as `Unserved(name)`. Deploy a
-release that has the outlet, or delete the rows as the owner. If the listener is
-gone for good, connect a receiver that answers `Ok(Nil)` in the first release:
-its items are then done without it.
+release that has the outlet, or delete the rows as the owner. An answer that comes
+after the link has gone waits in the other context, because nobody fetches it.
+
+If the listener is gone for good, connect a receiver that answers `Ok(Nil)` in the
+first release: its items are then done without it. Requests that have no answer by
+then get it from you, as OPERATIONS.md says.
+
+The row in `folio_links` stays, and with it the name: an outlet that is declared
+under it later goes to the old address, or is refused.
 
 ### Two deployments, one receiver
 

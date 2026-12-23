@@ -104,7 +104,7 @@ outside a turn and answers with a `Fault`.
 | `audit`, `audit_delivery` → `Audit` | What a turn recorded |
 | `replay`, `replay_delivery` → `Replay` (`Reproduced`, `Diverged`, `InsufficientEvidence`, `NotRecorded`) | Decide a recorded turn again |
 | `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
-| `backlog`, `quarantined`, `resume`, `resume_all`, `send_again`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
+| `backlog`, `quarantined`, `resume`, `resume_all`, `send_again`, `unanswered`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
 | `queues` → `Queued`; `Queue` (`Own`, `Outlet`, `Event`, `Subscriber`, `Reply`, `Unserved`) | What waits for whom, and why |
 | `erase` → `Erasure`; `forget` | Remove what Folio keeps of a person; let erased IDs go |
 | `Store(mode)` | Type for annotations |

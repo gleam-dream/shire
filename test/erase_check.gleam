@@ -8,6 +8,7 @@ import folio/error.{type Fault, Erased, Rejected, Unacknowledged}
 import folio/internal/moment
 import folio/internal/protocol as p
 import folio/internal/queries/sql as queries
+import folio/link
 import folio/runtime.{Accepted, Erasure, Owed, Refused}
 import folio/workflow
 import gleam/dict
@@ -37,6 +38,8 @@ const scenarios = [
   #("moving", moving),
   #("late", late),
   #("orphaned", orphaned),
+  #("given", given),
+  #("coupled", coupled),
   #("taken", taken),
   #("repeated", repeated),
   #("settling", settling),
@@ -190,15 +193,24 @@ fn linked(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(Nil) = deliver(question)
   let assert 1 = received()
 
-  // The reply was taken and erased, and the link's steps are done again.
+  // The answer is on its way once more, and both are erased before it arrives.
   let question = publish("q2", asker.ask, "yes ada 3")
-  let id = there(question, "yes ada 3")
-  let assert Ok(#(_, Accepted(Nil))) =
-    runtime.submit(asking, id <> ":reply", asker.told, #("yes ada 3", "Ok(9)"))
-  let told = fn(_, command, _) { Ok(!string.contains(command, " ")) }
-  let assert Ok(Erasure(_, _, _)) = runtime.erase(asking, told)
-  let assert Error(Erased) = runtime.audit(asking, id <> ":reply")
   let assert Ok(Nil) = deliver(question)
+  let slow =
+    link.request(
+      from: asker.questions,
+      to: helper.answer,
+      command: fn(text) { text },
+      reply: asker.told,
+      with: fn(text, outcome) {
+        let all = fn(_, _, _) { Ok(True) }
+        let assert Ok(Erasure(_, [], [])) = runtime.erase(asking, all)
+        #(text, string.inspect(outcome))
+      },
+    )
+  let assert Ok(again) =
+    runtime.link(installed.open(asker.definition, pool), slow, to: helping)
+  let assert Ok(Nil) = runtime.send_again(again, runtime.id(question))
 
   // In the right order both sides end clean, and a delivery once more finds
   // nothing to do.
@@ -383,40 +395,152 @@ fn late(admin: Pool) -> Nil {
 }
 
 /// The desk erases a person while the office still owes it an answer. The
-/// reply finds nobody, and is set aside in the office.
+/// request is named and stays, and goes with its answer.
 fn orphaned(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "orphaned")
   ask(w, person)
   ask(w, "other")
   let about = owing.about(person)
-  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.asking, about)
-  let assert [] = named(desk, person)
+  let assert Ok(Erasure(1, [waits], [])) = runtime.erase(w.asking, about)
+  let assert Ok([_, _] as open) = runtime.unanswered(w.asking, w.desk.questions)
+  let assert True = list.contains(open, waits)
+  let assert Ok(Erasure(0, [same], [])) = runtime.erase(w.asking, about)
+  let assert True = same == waits
   approve(w, person)
-  approve(w, "other")
+  working(w, fn() {
+    until("the reply", 500, fn() {
+      reply_check.told(desk, person) != [] && quiet(w)
+    })
+  })
+  let assert Ok([other]) = runtime.unanswered(w.asking, w.desk.questions)
+  let assert False = other == waits
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.asking, about)
+  own_rows(desk, "desk.told", person)
+  let assert [] = named(desk, person)
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(w.cases, about)
+  io.println(
+    "postgres: a request that was owed its answer was listed and kept, and was erased with the answer",
+  )
+}
+
+/// Nobody can answer any more: the office has erased the request, or is gone.
+/// The desk gives the request an answer itself.
+fn given(admin: Pool) -> Nil {
+  let #(_, w) = world(admin, "given")
+  ask(w, person)
+  approve(w, person)
+  let backup = reply_check.cloned(admin, "given_desk", "given_backup")
+  let desk = reply_check.few("given_desk")
+  let w = opened(desk, w.pool, naming)
+  reply_check.until_idle(w, desk)
+  let about = owing.about(person)
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(w.asking, about)
+  let assert Ok(Erasure(_, [], [])) = runtime.erase(w.cases, about)
+
+  let w = opened(backup, w.pool, naming)
+  let assert Ok([id]) = runtime.unanswered(w.asking, w.desk.questions)
+  let assert Error(Unacknowledged(Rejected("erased"))) =
+    runtime.send_again(w.asking, id)
+  let assert Ok(Erasure(1, [waits], [])) = runtime.erase(w.asking, about)
+  let assert True = waits == id
+  let answer = fn(store, id, status) {
+    insist(store, "folio:desk:" <> id <> ":reply", w.desk.told, #(
+      person,
+      status,
+    ))
+  }
+  let assert Accepted(Nil) = answer(w.asking, id, "nobody knows")
+  let assert Ok([]) = runtime.unanswered(w.asking, w.desk.questions)
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.asking, about)
+  own_rows(backup, "desk.told", person)
+  let assert [] = named(backup, person)
+
+  // The office answers after all. If the desk still has its own answer, somebody
+  // has to look, and if that is erased nobody waits.
+  let w = opened(desk, w.pool, naming)
+  let owed = fn(id) {
+    ask(w, id)
+    let assert Ok([item]) = runtime.unanswered(w.asking, w.desk.questions)
+    let assert Accepted(Nil) =
+      insist(w.asking, "folio:desk:" <> item <> ":reply", w.desk.told, #(
+        id,
+        "nobody knows",
+      ))
+  }
+  owed("kept")
+  owed("erased")
+  let assert Ok(Erasure(3, [], [])) =
+    runtime.erase(w.asking, owing.about("erased"))
+  approve(w, "erased")
+  approve(w, "kept")
   let held = fn() {
     let assert Ok(held) = runtime.quarantined(w.cases, 10)
     held
   }
-  working(w, fn() {
-    until("the quarantine", 1500, fn() { held() != [] })
-    until("the other reply", 500, fn() { reply_check.told(desk, "other") != [] })
-  })
+  working(w, fn() { until("the quarantine", 1500, fn() { held() != [] }) })
   let assert [item] = held()
-  let assert "rejected erased" = item.reason
-  let assert [] = reply_check.told(desk, person)
-  let assert [] = named(desk, person)
-  // The office lists it until an operator has decided that nobody needs it.
-  let assert Ok(Erasure(1, [listed], [])) = runtime.erase(w.cases, about)
-  let assert True = listed == item.id
-  installed.execute(
-    w.pool,
-    "DELETE FROM office.folio_pending WHERE id = '" <> listed <> "'",
-  )
-  let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, about)
-  own_rows(w.pool, "office.cases", person)
-  let assert [] = named(w.pool, person)
+  let assert "rejected reused id" = item.reason
+  let assert Ok(runtime.Backlog(pending: 1, ..)) = runtime.backlog(w.cases)
+  let assert [#(_, "nobody knows")] = reply_check.told(desk, "kept")
+  let assert [#(_, "nobody knows")] = reply_check.told(desk, "erased")
   io.println(
-    "postgres: a reply whose asker had erased the request was quarantined as \"rejected erased\" and held no other back",
+    "postgres: a request that nobody could answer any more was given its answer by the desk, and could be erased; a late one was set aside if it differed, and done if the desk had erased its own",
+  )
+}
+
+/// An erasure that picks only the answer takes the request with it. Otherwise it
+/// would have no answer again as soon as the digest of that is forgotten.
+fn coupled(admin: Pool) -> Nil {
+  let #(desk, w) = world(admin, "coupled")
+  let due = now(w) + 600_000
+  let again = fn() {
+    let assert Accepted(Nil) =
+      insist(w.asking, person, w.desk.ask, #(person, due))
+    deliver(w)
+  }
+  again()
+  approve(w, person)
+  reply_check.until_idle(w, desk)
+  let told = fn(name, _, _) { Ok(name == "told") }
+  let assert Ok(Erasure(2, [], [])) = runtime.erase(w.asking, told)
+  process.sleep(5)
+  let assert Ok(2) = runtime.forget(w.asking, duration.milliseconds(1), 10)
+  let assert Ok([]) = runtime.unanswered(w.asking, w.desk.questions)
+
+  // The desk asks again under IDs that it has forgotten, and of the answer it
+  // still has the digest.
+  let mine = owing.about(person)
+  let assert Ok(Erasure(1, [], [])) = runtime.erase(w.asking, mine)
+  process.sleep(5)
+  let assert Ok(1) = runtime.forget(w.asking, duration.milliseconds(1), 10)
+  again()
+  installed.execute(
+    desk,
+    "CREATE TABLE public.replies AS SELECT id FROM desk.folio_journal WHERE machine = 'told'",
+  )
+  let assert Ok(Erasure(3, [], [])) = runtime.erase(w.asking, mine)
+  installed.execute(
+    desk,
+    "DELETE FROM desk.folio_erased WHERE digest NOT IN (
+      SELECT encode(sha256(convert_to(id, 'UTF8')), 'hex') FROM public.replies)",
+  )
+  again()
+  let assert Ok([]) = runtime.unanswered(w.asking, w.desk.questions)
+
+  // The answer is here, and the delivery of the request not yet recorded.
+  let assert Accepted(Nil) =
+    insist(w.asking, "early", w.desk.ask, #("early", 1))
+  let assert Ok([ticket]) = runtime.ready(w.asking, 10)
+  let id = runtime.id(ticket)
+  let assert Accepted(Nil) =
+    insist(w.asking, "folio:desk:" <> id <> ":reply", w.desk.told, #(
+      "early",
+      "done",
+    ))
+  let assert Ok(Erasure(0, [waits], [])) = runtime.erase(w.asking, told)
+  let assert True = waits == id
+  io.println(
+    "postgres: an answer that was erased by itself took its request with it, and waited while that was on its way",
   )
 }
 
@@ -439,7 +563,7 @@ fn taken(admin: Pool) -> Nil {
     until("the reply", 500, fn() { reply_check.told(desk, person) != [] })
   })
   let assert False = quiet(w)
-  let assert Ok(Erasure(1, [], [])) =
+  let assert Ok(Erasure(2, [], [])) =
     runtime.erase(w.asking, fn(name, _, _) { Ok(name == "told") })
   installed.execute(w.pool, "DROP TRIGGER short ON office.folio_pending")
   working(w, fn() { until("the office", 500, fn() { quiet(w) }) })
@@ -659,6 +783,8 @@ fn renewed(admin: Pool) -> Nil {
 /// so the turn may not write a receipt that says it was.
 fn vanished(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "vanished")
+  // This desk serves its questions by hand, and waits for no answer.
+  installed.execute(desk, "DELETE FROM desk.folio_links")
   let late = standing(desk, "vanished_desk", "INSERT ON desk.folio_instances")
   let seen = process.new_subject()
   let connected = fn(pool) {
@@ -1087,7 +1213,7 @@ fn granted(admin: Pool) -> Nil {
     [
       "CREATE ROLE keeper LOGIN",
       "GRANT USAGE ON SCHEMA desk TO keeper",
-      "GRANT SELECT ON desk.folio_engine_1, desk.folio_revision_1, desk.folio_erased TO keeper",
+      "GRANT SELECT ON desk.folio_engine_1, desk.folio_revision_1, desk.folio_erased, desk.folio_links TO keeper",
       "GRANT SELECT, INSERT ON desk.folio_journal, desk.folio_deployment TO keeper",
       "GRANT SELECT, INSERT, UPDATE ON desk.folio_instances, desk.folio_formats, desk.folio_obligations TO keeper",
       "GRANT SELECT, INSERT, UPDATE, DELETE ON desk.folio_pending TO keeper",
@@ -1456,7 +1582,14 @@ fn apart(admin: Pool) -> Nil {
               fn(sql) { pog.query(sql) |> pog.execute(db) },
             ),
           )
-          queries.erase(db, ["input:" <> id], ["told"], [command], [moment])
+          queries.erase(
+            db,
+            ["input:" <> id],
+            ["told"],
+            [command],
+            [moment],
+            "input:folio:desk:",
+          )
           |> result.map(fn(returned) { returned.count })
         })
       Nil

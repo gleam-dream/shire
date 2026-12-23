@@ -1643,7 +1643,7 @@ fn erase_recorded(
   use page <- result.try({
     use call <- upkeep(store, pool)
     use tx <- sql.aside(call)
-    sql.rows(tx, queries.recorded(_, after.0, after.1))
+    sql.rows(tx, queries.recorded(_, after.0, after.1, outward_from(store)))
   })
   let #(chosen, waiting, unread) =
     list.fold(page, #([], seen.1.0, seen.1.1), fn(seen, row) {
@@ -1667,6 +1667,7 @@ fn erase_recorded(
         list.map(chosen, fn(row) { row.machine }),
         list.map(chosen, fn(row) { row.command }),
         list.map(chosen, fn(row) { row.moment }),
+        outward_from(store),
       ))
     }
   })
@@ -2284,6 +2285,36 @@ pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
   }
 }
 
+/// The requests of an outlet that have no answer here, by the IDs of their
+/// receipts. It reads the receipts by the numbers in their key, a part in each
+/// transaction.
+pub fn unanswered(
+  store: Store(Postgres),
+  outlet: Outlet(c),
+) -> Result(List(String), Fault) {
+  let id = outlet.ep.id
+  use <- bool.guard(!declares(store, id), Error(error.Mismatch(id.name)))
+  list.repeat(Nil, 256 / numbers)
+  |> list.index_map(fn(_, i) { i * numbers })
+  |> list.try_map(fn(from) {
+    use tx <- aside(store)
+    let to = from + numbers - 1
+    sql.rows(tx, queries.unanswered(_, id.name, from, to, outward_from(store)))
+  })
+  |> result.map(fn(parts) {
+    use row <- list.map(list.flatten(parts))
+    row.id
+  })
+}
+
+/// How many of the 256 numbers `unanswered` reads at once.
+const numbers = 16
+
+/// What stands before the ID of an outlet's item in that of its answer's turn.
+fn outward_from(store: Store(mode)) -> String {
+  "input:" <> outward(store.program.schema.name, "")
+}
+
 pub fn poll(
   store: Store(Postgres),
   limit: Int,
@@ -2695,19 +2726,21 @@ fn returning(
     let within = fn() {
       Store(..store, pace: rest(from.pace, store.pace.begin, offer.end))
     }
-    {
+    let done = {
       let context = store.program.schema.name
       use turn <- result.try(
         late_leg(link, context, offer.body, asked(within(), _)),
       )
       let cause = cause(turn, offer.depth, None)
-      case accept(within(), turn.id, turn.message, cause) {
-        // Taken before, and erased since.
-        Error(error.Erased) -> Ok(p.Taken)
-        done -> result.map(done, fn(done) { handed(done.1) })
-      }
+      accept(within(), turn.id, turn.message, cause)
     }
-    |> result.map_error(answered)
+    case done {
+      // Taken before, and erased since. A request is erased only once it has
+      // its answer, so an erased one has had it too.
+      Error(error.Erased) -> Ok(p.Taken)
+      Error(fault) -> Error(answered(fault))
+      Ok(done) -> Ok(handed(done.1))
+    }
   }
   // Each reply is for an instance of its own, or meets the others there.
   let sink = Sink(send, fn(work) { Ok(work.id) })

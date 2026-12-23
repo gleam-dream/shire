@@ -676,6 +676,24 @@ pub fn send_again(store: Store(Postgres), id: String) -> Result(Nil, Fault) {
   engine.send_again(store, id)
 }
 
+/// The requests of an outlet that were delivered and whose answer has not come
+/// back to this context, by the IDs of their receipts here, `work:…`: those that
+/// the other context still owes, and those whose answer was lost. It is empty for
+/// an outlet that asks for none, and for one that has no `link.request` yet.
+///
+/// `send_again` brings an answer that the other context has. If nobody can answer
+/// any more, give the request one yourself: submit to the link's reply address
+/// under the message ID `folio:<context>:<ID>:reply`.
+///
+/// It reads every receipt, a part at a time, so it can miss what is delivered
+/// while it runs. What still waits in the outlet's queue is not in it.
+pub fn unanswered(
+  store: Store(Postgres),
+  outlet: workflow.Outlet(c),
+) -> Result(List(String), Fault) {
+  engine.unanswered(store, outlet)
+}
+
 /// The store's time: a memory store's clock, or the database clock, the time
 /// PostgreSQL turns are stamped with. Both count whole milliseconds.
 pub fn now(store: Store(m)) -> Result(Timestamp, Fault) {
@@ -1118,8 +1136,8 @@ pub type Erasure {
     /// Receipts erased by this call.
     erased: Int,
     /// What concerns the person and is not over: pending work, quarantined or
-    /// not, requests that still owe their answer, and replies that nobody has
-    /// taken. By ID, as in `audit_delivery`.
+    /// not, requests that still owe their answer or have not had one (see
+    /// `unanswered`), and replies that nobody has taken. By ID, as in `audit_delivery`.
     waiting: List(String),
     /// Workflows with a command that `about` could not read. Something about
     /// the person may be in it.

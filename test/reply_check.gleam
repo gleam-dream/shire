@@ -363,15 +363,15 @@ fn bereft(admin: Pool, hub: Pool) -> Nil {
   let w = opened(backup, w.pool, owing.shared)
   working(w, fn() { process.sleep(500) })
   let assert [] = told(backup, "gone")
-  // The query of OPERATIONS.md for requests without a reply.
-  let unanswered =
-    "SELECT id, '' FROM desk.folio_journal AS sent
-     WHERE machine = 'questions' AND NOT EXISTS (
-       SELECT FROM desk.folio_journal
-       WHERE id = 'input:folio:desk:' || sent.id || ':reply')"
-  let assert True = list.key_find(rows(backup, unanswered), item) == Ok("")
-  let assert Ok(Nil) = runtime.send_again(w.asking, item)
-  let assert False = list.key_find(rows(backup, unanswered), item) == Ok("")
+  let open = fn() {
+    let assert Ok(open) = runtime.unanswered(w.asking, w.desk.questions)
+    open
+  }
+  let before = open()
+  let assert True = list.contains(before, item)
+  // One that is still open there stays open.
+  let assert True = list.all(before, sent_again(w.asking, _))
+  let assert False = list.contains(open(), item)
   let assert [#(_, "approved")] = told(backup, "gone")
   // It may be done twice.
   let assert Ok(Nil) = runtime.send_again(w.asking, item)
@@ -379,6 +379,10 @@ fn bereft(admin: Pool, hub: Pool) -> Nil {
   io.println(
     "postgres: a desk restored to between its request and the reply did not hear by itself; the request, sent again, brought the settlement, and once more changed nothing",
   )
+}
+
+fn sent_again(store: Store(Postgres), id: String) -> Bool {
+  runtime.send_again(store, id) == Ok(Nil)
 }
 
 /// Submit a request and deliver it. Gives the ID of the outlet's item.

@@ -6,8 +6,8 @@ import folio/codec
 import folio/context
 import folio/link
 import folio/port.{type Port, type Postgres}
-import folio/runtime.{type Store, Accepted, Outlet, Own, Queued, Unserved}
-import folio/workflow.{type Address}
+import folio/runtime.{type Store, Accepted, Outlet, Own, Queued}
+import folio/workflow.{type Address, type Outlet}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/io
@@ -32,7 +32,7 @@ type Shop {
     definition: context.Definition(Postgres),
     sell: Address(Sale, Nil, Nil),
     tell: Address(#(String, String), Nil, Nil),
-    outlets: List(#(String, workflow.Outlet(Sale))),
+    outlets: List(#(String, Outlet(Sale))),
   )
 }
 
@@ -213,13 +213,21 @@ fn working(store: Store(Postgres), work: fn() -> a) -> a {
   result
 }
 
-/// Whether nothing waits for this outlet any more, paused or not.
-fn drained(store: Store(Postgres), name: String) -> Bool {
+/// Whether nothing waits for this outlet any more, paused or not, and no request
+/// of it for an answer. In this order: what leaves the queue has none yet.
+fn drained(store: Store(Postgres), name: String, outlet: Outlet(c)) -> Bool {
   let assert Ok(queues) = runtime.queues(store)
-  list.all(queues, fn(queued) {
-    queued.pending == 0
-    || { queued.queue != Outlet(name) && queued.queue != Unserved(name) }
-  })
+  let assert Ok(unanswered) = runtime.unanswered(store, outlet)
+  let gone =
+    list.all(queues, fn(queued) {
+      queued.pending == 0 || queued.queue != Outlet(name)
+    })
+  gone && unanswered == []
+}
+
+fn done(shop: Shop, store: Store(Postgres), name: String) -> Bool {
+  let assert Ok(outlet) = list.key_find(shop.outlets, name)
+  drained(store, name, outlet)
 }
 
 pub fn main() -> Nil {
@@ -243,7 +251,7 @@ pub fn main() -> Nil {
   let old = serving(first, pool)
   sell(first, old, "before", 230)
   working(old, fn() {
-    until("the first listener", 500, fn() { drained(old, "stock") })
+    until("the first listener", 500, fn() { done(first, old, "stock") })
   })
 
   // The release that adds `report`, while an old node still sells.
@@ -252,14 +260,16 @@ pub fn main() -> Nil {
   sell(second, new, "new node", 10)
   sell(first, old, "old node", 10)
   working(new, fn() {
-    until("both", 500, fn() { drained(new, "stock") && drained(new, "report") })
+    until("both", 500, fn() {
+      done(second, new, "stock") && done(second, new, "report")
+    })
     let assert 10 = known("report")
     // The old nodes are gone: now nothing can be missed.
     send_past(second, new, "report", "")
     sell(second, new, "meanwhile", 10)
     send_past(second, new, "report", "")
     until("the past", 1500, fn() {
-      drained(new, "report") && drained(new, "stock")
+      done(second, new, "report") && done(second, new, "stock")
     })
   })
   let assert #(260, 260, 260) = #(
@@ -277,10 +287,10 @@ pub fn main() -> Nil {
   sell(second, new, "last", 5)
   let store = serving(third, pool)
   sell(third, store, "without", 5)
-  let assert False = drained(store, "stock")
+  let assert False = done(third, store, "stock")
   working(store, fn() {
     until("the last sales", 500, fn() {
-      drained(store, "stock") && drained(store, "report")
+      done(third, store, "stock") && done(third, store, "report")
     })
   })
   let fourth = shop(["report"], ["report"], 2)

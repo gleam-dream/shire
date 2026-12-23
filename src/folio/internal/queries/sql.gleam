@@ -535,8 +535,9 @@ pub type EraseRow {
 /// by now: its ID, workflow, command and time. One that waits for something, as
 /// `recorded.sql` says, is not chosen. With each goes what it owed, the receipt of
 /// the reply to that, and the row of its instance if the latest turn there goes too.
+/// With an answer goes the request: without the answer's digest it would have none.
 /// What one of them settled for another receipt stays, and names it by the digest.
-/// Each row says whether it was named here, or is a reply.
+/// Each row says whether it was named here, or goes with one that was.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -547,6 +548,7 @@ pub fn erase(
   arg_2: List(String),
   arg_3: List(String),
   arg_4: List(Int),
+  r_id: String,
 ) -> Result(pog.Returned(EraseRow), pog.QueryError) {
   let decoder = {
     use chosen <- decode.field(0, decode.bool)
@@ -558,9 +560,11 @@ pub fn erase(
 -- by now: its ID, workflow, command and time. One that waits for something, as
 -- `recorded.sql` says, is not chosen. With each goes what it owed, the receipt of
 -- the reply to that, and the row of its instance if the latest turn there goes too.
+-- With an answer goes the request: without the answer's digest it would have none.
 -- What one of them settled for another receipt stays, and names it by the digest.
--- Each row says whether it was named here, or is a reply.
-WITH chosen AS (
+-- Each row says whether it was named here, or goes with one that was.
+WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks
+), chosen AS (
   SELECT j.shard, j.id
   FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS named (id, machine, command, moment)
   JOIN folio_journal j
@@ -570,6 +574,23 @@ WITH chosen AS (
   LEFT JOIN folio_obligations o ON o.id = j.id
   LEFT JOIN folio_pending p ON p.id = o.reply
   WHERE (o.id IS NULL OR o.turn IS NOT NULL) AND p.id IS NULL
+    AND NOT EXISTS (SELECT FROM folio_pending q
+      WHERE starts_with(j.id, $5) AND right(j.id, 6) = ':reply'::text
+        AND q.id = substr(j.id, length($5) + 1, greatest(length(j.id) - length($5) - 6, 0))
+        AND q.machine IN (SELECT name FROM asking))
+    AND (j.machine NOT IN (SELECT name FROM asking)
+      OR EXISTS (SELECT FROM folio_journal r
+        WHERE r.shard = get_byte(sha256(decode(replace($5 || j.id || ':reply', '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+          AND r.id = $5 || j.id || ':reply')
+      OR EXISTS (SELECT FROM folio_erased e
+        WHERE e.digest = encode(sha256(convert_to($5 || j.id || ':reply', 'UTF8'::name)), 'hex'::text)))
+), requests AS (
+  SELECT r.shard, r.id
+  FROM (SELECT substr(id, length($5) + 1, greatest(length(id) - length($5) - 6, 0)) AS id FROM chosen
+    WHERE starts_with(id, $5) AND right(id, 6) = ':reply'::text) c
+  JOIN folio_journal r
+    ON r.shard = get_byte(sha256(decode(replace(c.id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+    AND r.id = c.id AND r.machine IN (SELECT name FROM asking)
 ), settled AS (
   DELETE FROM folio_obligations o USING chosen WHERE o.id = chosen.id RETURNING o.reply
 ), replies AS (
@@ -580,7 +601,8 @@ WITH chosen AS (
     AND r.id = s.reply
 ), gone AS (
   DELETE FROM folio_journal
-  WHERE (shard, id) IN (SELECT shard, id FROM chosen UNION ALL SELECT shard, id FROM replies)
+  WHERE (shard, id) IN (SELECT shard, id FROM chosen UNION ALL SELECT shard, id FROM replies
+    UNION ALL SELECT shard, id FROM requests)
   RETURNING id, owner, recorded_at,
     encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (
@@ -600,6 +622,7 @@ RETURNING digest IN (
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_2))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
   |> pog.parameter(pog.array(fn(value) { pog.int(value) }, arg_4))
+  |> pog.parameter(pog.text(r_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1299,8 +1322,10 @@ pub type RecordedRow {
 }
 
 /// A page of receipts after the key `$1`, `$2`, whatever their release, each with what
-/// it still waits for: itself if its answer is owed, or the reply that the one
-/// who asked has not taken. The receipt of a reply goes with its request.
+/// it still waits for: itself if its answer is owed or has not come, the reply that
+/// the one who asked has not taken, or the request that this one answers and whose
+/// delivery is not recorded. `$3` and the ID of a request begin the ID of its
+/// answer. The receipt of a reply that was taken goes with its request.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1309,6 +1334,7 @@ pub fn recorded(
   db: pog.Connection,
   arg_1: Int,
   arg_2: String,
+  r_id: String,
 ) -> Result(pog.Returned(RecordedRow), pog.QueryError) {
   let decoder = {
     use shard <- decode.field(0, decode.int)
@@ -1328,19 +1354,33 @@ pub fn recorded(
   }
 
   "-- A page of receipts after the key `$1`, `$2`, whatever their release, each with what
--- it still waits for: itself if its answer is owed, or the reply that the one
--- who asked has not taken. The receipt of a reply goes with its request.
+-- it still waits for: itself if its answer is owed or has not come, the reply that
+-- the one who asked has not taken, or the request that this one answers and whose
+-- delivery is not recorded. `$3` and the ID of a request begin the ID of its
+-- answer. The receipt of a reply that was taken goes with its request.
+WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks)
 SELECT j.shard, j.id, j.machine, j.command, j.moment,
-  CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END AS \"waiting?\"
+  coalesce(CASE WHEN o.turn IS NULL THEN o.id ELSE p.id END, q.id,
+    CASE WHEN j.machine IN (SELECT name FROM asking)
+      AND NOT EXISTS (SELECT FROM folio_journal r
+        WHERE r.shard = get_byte(sha256(decode(replace($3 || j.id || ':reply', '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+          AND r.id = $3 || j.id || ':reply')
+      AND NOT EXISTS (SELECT FROM folio_erased e
+        WHERE e.digest = encode(sha256(convert_to($3 || j.id || ':reply', 'UTF8'::name)), 'hex'::text))
+    THEN j.id END) AS \"waiting?\"
 FROM folio_journal j
 LEFT JOIN folio_obligations o ON o.id = j.id
 LEFT JOIN folio_pending p ON p.id = o.reply
+LEFT JOIN folio_pending q ON starts_with(j.id, $3) AND right(j.id, 6) = ':reply'::text
+  AND q.id = substr(j.id, length($3) + 1, greatest(length(j.id) - length($3) - 6, 0))
+  AND q.machine IN (SELECT name FROM asking)
 WHERE (j.shard, j.id) > ($1::smallint, $2) AND NOT starts_with(j.machine, 'folio_reply:'::text)
 ORDER BY j.shard, j.id LIMIT 500
 "
   |> pog.query
   |> pog.parameter(pog.int(arg_1))
   |> pog.parameter(pog.text(arg_2))
+  |> pog.parameter(pog.text(r_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1651,6 +1691,59 @@ RETURNING cmin::text::bigint AS \"commands!\"
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
   |> pog.parameter(pog.text(arg_2))
+  |> pog.returning(decoder)
+  |> pog.execute(db)
+}
+
+/// A row you get from running the `unanswered` query
+/// defined in `./src/folio/internal/queries/sql/unanswered.sql`.
+///
+/// > 🐿️ This type definition was generated automatically using v4.7.0 of the
+/// > [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub type UnansweredRow {
+  UnansweredRow(id: String)
+}
+
+/// The requests of an outlet that were delivered and have no answer here, neither
+/// the receipt of its turn nor the digest of an erased one. The ID of that turn is
+/// `$4`, the request's, and `:reply`. An outlet that asks for no answer has none
+/// that is missing.
+///
+/// > 🐿️ This function was generated automatically using v4.7.0 of
+/// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
+///
+pub fn unanswered(
+  db: pog.Connection,
+  j_machine: String,
+  arg_2: Int,
+  arg_3: Int,
+  r_id: String,
+) -> Result(pog.Returned(UnansweredRow), pog.QueryError) {
+  let decoder = {
+    use id <- decode.field(0, decode.string)
+    decode.success(UnansweredRow(id:))
+  }
+
+  "-- The requests of an outlet that were delivered and have no answer here, neither
+-- the receipt of its turn nor the digest of an erased one. The ID of that turn is
+-- `$4`, the request's, and `:reply`. An outlet that asks for no answer has none
+-- that is missing.
+SELECT j.id FROM folio_journal j
+WHERE j.shard BETWEEN $2 AND $3 AND j.machine = $1
+  AND EXISTS (SELECT FROM folio_links l WHERE l.event = '' AND l.name = $1 AND l.asks)
+  AND NOT EXISTS (SELECT FROM folio_journal r
+    WHERE r.shard = get_byte(sha256(decode(replace($4 || j.id || ':reply', '\\'::text, '\\\\'::text), 'escape'::text)), 0)
+      AND r.id = $4 || j.id || ':reply')
+  AND NOT EXISTS (SELECT FROM folio_erased e
+    WHERE e.digest = encode(sha256(convert_to($4 || j.id || ':reply', 'UTF8'::name)), 'hex'::text))
+ORDER BY j.shard, j.id
+"
+  |> pog.query
+  |> pog.parameter(pog.text(j_machine))
+  |> pog.parameter(pog.int(arg_2))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.text(r_id))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

@@ -3,9 +3,11 @@
 -- by now: its ID, workflow, command and time. One that waits for something, as
 -- `recorded.sql` says, is not chosen. With each goes what it owed, the receipt of
 -- the reply to that, and the row of its instance if the latest turn there goes too.
+-- With an answer goes the request: without the answer's digest it would have none.
 -- What one of them settled for another receipt stays, and names it by the digest.
--- Each row says whether it was named here, or is a reply.
-WITH chosen AS (
+-- Each row says whether it was named here, or goes with one that was.
+WITH asking AS (SELECT name FROM folio_links WHERE event = '' AND asks
+), chosen AS (
   SELECT j.shard, j.id
   FROM unnest($1::text[], $2::text[], $3::text[], $4::bigint[]) AS named (id, machine, command, moment)
   JOIN folio_journal j
@@ -15,6 +17,23 @@ WITH chosen AS (
   LEFT JOIN folio_obligations o ON o.id = j.id
   LEFT JOIN folio_pending p ON p.id = o.reply
   WHERE (o.id IS NULL OR o.turn IS NOT NULL) AND p.id IS NULL
+    AND NOT EXISTS (SELECT FROM folio_pending q
+      WHERE starts_with(j.id, $5) AND right(j.id, 6) = ':reply'::text
+        AND q.id = substr(j.id, length($5) + 1, greatest(length(j.id) - length($5) - 6, 0))
+        AND q.machine IN (SELECT name FROM asking))
+    AND (j.machine NOT IN (SELECT name FROM asking)
+      OR EXISTS (SELECT FROM folio_journal r
+        WHERE r.shard = get_byte(sha256(decode(replace($5 || j.id || ':reply', '\'::text, '\\'::text), 'escape'::text)), 0)
+          AND r.id = $5 || j.id || ':reply')
+      OR EXISTS (SELECT FROM folio_erased e
+        WHERE e.digest = encode(sha256(convert_to($5 || j.id || ':reply', 'UTF8'::name)), 'hex'::text)))
+), requests AS (
+  SELECT r.shard, r.id
+  FROM (SELECT substr(id, length($5) + 1, greatest(length(id) - length($5) - 6, 0)) AS id FROM chosen
+    WHERE starts_with(id, $5) AND right(id, 6) = ':reply'::text) c
+  JOIN folio_journal r
+    ON r.shard = get_byte(sha256(decode(replace(c.id, '\'::text, '\\'::text), 'escape'::text)), 0)
+    AND r.id = c.id AND r.machine IN (SELECT name FROM asking)
 ), settled AS (
   DELETE FROM folio_obligations o USING chosen WHERE o.id = chosen.id RETURNING o.reply
 ), replies AS (
@@ -25,7 +44,8 @@ WITH chosen AS (
     AND r.id = s.reply
 ), gone AS (
   DELETE FROM folio_journal
-  WHERE (shard, id) IN (SELECT shard, id FROM chosen UNION ALL SELECT shard, id FROM replies)
+  WHERE (shard, id) IN (SELECT shard, id FROM chosen UNION ALL SELECT shard, id FROM replies
+    UNION ALL SELECT shard, id FROM requests)
   RETURNING id, owner, recorded_at,
     encode(sha256(convert_to(id, 'UTF8'::name)), 'hex'::text) AS digest
 ), instances AS (

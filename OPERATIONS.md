@@ -226,7 +226,7 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 - `runtime.prune_traces` needs `UPDATE` on `folio_journal`, and
   `runtime.detach` on `folio_deployment`. `runtime.erase` needs `DELETE` on
   `folio_journal`, `folio_instances` and `folio_obligations`, and `INSERT` on
-  `folio_erased`. `runtime.forget` needs `UPDATE` and `DELETE` on `folio_erased`.
+  `folio_erased`, and reads `folio_links`. `runtime.forget` needs `UPDATE` and `DELETE` on `folio_erased`.
   Run them as the owner or a maintenance role.
 - `folio_links` belongs to contexts that declare [events](#subscribers), or have an
   outlet that a [link](#links) serves. With `SELECT` the application's role copies
@@ -871,8 +871,9 @@ its own.
   ID to another one since. That one is paused at the asker as `rejected reused id`,
   and the other context knows nothing of it. Delete both rows as the owner, and let
   the asker submit its request again under a new message ID.
-- **`rejected erased`**: the asker has erased the request, and nobody waits for
-  this reply. See [below](#what-waits-and-what-was-not-read).
+- **`rejected reused id`**: the asker has another answer than this one, for example
+  one that it was [given by hand](#requests-without-an-answer). A person has to
+  decide which one holds. Then delete the row as the owner.
 - **The poll costs the other context little.** With a poll of 100 ms one took
   1.3 ms, 3 ms beside 20,000 due items of its own and 11 ms beside 200,000
   (`test/return_cost.gleam`, each the median of 5 seconds of one run).
@@ -881,6 +882,33 @@ its own.
   the asker's own work came at most 3.8 s late; with a held reply, or a
   database that took no connection, less than 0.1 s (`test/reply_wait.gleam`,
   one item due every 50 ms, single runs).
+
+#### Requests without an answer
+
+`runtime.unanswered(store, outlet)` lists the requests of an outlet that were
+delivered and whose answer is not here, by the IDs of their receipts, `work:…`. On
+an ordinary day these are the ones that the other context still owes. It reads all
+receipts: a million took 1.5 to 3 seconds on one machine. A request that still waits
+in the outlet's own queue is not in the list.
+
+Each of them has an end:
+
+| Why it has no answer | What to do |
+| --- | --- |
+| The other context still owes it | Settle it there with a turn of its instance. |
+| The reply waits there, or is paused | Run a worker here that has the link, or repair the reply and `resume` it. |
+| This context was restored, and had the answer before | `runtime.send_again` here. The answer comes at once. |
+| The other context was restored to before the request | `runtime.send_again` here. It is decided there anew. |
+| The other context has erased the request: `send_again` gives `rejected erased` | Give it an answer yourself. |
+| The other context has [forgotten](#erasing-a-person) the request | `runtime.send_again` here lets it run there once more. If it must not, give it an answer yourself. |
+| The other context is gone for good, or a receiver written by hand has taken its place | Give it an answer yourself. |
+
+**To give a request its answer**, submit to the workflow that takes the answers, the
+one that the link names as `reply:`. The message ID is
+`folio:<this context>:<ID>:reply`, and the command is what the link would have made
+of the answer that you decide on. The rule may refuse it: that is an answer too, and
+the request is off the list. If the other context answers after all, the same
+command is a repeat, and another one is paused there as `rejected reused id`.
 
 Several deployments of one context may send to one receiver
 ([STORAGE.md](STORAGE.md#two-deployments-one-receiver)). A **copy** of a
@@ -982,7 +1010,9 @@ whether it concerns the person, or `Error(Nil)` if it cannot tell.
 3. Call `runtime.erase` until it returns `Erasure(0, [], [])`.
 4. If the person's data crosses a [link](#links), do the same in the other
    context. **Erase the sender first**, until nothing waits there: a message that
-   is still queued brings the person back, or meets its own erased receipt.
+   is still queued brings the person back, or meets its own erased receipt. The
+   sender also waits for the answers to its requests, so settle what the other
+   context owes about the person.
 5. Run the list again now and then. A message about the person that comes later
    is a new one, and its receipt, also of a refusal, names them again.
 
@@ -1062,11 +1092,17 @@ of it.
 | A deadline or a queued command | Let it be delivered, then erase again. |
 | An item in the [quarantine](#quarantine-and-repair) | Repair and `resume` it, or delete its row from `folio_pending` as the owner. |
 | A request whose answer is still owed | Settle it with a turn of its instance. |
-| A `folio_reply:…` item: a reply that the asker has not taken | Let the asker's worker take it. If it is paused as `rejected erased`, or belongs to the original of a [detached copy](#a-copy-beside-the-original), delete its row. |
+| A `folio_reply:…` item: a reply that the asker has not taken | Let the asker's worker take it. If it belongs to the original of a [detached copy](#a-copy-beside-the-original), delete its row. |
+| A request of this context that has no answer yet, `work:…` as `runtime.unanswered` lists it | Bring it [to its end](#requests-without-an-answer), then erase again. |
 
-Its request keeps its receipt until then. The asker's erasure does not say that
-another context still owes it an answer. If that answer comes, it is paused there
-as `rejected erased`.
+A request that was owed its answer keeps its receipt until the reply was taken. So
+does one of this context until it has its answer: erased before, it could not take
+the answer any more. An answer that was given by hand may be erased too. If the
+other context answers after that, its reply is done, and nothing is kept of it here.
+
+**An answer is erased together with its request**, also if `about` picks only the
+answer. An answer whose request is still being delivered waits for that, and
+`waiting` names the request.
 
 An outlet's item paused as `rejected erased` is a request that was sent again,
 by a restored database for example, after the other context had erased it. It ran
@@ -1106,8 +1142,9 @@ the whole list of erasures there before it serves. An ID that was erased before
 the backup is still known.
 
 A message that the restored database sends again to a context that has erased it
-runs nothing there. Over `link.request` it is paused as `rejected erased`, and
-over `link.forward`, where nobody waits for an answer, it counts as delivered.
+runs nothing there. Over `link.request` it is paused as `rejected erased`, and you
+delete its row. Over `link.forward`, where nobody waits for an answer, it counts as
+delivered.
 
 ## Backup and restore
 
@@ -1164,24 +1201,19 @@ many rather than too few.
    ORDER BY recorded_at;
    ```
 
-2. **Late replies to this context.** List the requests that have none, whatever
-   their age, and call `send_again` **here** for each:
-
-   ```sql
-   SELECT id FROM desk.folio_journal AS sent
-   WHERE machine = 'questions' AND NOT EXISTS (
-     SELECT FROM desk.folio_journal
-     WHERE id = 'input:folio:desk:' || sent.id || ':reply');
-   ```
-
-   One that was settled brings its reply now. For the others nothing changes.
+2. **Late replies to this context.** For each outlet with a `link.request`, call
+   `send_again` **here** for every ID that
+   [`runtime.unanswered`](#requests-without-an-answer) lists, whatever its age. One
+   that was settled brings its reply now. For the others nothing changes, except
+   those that the other context has erased since: `send_again` gives
+   `rejected erased`, and you give them their answer.
 
 - **An outlet with a receiver of your own** is called again too. That is safe
   while the other system still remembers the ID; ask how long it does.
 - **Finish this before you [run the list of erasures
   again](#after-a-restore-and-in-a-copy).** An erasure does not see a message that
   `send_again` is just offering, and it could bring the person back.
-- **Do not submit such a message by hand.** A hand-made request does not say who
+- **Do not submit a request in the other context by hand.** It does not say who
   asked, so nobody hears of its settlement, and a wrong command under the right
   ID cannot be taken back.
 - **`ReusedId`**, from `send_again`, or `rejected reused id` as the reason of a paused reply: the
