@@ -126,12 +126,13 @@ part_unguarded() {
 }
 
 # What a context announces: who gets a copy, from when on, what an operator
-# does, and what a program leaves that is killed on the way.
+# does, what a program leaves that is killed on the way, and whether memory
+# says the same.
 part_events() {
   local module
   disposable
   start_cluster
-  for module in event_check event_crash; do
+  for module in event_check event_crash both_check; do
     if ! gleam run -m "$module" > "$tmp/$module.log" 2>&1; then
       tail -n 80 "$tmp/$module.log"
       exit 1
@@ -150,6 +151,7 @@ part_newcomer() {
 
 part_unheard() {
   scripts/planted events
+  scripts/planted twins
 }
 
 # What follows a turn: an order that a rule asked for, a chain that does not end

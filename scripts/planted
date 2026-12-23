@@ -8,6 +8,7 @@
 #        scripts/planted chains       those of an order, a chain and a refusal
 #        scripts/planted replay       how a damaged record is told from other rules
 #        scripts/planted memory       those of the simulation
+#        scripts/planted twins        those that keep memory and PostgreSQL equal
 #        scripts/planted ports        what a port writes in `load`, and how it raises
 #        scripts/planted admission    those of a context's places and its queues
 #        scripts/planted lanes        those of a worker's page
@@ -233,6 +234,21 @@ replay() {
   without "a comparison does not blame the rules" unread "$engine" 'Ok(Error(error.Corrupt(_))) -> Some(InsufficientEvidence)' ''
 }
 
+# What the random run on both stores finds.
+twins() {
+  module=both_check
+  memory=src/folio/internal/memory.gleam
+  without "a repeat takes its item from the queue in memory too" run "$memory" 'State(..state, pending: remaining, owed:)' 'State(..state, owed:)'
+  without "what a decision announces is judged for both stores" run "$engine" '|> result.try(once)' ''
+  without "a ticket is for the item as it was read" run "$queries" 'DELETE FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND depth = $7' 'DELETE FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND $7::bigint IS NOT NULL'
+}
+
 # What needs no database.
 memory() {
   server=true
@@ -314,4 +330,4 @@ lanes() {
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
 }
 
-"${1:?name the guards: erasure, listeners, events, chains, ports, replay, memory, admission or lanes}"
+"${1:?name the guards: erasure, listeners, events, chains, twins, ports, replay, memory, admission or lanes}"

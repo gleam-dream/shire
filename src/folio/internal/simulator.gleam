@@ -742,7 +742,7 @@ pub fn explore(
   |> report
 }
 
-fn draw(random: Int) -> Int {
+pub fn draw(random: Int) -> Int {
   random * 48_271 % 2_147_483_647
 }
 
@@ -772,7 +772,7 @@ fn walk(
   }
 }
 
-fn pick(from: List(a), random: Int) -> a {
+pub fn pick(from: List(a), random: Int) -> a {
   let assert [chosen, ..] = list.drop(from, random % list.length(from))
   chosen
 }

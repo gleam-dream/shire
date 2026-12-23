@@ -1171,6 +1171,16 @@ pub type Served {
   ASubscriber(event: String, name: String, queue: String)
 }
 
+/// Do to the queue of a memory store what an operator did to PostgreSQL's: give
+/// what becomes of each item, or an error for one that is deleted.
+pub fn requeue(
+  store: Store(Memory(db)),
+  with: fn(p.Work) -> Result(p.Work, Nil),
+) -> Store(Memory(db)) {
+  let assert Snapshot(state, clock, data) = store.db
+  Store(..store, db: Snapshot(mem.requeue(state, with), clock, data))
+}
+
 /// Everything that a store serves. What is polled, what has a loop of its own
 /// and what an operator is told all follow from this list.
 pub fn served(store: Store(mode)) -> List(Served) {

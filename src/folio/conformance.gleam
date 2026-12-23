@@ -68,6 +68,12 @@ pub fn side(
   Side(store:, read:, steps:)
 }
 
+/// The store of a side, for the random run.
+@internal
+pub fn store(side: Side(mode, state)) -> Store(mode) {
+  side.store
+}
+
 /// Give what each step came to, one line for each, such as `accepted 3`,
 /// `refused "missing"` or `failed Port("…")`; or the first difference, in
 /// words for a person.
@@ -93,24 +99,11 @@ pub fn run(
       list.map(postgres.steps, told),
       list.map(memory.steps, told),
     ))
-    use store <- result.try(
-      engine.alike(memory.store, postgres.store) |> result.map_error(unread),
-    )
-    let memory = Side(..memory, store:)
-    use store <- result.try(
-      engine.with_copies(postgres.store) |> result.map_error(unread),
-    )
-    let postgres = Side(..postgres, store:)
-    use _ <- result.try(at_rest(postgres, memory))
-    use now <- result.try(
-      engine.now(postgres.store) |> result.map_error(unread),
-    )
-    at(memory.store, now) |> result.map(fn(store) { #(postgres, store) })
+    equal(postgres, memory)
   }
-  use #(postgres, store) <- result.try(
+  use #(postgres, memory) <- result.try(
     start |> result.map_error(report("before the first step", _, [])),
   )
-  let memory = Side(..memory, store:)
   let steps = list.zip(postgres.steps, memory.steps)
   list.try_fold(steps, #(memory, [], []), fn(so_far, step) {
     let #(memory, owed, before) = so_far
@@ -119,19 +112,87 @@ pub fn run(
       |> result.map_error(report("at a delivery", _, before)),
     )
     let compared = {
-      use #(store, outcome) <- result.try(judge(step.0.alone, turn))
-      let memory = Side(..memory, store:)
+      use #(memory, outcome) <- result.try(settled(
+        postgres,
+        memory,
+        step.0.alone,
+        turn,
+      ))
       let owed = case turn.postgres {
         Ok(#(_, p.Saved(id:, result: "owe", ..))) -> [#(id, turn.name), ..owed]
         _ -> owed
       }
-      use _ <- result.try(at_rest(postgres, memory))
       use _ <- result.map(list.try_each(owed, ended(postgres, memory, _)))
       #(memory, owed, [#(turn.name, outcome), ..before])
     }
     result.map_error(compared, report("at " <> turn.name, _, before))
   })
   |> result.map(fn(done) { list.reverse(done.2) |> list.map(fn(d) { d.1 }) })
+}
+
+/// The two sides, equal and at one time. The memory store stands for the same
+/// deployment, with the subscriptions that the database has now. The library's
+/// own random run calls it again after an operator changed one.
+@internal
+pub fn begin(
+  postgres: Side(Postgres, state),
+  memory: Side(Memory(db), state),
+) -> Result(#(Side(Postgres, state), Side(Memory(db), state)), String) {
+  equal(postgres, memory) |> result.map_error(report("at rest", _, []))
+}
+
+/// One turn on both sides, given as what each store does, compared as a step of
+/// `run` is. Gives the memory side to go on with, and what the turn came to.
+@internal
+pub fn turn(
+  postgres: Side(Postgres, state),
+  memory: Side(Memory(db), state),
+  name: String,
+  ours: Does(Postgres),
+  theirs: Does(Memory(db)),
+) -> Result(#(Side(Memory(db), state), String), String) {
+  {
+    use turn <- result.try(both(
+      postgres.store,
+      memory.store,
+      name,
+      ours,
+      theirs,
+    ))
+    settled(postgres, memory, None, turn)
+  }
+  |> result.map_error(report("at " <> name, _, []))
+}
+
+fn equal(
+  postgres: Side(Postgres, state),
+  memory: Side(Memory(db), state),
+) -> Result(#(Side(Postgres, state), Side(Memory(db), state)), Problem) {
+  use store <- result.try(
+    engine.alike(memory.store, postgres.store) |> result.map_error(unread),
+  )
+  let memory = Side(..memory, store:)
+  use store <- result.try(
+    engine.with_copies(postgres.store) |> result.map_error(unread),
+  )
+  let postgres = Side(..postgres, store:)
+  use _ <- result.try(at_rest(postgres, memory))
+  use now <- result.try(engine.now(postgres.store) |> result.map_error(unread))
+  use store <- result.map(at(memory.store, now))
+  #(postgres, Side(..memory, store:))
+}
+
+/// The turn judged, and both sides after it.
+fn settled(
+  postgres: Side(Postgres, state),
+  memory: Side(Memory(db), state),
+  alone: Option(Fault),
+  turn: Turn(db),
+) -> Result(#(Side(Memory(db), state), String), Problem) {
+  use #(store, outcome) <- result.try(judge(alone, turn))
+  let memory = Side(..memory, store:)
+  use _ <- result.map(at_rest(postgres, memory))
+  #(memory, outcome)
 }
 
 /// A step without the address, which differs from side to side.
@@ -185,6 +246,10 @@ type Turn(db) {
   )
 }
 
+/// What one store does for a step.
+type Does(mode) =
+  fn(Store(mode)) -> Result(#(Store(mode), p.Saved), Fault)
+
 fn take(
   postgres: Store(Postgres),
   memory: Store(Memory(db)),
@@ -192,23 +257,39 @@ fn take(
   theirs: Task,
 ) -> Result(Turn(db), Problem) {
   case ours, theirs {
-    Submit(id, words, message), Submit(message: other, ..) -> {
-      let ours = submit(postgres, id, message)
-      use memory <- result.map(follow(memory, postgres, ours))
-      Turn(id <> ": " <> words, memory, ours, submit(memory, id, other))
-    }
+    Submit(id, words, message), Submit(message: other, ..) ->
+      both(
+        postgres,
+        memory,
+        id <> ": " <> words,
+        submit(_, id, message),
+        submit(_, id, other),
+      )
     Deliver(within), _ | _, Deliver(within) -> {
       use ticket <- result.try(next(postgres, within))
       let work = engine.work(ticket)
       // Both queues were equal after the step before.
       let assert Ok(same) =
         list.find(engine.pending(memory), fn(t) { engine.work(t) == work })
-      let ours = engine.deliver(postgres, ticket)
-      use memory <- result.map(follow(memory, postgres, ours))
       let name = "a delivery to " <> words(postgres, work.message)
-      Turn(name, memory, ours, engine.deliver(memory, same))
+      both(postgres, memory, name, engine.deliver(_, ticket), engine.deliver(
+        _,
+        same,
+      ))
     }
   }
+}
+
+fn both(
+  postgres: Store(Postgres),
+  memory: Store(Memory(db)),
+  name: String,
+  ours: Does(Postgres),
+  theirs: Does(Memory(db)),
+) -> Result(Turn(db), Problem) {
+  let ours = ours(postgres)
+  use memory <- result.map(follow(memory, postgres, ours))
+  Turn(name, memory, ours, theirs(memory))
 }
 
 fn submit(
@@ -221,7 +302,7 @@ fn submit(
 }
 
 /// The memory store at the time of PostgreSQL's turn. A fault records no time,
-/// so it is the time just after it.
+/// so it is the time just after it, unless that may be too late for the fault.
 fn follow(
   memory: Store(Memory(db)),
   postgres: Store(Postgres),
@@ -229,6 +310,7 @@ fn follow(
 ) -> Result(Store(Memory(db)), Problem) {
   use time <- result.try(case turn {
     Ok(#(_, saved)) -> Ok(saved.time)
+    Error(error.TooEarly) -> Ok(0)
     Error(_) -> engine.now(postgres) |> result.map_error(unread)
   })
   at(memory, time)
@@ -371,6 +453,12 @@ fn queues(
 ) -> Result(Nil, Problem) {
   use a <- result.try(queued(postgres))
   use b <- result.try(queued(memory))
+  // Memory has no quarantine, and `upcoming` leaves out what is in it.
+  use paused <- result.try(
+    runtime.quarantined(postgres, most) |> result.map_error(unread),
+  )
+  let b =
+    list.filter(b, fn(w) { !list.any(paused, fn(item) { item.id == w.id }) })
   let only = fn(these, others) {
     list.filter(these, fn(w) { !list.contains(others, w) })
     |> list.map(fn(w: p.Work) {

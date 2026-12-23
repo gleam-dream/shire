@@ -47,6 +47,15 @@ pub fn subscribe(state: State, new: Subscription) -> State {
   State(..state, subscriptions:)
 }
 
+/// The queue with each item as `with` makes it, without those it gives none for.
+pub fn requeue(state: State, with: fn(p.Work) -> Result(p.Work, Nil)) -> State {
+  let pending =
+    list.filter_map(dict.values(state.pending), with)
+    |> list.map(fn(work) { #(work.id, work) })
+    |> dict.from_list
+  State(..state, pending:)
+}
+
 /// Whether to queue this, as `announce` and `copy` decide it in SQL.
 fn queues(state: State, action: p.Action) -> Result(Bool, Fault) {
   case action {
