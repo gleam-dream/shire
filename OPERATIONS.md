@@ -231,7 +231,7 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 - `folio_subscriptions` belongs to contexts that declare [events](#subscribers).
   With `SELECT` the application's role copies events, and with `INSERT` it
   subscribes and imports. It cannot end a subscription. `event.unsubscribe`,
-  `resubscribe` and `discard` need `UPDATE` there, and so does `runtime.erase` for
+  `resubscribe`, `retarget` and `discard` need `UPDATE` there, and so does `runtime.erase` for
   a context with events. Give that to the operator's role only.
 
 Only the application's workflows should write the tables that a decision reads.
@@ -838,8 +838,8 @@ there. **It ends only by hand.** STORAGE.md says how to
 [add](STORAGE.md#a-listener-more) and [remove](STORAGE.md#a-listener-less) one.
 
 `event.overview(store)` lists every event with its subscribers: the name, the
-listener's address, `since`, `ended`, whether this process has the link, and what
-waits.
+listener's address and the former ones, `since`, `ended`, whether this process has
+the link, and what waits.
 
 **A subscriber that no process serves** keeps its copies, and they add up. Folio
 does not guess when that is too long. `queued.untaken` is since when the next copy has
@@ -858,6 +858,7 @@ While nothing waits there is nothing to see from the queue. Then only
 | end a subscription | `event.unsubscribe` | `Obsolete` if it has ended |
 | delete what still waits for an ended one | `event.discard` | how many. `Invalid("subscriber")` if it has not ended, and `Obsolete` if it began again meanwhile |
 | begin it again, from now on | `event.resubscribe`, then `import_past` | |
+| send it to another address | [`event.retarget`](STORAGE.md#a-listener-at-another-address), **before** the release with the new link | `Obsolete` if there is none of this name |
 | send what it has lost once more | `runtime.send_again` with the ID of each copy | |
 
 `import_past` does not help a listener that was restored to an older backup: for
@@ -1147,6 +1148,14 @@ begins it again, from that moment on:
   for a new subscriber, and the listener has each event twice.
 - **`subscribe_again` must still stand in the code.** The restored database does not
   know that twice was meant, and refuses a plain `subscribe` for the second name.
+
+A subscription that was **moved after the backup** has its old address again, and the
+link of the present release is refused. Run
+[`event.retarget`](STORAGE.md#a-listener-at-another-address) again. Copies that the new
+address has had are repeats for it. But a copy that waited in the backup, and that the
+old address took before the move, goes to the new address too. In two contexts it then
+has its effect twice, and Folio cannot tell. The receipts of the old address name those
+copies, as `input:folio:<sender's context>:<ID of the copy>`.
 
 ### A copy beside the original
 

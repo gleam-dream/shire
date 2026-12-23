@@ -766,7 +766,7 @@ const system_tables = [
   ),
   #(
     "folio_subscriptions",
-    "event:text/C,subscriber:text/C,listener:text/C,since:bigint,ended:bigint?",
+    "event:text/C,subscriber:text/C,listeners:text[]/C,since:bigint,ended:bigint?",
     ["event", "subscriber"],
   ),
   #("folio_deployment", "one:boolean,id:text/default,copy:text?/default", [

@@ -2983,6 +2983,25 @@ pub fn hear(
   }
 }
 
+/// Send a subscription's copies to the address of this link from now on.
+pub fn retarget(
+  store: Store(Postgres),
+  link: Link,
+  to: Store(Postgres),
+) -> Result(Nil, Fault) {
+  let event = link.outlet.name
+  case link.heard, link.route, departs(store, link) && arrives(to, link) {
+    Some(heard), Some(route), True -> {
+      use wish <- result.try(wished(event, heard, listener(to, route)))
+      use tx, _ <- dated(store)
+      use all <- result.try(pg.subscriptions(tx, [event]))
+      use one <- result.try(subscription.retarget(all, wish))
+      pg.resubscribe(tx, one)
+    }
+    _, _, _ -> Error(error.Mismatch(event))
+  }
+}
+
 /// The name of the listener at the end of a link, if it is this store's.
 pub fn hears(store: Store(mode), link: Link) -> Result(String, Nil) {
   case link.route {

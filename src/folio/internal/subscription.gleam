@@ -15,11 +15,16 @@ pub type Subscription {
     /// So a sender that was restored from before the subscription makes the same IDs
     /// again.
     subscriber: String,
-    /// The address that it was made for, `billing.bill`.
-    listener: String,
+    /// The addresses that it has had, `billing.bill`, the present one first. A
+    /// process of an older release still sends to a former one.
+    listeners: List(String),
     since: Int,
     ended: Option(Int),
   )
+}
+
+pub fn listener(subscription: Subscription) -> String {
+  list.first(subscription.listeners) |> result.unwrap("")
 }
 
 pub fn queue(subscription: Subscription) -> String {
@@ -65,26 +70,66 @@ pub fn begin(
   wish: Wish,
   now: Int,
 ) -> Result(#(Subscription, Bool), Fault) {
-  let other = fn(one: Subscription) {
-    one.listener == wish.listener && !list.contains(wish.beside, one.subscriber)
-  }
-  case find(event, wish.name), list.find(event, other) {
-    Ok(one), _ -> Ok(#(one, False))
+  let Wish(event: name, name: subscriber, listener: address, ..) = wish
+  case find(event, subscriber), other(event, wish) {
+    Ok(one), _ ->
+      case list.contains(one.listeners, address) {
+        True -> Ok(#(one, False))
+        False ->
+          refused(
+            wish,
+            "it goes to "
+              <> listener(one)
+              <> ", and this link to "
+              <> address
+              <> ". If the listener has moved, call `event.retarget` first",
+          )
+      }
     Error(_), Ok(one) ->
       refused(
         wish,
-        wish.listener
-          <> " hears it as \""
-          <> one.subscriber
-          <> "\", and would hear it twice. Keep the name \""
+        twice(wish, one)
+          <> ". Keep the name \""
           <> one.subscriber
           <> "\": it is for ever. If twice is meant, use `event.subscribe_again`",
       )
-    Error(_), Error(Nil) -> {
-      let Wish(event:, name:, listener:, ..) = wish
-      Ok(#(Subscription(event, name, listener, now, None), True))
+    Error(_), Error(Nil) ->
+      Ok(#(Subscription(name, subscriber, [address], now, None), True))
+  }
+}
+
+/// It goes to the listener of the wish from now on.
+pub fn retarget(
+  event: List(Subscription),
+  wish: Wish,
+) -> Result(Subscription, Fault) {
+  use one <- result.try(find(event, wish.name))
+  case other(event, wish) {
+    Ok(other) ->
+      refused(
+        wish,
+        twice(wish, other) <> ". If twice is meant, use `event.subscribe_again`",
+      )
+    Error(Nil) -> {
+      let former = list.filter(one.listeners, fn(at) { at != wish.listener })
+      Ok(Subscription(..one, listeners: [wish.listener, ..former]))
     }
   }
+}
+
+/// Another subscription that has or had the address, and is not known to.
+fn other(event: List(Subscription), wish: Wish) -> Result(Subscription, Nil) {
+  use one <- list.find(event)
+  one.subscriber != wish.name
+  && list.contains(one.listeners, wish.listener)
+  && !list.contains(wish.beside, one.subscriber)
+}
+
+fn twice(wish: Wish, one: Subscription) -> String {
+  wish.listener
+  <> " hears it as \""
+  <> one.subscriber
+  <> "\", and would hear it twice"
 }
 
 fn refused(wish: Wish, why: String) -> Result(a, Fault) {

@@ -60,6 +60,7 @@ const scenarios = [
   #("ended", ended),
   #("restarted", restarted),
   #("renamed", renamed),
+  #("together", together),
   #("keys", keys),
   #("unserved", unserved),
   #("away", away),
@@ -72,6 +73,7 @@ const scenarios = [
 
 const with_admin = [
   #("twice", twice),
+  #("moved", moved),
   #("slow", slow),
   #("clone", clone),
   #("older", older),
@@ -592,6 +594,151 @@ fn renamed(w: World) -> Nil {
   let assert [#("a", 1), #("b", 1)] = heard(w, "loyalty")
   io.println(
     "postgres: a listener under another name was refused with the name to keep, also after its subscription had ended, and nothing came twice",
+  )
+}
+
+/// The link of a process whose code sends this subscriber's copies to that
+/// listener.
+fn sent(
+  w: World,
+  subscriber: String,
+  listener: String,
+) -> Result(Store, error.Fault) {
+  let assert Ok(#(_, there, other)) = list.key_find(w.listeners, listener)
+  let link = shop.heard_by(w.selling, subscriber, there)
+  runtime.link(installed.open(w.selling.definition, w.pool), link, to: other)
+}
+
+/// What an operator runs before the release with that link.
+fn retarget(
+  w: World,
+  subscriber: String,
+  listener: String,
+) -> Result(Nil, error.Fault) {
+  let assert Ok(#(_, there, other)) = list.key_find(w.listeners, listener)
+  let link = shop.heard_by(w.selling, subscriber, there)
+  event.retarget(w.store, link, to: other)
+}
+
+fn told(done: Result(a, error.Fault), words: List(String)) -> Nil {
+  let assert Error(error.Invalid(why)) = done
+  use word <- list.each(words)
+  let assert True = string.contains(why, word) as why
+  Nil
+}
+
+/// A subscription goes where it went, until an operator moves it. Then processes
+/// with the old link and with the new one serve it, and no other address does.
+fn moved(admin: Pool, w: World) -> Nil {
+  let _ = process_with(w, ["billing", "loyalty"])
+  // A link by mistake: billing would have each order twice, and loyalty none.
+  told(sent(w, "loyalty", "billing"), ["loyalty.hear", "event.retarget"])
+  told(retarget(w, "loyalty", "billing"), ["\"billing\"", "subscribe_again"])
+  place(w, "a", 1)
+  let assert [] = work(process_with(w, ["billing", "loyalty"]))
+  let assert [#("a", 1)] = heard(w, "billing")
+  let assert [#("a", 1)] = heard(w, "loyalty")
+  // A move, with a copy waiting that the old address takes after the backup.
+  place(w, "b", 1)
+  let assert Ok(old) = sent(w, "loyalty", "loyalty")
+  let assert Ok([ticket]) = runtime.ready(old, 10)
+  let assert Ok(_) = runtime.deliver(old, ticket)
+  let backup = cloned(admin, "moved_shop", "moved_backup")
+  told(sent(w, "loyalty", "shipping"), ["event.retarget"])
+  let assert Ok(Nil) = retarget(w, "loyalty", "shipping")
+  let assert Ok(Nil) = retarget(w, "loyalty", "shipping")
+  let assert Error(error.Obsolete) = retarget(w, "nobody", "shipping")
+  let one = seen(old, "loyalty")
+  let assert #("shipping.hear", ["loyalty.hear"]) = #(one.listener, one.former)
+  // Old code starts again during the rollout.
+  let assert Ok(old) = sent(w, "loyalty", "loyalty")
+  let assert Ok(new) = sent(w, "loyalty", "shipping")
+  let mine = fn(store) {
+    let assert Ok(tickets) = runtime.ready(store, 10)
+    use ticket <- list.each(tickets)
+    let assert Ok(_) = runtime.deliver(store, ticket)
+  }
+  mine(old)
+  place(w, "c", 1)
+  mine(new)
+  mine(new)
+  let assert [#("a", 1), #("b", 1)] = heard(w, "loyalty")
+  let assert [#("c", 1)] = heard(w, "shipping")
+  // What the move does not promise: the old address took this one, the sender did
+  // not get to record it, and the new address takes it as well.
+  place(w, "d", 1)
+  let assert Ok([ticket]) = runtime.ready(old, 10)
+  let assert Ok(_) = runtime.deliver(old, ticket)
+  installed.execute(
+    w.pool,
+    "ALTER TABLE shop.folio_journal ADD CONSTRAINT shut CHECK (id NOT LIKE 'work:%') NOT VALID",
+  )
+  let assert Ok([ticket]) = runtime.ready(old, 10)
+  let assert Error(_) = runtime.deliver(old, ticket)
+  installed.execute(
+    w.pool,
+    "ALTER TABLE shop.folio_journal DROP CONSTRAINT shut",
+  )
+  let assert [] = work(new)
+  let assert [#("a", 1), #("b", 1), #("d", 1)] = heard(w, "loyalty")
+  let assert [#("c", 1), #("d", 1)] = heard(w, "shipping")
+  // Neither address is free for another subscription.
+  told(sent(w, "points", "loyalty"), ["\"loyalty\""])
+  told(sent(w, "points", "shipping"), ["\"loyalty\""])
+  // The way back adds no third address.
+  let assert Ok(Nil) = retarget(w, "loyalty", "loyalty")
+  let assert ["shipping.hear"] = seen(old, "loyalty").former
+  // The backup is from before the move. The new release does not start until the
+  // move is made again, and what waited there goes to the new address too.
+  let w =
+    World(
+      ..w,
+      pool: backup,
+      store: installed.open(w.selling.definition, backup),
+    )
+  told(sent(w, "loyalty", "shipping"), ["event.retarget"])
+  let assert Ok(Nil) = retarget(w, "loyalty", "shipping")
+  let assert Ok(new) = sent(w, "loyalty", "shipping")
+  place(w, "c", 1)
+  let _ = work(new)
+  let assert [#("b", 1), #("c", 1), #("d", 1)] = heard(w, "shipping")
+  let assert [#("a", 1), #("b", 1), #("d", 1)] = heard(w, "loyalty")
+  io.println(
+    "postgres: a link to another address was refused, also to one that another subscription had; after a move both releases served it, and a sender restored to before it had to be told again",
+  )
+}
+
+/// Two processes start at the same moment on a sender without the subscription.
+/// One of them writes it, and the other is held to that.
+fn together(w: World) -> Nil {
+  let race = fn(first, second: #(String, String)) {
+    let done = process.new_subject()
+    let starts = fn(name, listener) {
+      process.spawn(fn() {
+        let ended = sent(w, name, listener)
+        process.send(done, #(listener, ended |> result.replace(Nil)))
+      })
+    }
+    use _ <- list.each(list.repeat(Nil, 20))
+    installed.execute(w.pool, "DELETE FROM shop.folio_subscriptions")
+    starts(first, "loyalty")
+    starts(second.0, second.1)
+    let assert Ok(one) = process.receive(done, 10_000)
+    let assert Ok(other) = process.receive(done, 10_000)
+    let assert [#(won, Ok(Nil)), #(_, Error(error.Invalid(_)))] = case one.1 {
+      Ok(Nil) -> [one, other]
+      Error(_) -> [other, one]
+    }
+    let assert Ok([Announced(subscribers: [only], ..)]) =
+      event.overview(w.store)
+    let assert True = only.listener == won <> ".hear"
+    Nil
+  }
+  // Old code and new code for one name, and two names for one listener.
+  race("loyalty", #("loyalty", "shipping"))
+  race("loyalty", #("points", "loyalty"))
+  io.println(
+    "postgres: of two processes that started at once with one name for two listeners, or two names for one, one subscribed and the other was refused, 40 times",
   )
 }
 
@@ -1220,16 +1367,19 @@ fn granted(admin: Pool, w: World) -> Nil {
     [
       event.unsubscribe(s, placed, "billing"),
       event.resubscribe(s, placed, "billing"),
+      event.retarget(s, shop.heard_by(w.selling, "billing", there), to: other),
     ]
   }
   let assert True = event.unsubscribe(s, placed, "billing") == Error(denied)
+  let link = shop.heard_by(w.selling, "billing", there)
+  let assert True = event.retarget(s, link, to: other) == Error(denied)
   run("GRANT UPDATE ON shop.folio_subscriptions TO operator")
   let operator = opened("operator")
   let assert Ok(Nil) = event.unsubscribe(operator, placed, "billing")
   let assert Error(error.Storage("42501")) = event.discard(s, placed, "billing")
   let assert Ok(0) = event.discard(operator, placed, "billing")
   let assert Ok(Nil) = event.resubscribe(operator, placed, "billing")
-  let assert [Ok(Nil), Ok(Nil)] = changes(operator)
+  let assert [Ok(Nil), Ok(Nil), Ok(Nil)] = changes(operator)
   // An erasure waits for imports by a lock that needs `UPDATE` too.
   run(
     "GRANT DELETE ON shop.folio_journal, shop.folio_instances, shop.folio_obligations TO seller",
@@ -1239,7 +1389,7 @@ fn granted(admin: Pool, w: World) -> Nil {
     runtime.erase(s, about) |> result.replace(Nil) == Error(denied)
   let assert Ok(Erasure(0, [], [])) = runtime.erase(operator, about)
   io.println(
-    "postgres: the application's role subscribed, copied and imported with two rights on the subscriptions, and could not end, discard or erase, which the operator's did",
+    "postgres: the application's role subscribed, copied and imported with two rights on the subscriptions, and could not end, move, discard or erase, which the operator's did",
   )
 }
 

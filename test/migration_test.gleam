@@ -59,7 +59,7 @@ CREATE TABLE \"loans\".folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE TABLE \"loans\".folio_subscriptions (
   event text COLLATE \"C\" NOT NULL, subscriber text COLLATE \"C\" NOT NULL,
-  listener text COLLATE \"C\" NOT NULL,
+  listeners text[] COLLATE \"C\" NOT NULL,
   since bigint NOT NULL, ended bigint,
   PRIMARY KEY (event, subscriber));
 CREATE VIEW \"loans\".folio_engine_1 AS SELECT 1 AS engine;

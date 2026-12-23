@@ -3,6 +3,7 @@
 
 import feed.{Post}
 import folio/error
+import folio/internal/engine
 import folio/runtime
 import folio/schedule.{Deliver, Faulted, Settle, Submit}
 import folio/simulation
@@ -140,6 +141,20 @@ pub fn refused_links_test() -> Nil {
     world(twice, once, fn(_) { Ok(Nil) }) |> result.replace(Nil)
   // Nobody has to listen.
   let assert Ok(_) = world(fn(_, _) { [] }, once, fn(_) { Ok(Nil) })
+  Nil
+}
+
+/// A memory store holds a link to its subscription as PostgreSQL does.
+pub fn another_address_test() -> Nil {
+  let selling = shop.shop(shop.orders_memory())
+  let billing = shop.listener("billing", shop.heard_memory())
+  let link = shop.heard_by(selling, "billing", billing)
+  let assert Ok(store) =
+    runtime.memory(selling.definition, dict.new())
+    |> engine.hear(link, "billing.hear")
+  let assert Ok(_) = engine.hear(store, link, "billing.hear")
+  let assert Error(error.Invalid(_)) =
+    engine.hear(store, link, "loyalty.hear") |> result.replace(Nil)
   Nil
 }
 

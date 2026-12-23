@@ -268,7 +268,7 @@ to the versions whose pool and connection it knows, and
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
 | `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
-| `folio_subscriptions` | One row for each subscriber of an event: its name, the listener's address, since when, and when it ended. |
+| `folio_subscriptions` | One row for each subscriber of an event: its name, the addresses that its listener has had, since when, and when it ended. |
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet and of events, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
@@ -593,6 +593,12 @@ clock does, so its time names it.
 its copies follow from the name in the code, so they are the same again in a
 database that was restored from before the subscription. A name that could change
 would need a first one beside it, which only the lost row had.
+
+**A subscription has one address, and remembers the former ones.** So a wrong link is
+found when a process starts, and the nodes of an older release still start after a
+move. All links to an event are judged in serializable transactions that read all
+of its subscriptions, so of two processes that begin at once with different code,
+one writes the row and the other is held to it.
 
 ## Time
 

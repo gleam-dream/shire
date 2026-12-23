@@ -637,6 +637,25 @@ ended. Its queue and the IDs of its copies have it. So a sender that is
 [restored](OPERATIONS.md#a-sender-of-events) from before the subscription makes the
 same IDs again, and the listener knows them.
 
+#### A listener at another address
+
+The subscription goes to the context and the workflow that it began with. A link of
+the same name to another address is refused at the start with `Invalid`: by mistake,
+one listener would get what is meant for another. If the listener has moved:
+
+1. Let an operator run `event.retarget(store, link, to: other)`, with the link of the
+   new release and the store that it gives to `runtime.link`.
+2. Release the new link. Until the last old node has stopped, both addresses are
+   served: an old node may start again, and sends to the address that it knows.
+
+What waits goes to the address of the node that takes it. **A copy that is under way
+at that moment can reach both addresses**, and two contexts do not know what the other
+has. If that matters, stop the old nodes before the new ones start, and look at what
+failed last: an old node that lost its connection may have delivered it.
+
+An address that a subscription has or had is not free for another one, unless
+`event.subscribe_again` says that twice is meant.
+
 #### The past of a new listener
 
 `event.import_past` takes it from your own tables, not from the messages of that

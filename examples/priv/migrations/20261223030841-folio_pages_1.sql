@@ -48,7 +48,7 @@ CREATE TABLE "pages".folio_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
 CREATE TABLE "pages".folio_subscriptions (
   event text COLLATE "C" NOT NULL, subscriber text COLLATE "C" NOT NULL,
-  listener text COLLATE "C" NOT NULL,
+  listeners text[] COLLATE "C" NOT NULL,
   since bigint NOT NULL, ended bigint,
   PRIMARY KEY (event, subscriber));
 CREATE VIEW "pages".folio_engine_1 AS SELECT 1 AS engine;

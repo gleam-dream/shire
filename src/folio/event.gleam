@@ -77,7 +77,8 @@ pub fn announce(event: Event(c), command: c) -> Effect(by) {
 /// The name is the subscription's for ever, as an outlet's is: its queue and the
 /// IDs of its copies have it. Another name for a listener that hears the event
 /// already is refused with `Invalid`, because it would hear each event twice.
-/// `subscribe_again` says that twice is meant.
+/// `subscribe_again` says that twice is meant. Another address under this name is
+/// refused too, until `retarget` has moved the subscription.
 pub fn subscribe(
   event: Event(c),
   subscriber: String,
@@ -110,8 +111,10 @@ pub type Announced {
 pub type Subscriber {
   Subscriber(
     name: String,
-    /// The listener's address when it began, `billing.bill`.
+    /// The listener's address, `billing.bill`.
     listener: String,
+    /// Its addresses before `retarget`, the last one first.
+    former: List(String),
     /// By the database's clock, like `ended`.
     since: Timestamp,
     /// It gets no new copies since then.
@@ -147,7 +150,8 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
     }
     Subscriber(
       name: one.subscriber,
-      listener: one.listener,
+      listener: subscription.listener(one),
+      former: list.drop(one.listeners, 1),
       since: moment.timestamp(one.since),
       ended: option.map(one.ended, moment.timestamp),
       linked:,
@@ -162,7 +166,7 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
 /// waits, and is delivered by such a process: `discard` deletes it.
 /// `Obsolete` if there is none of this name, or it has ended.
 ///
-/// This, `resubscribe` and `discard` need the right to `UPDATE`
+/// This, `resubscribe`, `retarget` and `discard` need the right to `UPDATE`
 /// `folio_subscriptions`, which is the operator's and not the application's.
 pub fn unsubscribe(
   store: Store(Postgres),
@@ -183,6 +187,23 @@ pub fn resubscribe(
   use one, now <- change(store, event, subscriber)
   use <- bool.guard(one.ended == None, Error(error.Obsolete))
   Ok(subscription.begin_again(one, now))
+}
+
+/// Send a subscription's copies to another address, the one of this link. Call it
+/// with the link and the store that the next release gives to `runtime.link`, and
+/// before that release: until then its link is refused with `Invalid`. Processes
+/// with the old address go on sending there, also ones that start later. What
+/// waits is sent by whoever takes it.
+///
+/// The two addresses do not know of each other. A copy that is on its way to the
+/// old one at that moment can reach both. `Obsolete` if there is no subscription
+/// of this name. The same call again changes nothing.
+pub fn retarget(
+  store: Store(Postgres),
+  link: Link,
+  to other: Store(Postgres),
+) -> Result(Nil, Fault) {
+  engine.retarget(store, link, other)
 }
 
 fn change(

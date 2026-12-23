@@ -141,23 +141,30 @@ pub fn subscriptions(
   Subscription(
     event: row.event,
     subscriber: row.subscriber,
-    listener: row.listener,
+    listeners: row.listeners,
     since: row.since,
     ended: row.ended,
   )
 }
 
 pub fn subscribe(tx: Tx, new: Subscription) -> Result(Nil, Fault) {
-  let Subscription(event:, subscriber:, listener:, since:, ..) = new
-  sql.count(tx, queries.subscribe(_, event, subscriber, listener, since))
+  let Subscription(event:, subscriber:, listeners:, since:, ..) = new
+  sql.count(tx, queries.subscribe(_, event, subscriber, listeners, since))
   |> result.replace(Nil)
 }
 
 /// Write a subscription that was changed.
 pub fn resubscribe(tx: Tx, changed: Subscription) -> Result(Nil, Fault) {
-  let Subscription(event:, subscriber:, since:, ended:, ..) = changed
+  let Subscription(event:, subscriber:, listeners:, since:, ended:) = changed
   let ended = option.values([ended])
-  sql.count(tx, queries.resubscribe(_, event, subscriber, since, ended))
+  sql.count(tx, queries.resubscribe(
+    _,
+    event,
+    subscriber,
+    listeners,
+    since,
+    ended,
+  ))
   |> result.replace(Nil)
 }
 
