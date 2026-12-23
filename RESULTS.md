@@ -150,6 +150,10 @@ A worker's item is the time to deliver 400 due items, divided by 400.
 | Is not running | 619 | 613 | 978 |
 | Control: takes 5 ms in the caller | 6,182 | 6,616 | |
 
+Since free lanes take new work, a worker's item without an observer takes 632 us
+(526–897) instead of 1,294 (1,053–1,611): ten runs of each version by turns, at a
+load average of 12 to 159. Turns and deliveries by hand took the same in both.
+
 ### Mixed load
 
 `examples/src/sustained.gleam`, six windows of 10 seconds: eight writers on one

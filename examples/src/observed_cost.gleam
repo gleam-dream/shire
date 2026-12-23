@@ -35,7 +35,7 @@ type Listener {
 }
 
 type Cost {
-  Cost(turn: Int, delivery: Int, worker: Int)
+  Cost(turn: Int, delivery: Int, worker: Int, quickest: Int)
 }
 
 pub fn main() -> Nil {
@@ -97,6 +97,7 @@ pub fn main() -> Nil {
         percentile(list.map(times, fn(t) { t.0 }), 50),
         percentile(list.map(times, fn(t) { t.1 }), 50),
         percentile(worker, 50),
+        percentile(worker, 0),
       )
     })
   list.map2(listeners, costs, fn(listener, cost) {
@@ -118,9 +119,10 @@ pub fn main() -> Nil {
   let assert Ok(control) = list.last(others)
   let assert True = list.all(list.take(others, 7), near)
   let assert False = near(control)
-  // A worker's items are few, so only a delay for each of them shows.
+  // A worker's items are few, so only a delay for each of them shows. It would
+  // be in the quickest batch too, and a busy machine is not in all of them.
   let assert True =
-    list.all(list.take(others, 7), fn(cost) { cost.worker < base.worker * 3 })
+    list.all(list.take(others, 7), fn(cost) { cost.quickest < base.worker * 3 })
   Nil
 }
 
