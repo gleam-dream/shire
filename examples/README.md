@@ -2,6 +2,9 @@
 
 [Overview](../README.md) · [Lending tutorial](../TUTORIAL.md) · [Architecture](../DESIGN.md) · [API](../SURFACE.md)
 
+These programs show one thing each. The [energy supplier](../consumers/energy/README.md)
+is a whole application: three contexts in packages of their own, on one database.
+
 ## Run the examples
 
 From the repository root, use `nix develop` or install the
