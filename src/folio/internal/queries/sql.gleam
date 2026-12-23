@@ -452,6 +452,7 @@ pub fn eligible(
   command: String,
   arg_5: List(String),
   arg_6: Int,
+  depth: Int,
 ) -> Result(pog.Returned(EligibleRow), pog.QueryError) {
   let decoder = {
     use id <- decode.field(0, decode.string)
@@ -462,7 +463,7 @@ pub fn eligible(
 SELECT id FROM folio_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
-  AND NOT paused AND available <= $6
+  AND depth = $7 AND NOT paused AND available <= $6
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
@@ -471,6 +472,7 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.parameter(pog.text(command))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
   |> pog.parameter(pog.int(arg_6))
+  |> pog.parameter(pog.int(depth))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1471,7 +1473,7 @@ WHERE event = ANY ($1::text[]) ORDER BY event, subscriber
 }
 
 /// Consume an item, if it is still the one that was read. `$5` holds its slot,
-/// or nothing.
+/// or nothing. A resume sets its depth to 0, so what was read before is another.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1484,15 +1486,16 @@ pub fn take(
   command: String,
   arg_5: List(String),
   arg_6: Int,
+  depth: Int,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
   "-- Consume an item, if it is still the one that was read. `$5` holds its slot,
--- or nothing.
+-- or nothing. A resume sets its depth to 0, so what was read before is another.
 DELETE FROM folio_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
-  AND NOT paused AND available <= $6
+  AND depth = $7 AND NOT paused AND available <= $6
 "
   |> pog.query
   |> pog.parameter(pog.text(id))
@@ -1501,6 +1504,7 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   |> pog.parameter(pog.text(command))
   |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_5))
   |> pog.parameter(pog.int(arg_6))
+  |> pog.parameter(pog.int(depth))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }

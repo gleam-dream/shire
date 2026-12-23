@@ -57,6 +57,7 @@ const scenarios = [
   #("untracked", untracked),
   #("again", again),
   #("endless", endless),
+  #("resumed", resumed),
   #("circle", circle),
   #("honest", honest),
   #("told", told),
@@ -571,6 +572,63 @@ fn endless(w: World) -> Nil {
   let assert 3 = quarantined(events, 3)
   io.println(
     "postgres: a workflow that sent to itself was paused after 101 turns, and after each resume went on for as many",
+  )
+}
+
+/// A ticket for an item that was paused and resumed since it was read is of no
+/// use, or it would go on with the count from before the resume. Over a link it
+/// says so before the receiver hears of the message.
+fn resumed(w: World) -> Nil {
+  let stale = fn(id, begin: fn(String) -> runtime.Outcome(Nil, Nil), resume) {
+    installed.execute(w.pool, "DELETE FROM near.folio_pending")
+    let assert Accepted(Nil) = begin(id)
+    installed.execute(w.pool, "UPDATE near.folio_pending SET depth = 100")
+    let assert Ok([ticket]) = runtime.ready(w.here, 10)
+    installed.execute(
+      w.pool,
+      "UPDATE near.folio_pending SET paused = true, reason = 'by hand'",
+    )
+    resume(runtime.id(ticket))
+    let assert #(_, Error(error.Obsolete)) = #(
+      id,
+      runtime.deliver(w.here, ticket) |> result.map(fn(done) { done.1 }),
+    )
+    // It waits as before, and a new ticket takes it.
+    let assert Ok([ticket]) = runtime.ready(w.here, 10)
+    fn() {
+      let assert Ok(_) = runtime.deliver(w.here, ticket)
+      Nil
+    }
+  }
+  let one = fn(id) {
+    let assert Ok(Nil) = runtime.resume(w.here, id)
+    Nil
+  }
+  let all = fn(_) {
+    let assert Ok(1) = runtime.resume_all(w.here, "by hand")
+    Nil
+  }
+  let depth = fn() {
+    installed.number(w.pool, "SELECT depth FROM near.folio_pending")
+  }
+  use resume <- list.each([#("one", one), #("all", all)])
+  let #(how, resume) = resume
+  let go_on =
+    stale("s " <> how, insist(w.here, _, w.near.spin, #(how, -1)), resume)
+  go_on()
+  let assert 1 = depth()
+  let go_on =
+    stale("p " <> how, insist(w.here, _, w.near.ping, "p " <> how), resume)
+  let there = fn() {
+    installed.number(w.pool, "SELECT count(*) FROM far.folio_journal")
+  }
+  let before = there()
+  go_on()
+  let assert True = there() == before + 1
+  io.println(
+    "postgres: a ticket from before a resume of "
+    <> how
+    <> " was refused, in a turn and before a link was called",
   )
 }
 

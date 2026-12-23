@@ -166,6 +166,20 @@ WHERE id = \$1"
   without "so does a resume of all" endless "$queries" "failures = 0, depth = 0,
     reason" "failures = 0,
     reason"
+  without "a turn takes an item only as it was read" resumed "$queries" 'DELETE FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND depth = $7' 'DELETE FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND $7::bigint IS NOT NULL'
+  without "a receiver is called only for that" resumed "$queries" 'SELECT id FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND depth = $7' 'SELECT id FROM folio_pending
+WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
+  AND slot IS NOT DISTINCT FROM ($5::text[])[1]
+  AND $7::bigint IS NOT NULL'
   without "a wait begins a chain anew" honest "$engine" 'case due > input.now {
           True -> 0' 'case due > input.now {
           True -> next'

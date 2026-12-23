@@ -149,7 +149,7 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Connection | It leads to a server that takes no writes, seen before the application's code has run | `Standby`. The connection is closed, so that the next one looks the address up again. |
 | Connection | Lost, or the limit reached, while COMMIT was outstanding | `Uncertain`: **perhaps recorded** |
 | Admission | Too many callers, or no place until the limit | `Busy` |
-| Delivery | A ticket of another store; before its time, or behind [another item](#order); replaced, cancelled or paused; no receiver; not acknowledged; at the end of a [chain](#chains) that is too long | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged`, `LongChain` |
+| Delivery | A ticket of another store; before its time, or behind [another item](#order); replaced, cancelled, paused, or resumed since it was read; no receiver; not acknowledged; at the end of a [chain](#chains) that is too long | `Mismatch`, `TooEarly`, `Obsolete`, `Unbound`, `Unacknowledged`, `LongChain` |
 | Delivery | The workflow at the other end of a link refused | `Refused("")`, **recorded**, and the reason only there |
 | Replay | The trace was pruned | `TraceExpired` |
 | Every use of a message ID | Its receipt was [erased](OPERATIONS.md#erasing-a-person) | `Erased` |
@@ -452,6 +452,10 @@ resumed, and an imported event. An item above 100 is not delivered: the worker
 pauses it at its first try. A `deliver` by hand gives `LongChain`, and a simulation
 ends with that fault. The number is in no receipt, and a replay does not know it.
 
+A ticket holds only while the item has the number it was read with. Otherwise one
+from before a resume would hand on the old count, and the next item would be paused
+at once.
+
 ### Telemetry
 
 Each call of a store that is `runtime.observed` sends one typed event
@@ -473,7 +477,8 @@ by a named constraint, `RefusedBy(constraint)`.
 
 Delivery to an outlet is **at least once**. The worker:
 
-1. checks in a transaction that the item is still pending and due;
+1. checks in a transaction that the item is still pending, due, and the one that
+   was read;
 2. calls the receiver outside any transaction, for at most 5 seconds of the
    delivery's limit;
 3. on `Ok(Nil)`, runs the turn that consumes the item and records it.

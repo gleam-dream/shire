@@ -61,9 +61,10 @@ pub fn waits(tx: Tx, work: p.Work) -> Result(Bool, Fault) {
 
 fn take(tx: Tx, now: Int, w: p.Work) -> Result(Nil, Fault) {
   use <- bool.guard(w.due > now, Error(error.TooEarly))
-  let p.Work(id:, due:, message: p.Envelope(target, body), slot: held, ..) = w
+  let p.Work(id:, due:, message:, slot: held, depth:, ..) = w
+  let p.Envelope(target, body) = message
   use count <- result.try(
-    sql.count(tx, queries.take(_, id, due, target, body, slot(held), now)),
+    sql.count(tx, queries.take(_, id, due, target, body, slot(held), now, depth)),
   )
   case count {
     1 -> Ok(Nil)
@@ -534,14 +535,23 @@ pub fn outgoing(
   call: sql.Call,
   work: p.Work,
 ) -> Result(#(Int, Outgoing), Fault) {
-  let p.Work(id:, due:, message: p.Envelope(target, body), slot: held, ..) =
-    work
+  let p.Work(id:, due:, message:, slot: held, depth:, ..) = work
+  let p.Envelope(target, body) = message
   use tx, now, #(_, found) <- with_receipt(call, id)
   case found {
     Some(_) -> Ok(#(now, Delivered))
     None -> {
       use rows <- result.map(
-        sql.rows(tx, queries.eligible(_, id, due, target, body, slot(held), now)),
+        sql.rows(tx, queries.eligible(
+          _,
+          id,
+          due,
+          target,
+          body,
+          slot(held),
+          now,
+          depth,
+        )),
       )
       case rows {
         [] -> #(now, Gone)
