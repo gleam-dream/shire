@@ -187,7 +187,8 @@ conflicts, and more while fewer are: one step for each twelve clean attempts,
 of which a lost one takes back two. Turns that share no more than a page of an
 index lose less than that, and narrowing for them costs more than their
 conflicts. Turns that write one row lose half as soon as two run, and end up at
-one or two.
+one or two. Clean turns beside them, such as a worker's, keep a few places more
+open, which that row pays for ([measured](RESULTS.md#more-commands-than-a-context-serves)).
 
 256 callers may use or wait for one instance or context, each until its call's
 limit, and the next gets `Busy` at once. The worker has 256 of its own, and

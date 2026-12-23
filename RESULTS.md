@@ -286,7 +286,8 @@ or six runs, with the range of the p95; one pool and two ran by turns.
 | The same, new installation | the same pool | 1.2 / 7.8 (7.1–8.4) / 8.8 | 2,098 in the window |
 | | a pool of its own | 0.9 / 3.4 (1.7–3.9) / 5.6 | 2,162 in the window |
 
-None of these calls ended `Busy`. The flood lost 0.9% of its attempts to
+These runs are from before the change that the next section measures. None of
+these calls ended `Busy`. The flood lost 0.9% of its attempts to
 conflicts with IDs in order, and 0.2% with random ones.
 
 **Before the [number in the journal's key](DESIGN.md#folios-tables)** the first
@@ -305,6 +306,28 @@ and 5% with the old key, whose p95 was 1.6 ms (1.5–3.7).
 | --- | --- | ---: | ---: |
 | the same pool | 0.9 / 1.4 (1.3–1.5) / 1.9 | 0% | 2,410 |
 | a pool of its own | 11.9 / 238 (63–375) / 309 | 21% | 2,276 |
+
+### More commands than a context serves
+
+A second node offers commands at a fixed rate for 5 s, with a worker beside them
+whose items go to another context. The generator is no part of this repository.
+Before and since [places are kept while they bring more than they
+lose](DESIGN.md#admission-and-retries) and the worker has a queue of its own.
+Three pairs by turns, medians, at a load average of 12 to 34 that other programs
+made:
+
+| Keys of the rows, commands offered a second | Served a second | p95 of those, ms | Items of the worker a second | Places, on average |
+| --- | --- | --- | --- | --- |
+| Sorted by arrival, 2,000 | 807 → 1,038 | 504 → 387 | 3.1 → 186 | 1.2 → 15.6 |
+| Spread, 3,500 | 1,379 → 1,656 | 261 → 204 | 4.4 → 164 | 2.1 → 15.6 |
+| One row for all, 1,500 | 792 → 596 | 508 → 511 | 3.9 → 193 | 1.1 → 5.0 |
+
+What was not served got `Busy`, 95% of it within 21 ms. **Commands that all
+write one row are served more slowly now** when a worker runs beside them: its
+clean turns keep more places open than such a row can use. Without a worker, at
+3,000 a second, ten pairs gave 791 before and 718 since. The ratio of a pair was 0.98 in the median and between 0.58 and 1.44, but for one of 0.05 in
+which the machine stood still (load 52). In the five pairs at a load of 15 or less
+it was 0.82: expect to lose about a sixth.
 
 ### Beside one slow item
 
