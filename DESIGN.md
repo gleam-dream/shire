@@ -268,7 +268,7 @@ to the versions whose pool and connection it knows, and
 | `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also the item that carried the reply. |
 | `folio_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
 | `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
-| `folio_subscriptions` | One row for each subscriber of an event: its names, the listener's address, since when, and when it ended. |
+| `folio_subscriptions` | One row for each subscriber of an event: its name, the listener's address, since when, and when it ended. |
 | `folio_deployment` | One row: the identity in the IDs of work for an outlet and of events, and the name of a detached copy. |
 | `folio_formats` | The message formats of each workflow, and the revision they belong to. |
 
@@ -555,7 +555,7 @@ An event passes three transactions, and each does one thing:
    meets no other turn there. `event_check` reads its locks in `pg_locks`.
 2. **The copying**, by a worker, reads the subscriptions in the database and queues a
    copy for each that has not ended, in one transaction with the receipt that names
-   them. A copy's ID follows from the event's ID and the subscriber's first name.
+   them. A copy's ID follows from the event's ID and the subscriber's name.
 3. **The delivery** of each copy is that of a [link](#links), in a queue and a loop
    of its own.
 
@@ -589,8 +589,10 @@ that the call found. So a subscription that begins again waits for the open page
 no later page touches its copies. An ending is later than any before it, whatever the
 clock does, so its time names it.
 
-**A name is not an identity.** The first name of a subscriber stays in its queue and in the
-IDs. `event.rename` adds a name in front, and any of them finds the row.
+**A subscriber's name is its identity**, as an outlet's is. Its queue and the IDs of
+its copies follow from the name in the code, so they are the same again in a
+database that was restored from before the subscription. A name that could change
+would need a first one beside it, which only the lost row had.
 
 ## Time
 

@@ -40,7 +40,7 @@ pub fn main() -> Nil {
   }
   installed.execute(
     pool,
-    "INSERT INTO shop.folio_subscriptions SELECT 'order_placed', 'l' || i, ARRAY['l' || i], 'l' || i || '.hear', 0 FROM generate_series(1, "
+    "INSERT INTO shop.folio_subscriptions SELECT 'order_placed', 'l' || i, 'l' || i || '.hear', 0 FROM generate_series(1, "
       <> int.to_string(listeners)
       <> ") i",
   )

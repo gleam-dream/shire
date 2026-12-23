@@ -52,7 +52,7 @@ pub type Event(c) =
 ///
 /// Two events with one key are a mistake. While the first waits to be copied,
 /// the second fails its turn with `ReusedId`. After that its copying is
-/// quarantined as `invalid`. The same event again is no second one.
+/// quarantined as `reused id`. The same event again is no second one.
 pub fn declare(
   builder: Builder(r, mode),
   name: String,
@@ -74,10 +74,10 @@ pub fn announce(event: Event(c), command: c) -> Effect(by) {
 /// listener is recorded there and ends the delivery, whose receipt here says
 /// that it was refused, and not why.
 ///
-/// The name is the subscription's for ever, so it needs no change when the
-/// address gets another one. A new name for a listener that hears the event
+/// The name is the subscription's for ever, as an outlet's is: its queue and the
+/// IDs of its copies have it. Another name for a listener that hears the event
 /// already is refused with `Invalid`, because it would hear each event twice.
-/// `rename` goes on under it, and `subscribe_again` says that twice is meant.
+/// `subscribe_again` says that twice is meant.
 pub fn subscribe(
   event: Event(c),
   subscriber: String,
@@ -110,8 +110,6 @@ pub type Announced {
 pub type Subscriber {
   Subscriber(
     name: String,
-    /// Its names before `rename`, the last one first.
-    former: List(String),
     /// The listener's address when it began, `billing.bill`.
     listener: String,
     /// By the database's clock, like `ended`.
@@ -148,8 +146,7 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
       False -> of(runtime.Unserved(queue))
     }
     Subscriber(
-      name: subscription.name(one),
-      former: list.drop(one.names, 1),
+      name: one.subscriber,
       listener: one.listener,
       since: moment.timestamp(one.since),
       ended: option.map(one.ended, moment.timestamp),
@@ -165,7 +162,7 @@ pub fn overview(store: Store(Postgres)) -> Result(List(Announced), Fault) {
 /// waits, and is delivered by such a process: `discard` deletes it.
 /// `Obsolete` if there is none of this name, or it has ended.
 ///
-/// This, `resubscribe`, `rename` and `discard` need the right to `UPDATE`
+/// This, `resubscribe` and `discard` need the right to `UPDATE`
 /// `folio_subscriptions`, which is the operator's and not the application's.
 pub fn unsubscribe(
   store: Store(Postgres),
@@ -198,22 +195,6 @@ fn change(
   use one <- result.try(subscription.find(all, subscriber))
   use changed <- result.try(to(one, now))
   pg.resubscribe(tx, changed)
-}
-
-/// Go on under another name. Do it before the release that has the new name in
-/// its link. Processes with the old name go on serving it meanwhile. The queue
-/// and the IDs keep the first name, so nothing is delivered twice, and
-/// `runtime.send_again` finds what was delivered under any of them.
-pub fn rename(
-  store: Store(Postgres),
-  event: Event(c),
-  from old: String,
-  to new: String,
-) -> Result(Nil, Fault) {
-  use _ <- result.try(engine.subscriber_name(new))
-  use tx, _, all <- engine.subscribed(store, event)
-  use renamed <- result.try(subscription.rename(all, old, new))
-  pg.resubscribe(tx, renamed)
 }
 
 /// Delete the copies that wait for a subscriber that was ended, and give how

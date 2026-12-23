@@ -3,7 +3,6 @@
 
 import folio/error.{type Fault}
 import folio/internal/protocol as p
-import gleam/bool
 import gleam/int
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -12,20 +11,15 @@ import gleam/result
 pub type Subscription {
   Subscription(
     event: String,
-    /// The first name, for ever: its queue and the IDs of its copies have it.
+    /// The name in the code, for ever: its queue and the IDs of its copies have it.
+    /// So a sender that was restored from before the subscription makes the same IDs
+    /// again.
     subscriber: String,
-    /// Every name it has had, the present one first. A process of an older
-    /// release still finds it under a former one.
-    names: List(String),
     /// The address that it was made for, `billing.bill`.
     listener: String,
     since: Int,
     ended: Option(Int),
   )
-}
-
-pub fn name(subscription: Subscription) -> String {
-  list.first(subscription.names) |> result.unwrap(subscription.subscriber)
 }
 
 pub fn queue(subscription: Subscription) -> String {
@@ -36,7 +30,7 @@ pub fn find(
   event: List(Subscription),
   name: String,
 ) -> Result(Subscription, Fault) {
-  list.find(event, fn(one) { list.contains(one.names, name) })
+  list.find(event, fn(one) { one.subscriber == name })
   |> result.replace_error(error.Obsolete)
 }
 
@@ -71,38 +65,24 @@ pub fn begin(
   wish: Wish,
   now: Int,
 ) -> Result(#(Subscription, Bool), Fault) {
-  let known = find(event, wish.name)
   let other = fn(one: Subscription) {
-    one.listener == wish.listener
-    && !list.any(one.names, list.contains(wish.beside, _))
+    one.listener == wish.listener && !list.contains(wish.beside, one.subscriber)
   }
-  case known, list.find(event, other) {
-    // A former name is for processes of an older release, not for another.
-    Ok(one), _ if one.listener != wish.listener ->
-      case name(one) == wish.name {
-        True -> Ok(#(one, False))
-        False ->
-          refused(
-            wish,
-            "\""
-              <> wish.name
-              <> "\" is a former name of \""
-              <> name(one)
-              <> "\". Choose another",
-          )
-      }
+  case find(event, wish.name), list.find(event, other) {
     Ok(one), _ -> Ok(#(one, False))
     Error(_), Ok(one) ->
       refused(
         wish,
         wish.listener
           <> " hears it as \""
-          <> name(one)
-          <> "\", and would hear it twice. To go on under the new name, call `event.rename` first. If twice is meant, use `event.subscribe_again`",
+          <> one.subscriber
+          <> "\", and would hear it twice. Keep the name \""
+          <> one.subscriber
+          <> "\": it is for ever. If twice is meant, use `event.subscribe_again`",
       )
     Error(_), Error(Nil) -> {
       let Wish(event:, name:, listener:, ..) = wish
-      Ok(#(Subscription(event, name, [name], listener, now, None), True))
+      Ok(#(Subscription(event, name, listener, now, None), True))
     }
   }
 }
@@ -111,20 +91,4 @@ fn refused(wish: Wish, why: String) -> Result(a, Fault) {
   Error(error.Invalid(
     "subscription of \"" <> wish.name <> "\" to " <> wish.event <> ": " <> why,
   ))
-}
-
-/// It goes on under another name, and keeps its queue.
-pub fn rename(
-  event: List(Subscription),
-  from: String,
-  to: String,
-) -> Result(Subscription, Fault) {
-  use one <- result.try(find(event, from))
-  let taken = fn(other) { other != one && list.contains(other.names, to) }
-  use <- bool.guard(
-    list.any(event, taken),
-    Error(error.Invalid("the name \"" <> to <> "\" belongs to another")),
-  )
-  let former = list.filter(one.names, fn(name) { name != to })
-  Ok(Subscription(..one, names: [to, ..former]))
 }

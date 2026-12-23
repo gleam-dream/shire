@@ -242,7 +242,7 @@ pub type Session(mode) {
     // and a run whose writes are taken back.
     written: fn() -> Result(Int, Fault),
     trial: fn(fn() -> Result(Nil, Fault)) -> Result(Nil, Fault),
-    subscribers: fn(String) -> Result(List(Subscriber), Fault),
+    subscribers: fn(String) -> Result(List(String), Fault),
     now: Int,
     origin: String,
   )
@@ -250,11 +250,6 @@ pub type Session(mode) {
 
 pub const load_wrote =
   error.Port("load wrote, or locked rows without `port.locking`")
-
-/// `id` is the first name of the subscription, and `name` the present one.
-pub type Subscriber {
-  Subscriber(id: String, name: String)
-}
 
 pub type Attempt(mode) {
   Replay(Saved)

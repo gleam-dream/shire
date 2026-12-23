@@ -1,2 +1,2 @@
-INSERT INTO folio_subscriptions (event, subscriber, names, listener, since)
-VALUES ($1, $2, $3::text[], $4, $5)
+INSERT INTO folio_subscriptions (event, subscriber, listener, since)
+VALUES ($1, $2, $3, $4)

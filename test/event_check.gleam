@@ -60,7 +60,6 @@ const scenarios = [
   #("ended", ended),
   #("restarted", restarted),
   #("renamed", renamed),
-  #("twice", twice),
   #("keys", keys),
   #("unserved", unserved),
   #("away", away),
@@ -72,6 +71,7 @@ const scenarios = [
 ]
 
 const with_admin = [
+  #("twice", twice),
   #("slow", slow),
   #("clone", clone),
   #("older", older),
@@ -559,21 +559,9 @@ fn restarted(w: World) -> Nil {
   )
 }
 
-/// A new name keeps the queue and the IDs. Processes of both releases serve it,
-/// and what was delivered under the old name can be sent again under the new.
+/// The name in the code is the subscription's for good: another one for the same
+/// listener is refused, and the text says to keep it, also after its end.
 fn renamed(w: World) -> Nil {
-  let placed = w.selling.placed
-  let under = fn(name) {
-    linked(w, installed.open(w.selling.definition, w.pool), [#(name, "loyalty")])
-  }
-  let old = under("loyalty")
-  place(w, "a", 1)
-  let assert [] = work(old)
-  place(w, "b", 1)
-  let assert Ok([ticket]) = runtime.ready(old, 10)
-  let assert Ok(_) = runtime.deliver(old, ticket)
-  let assert Ok([waiting]) = runtime.ready(old, 10)
-  // A new name in the link alone is refused, and says what to do.
   let link = fn(name) {
     let assert Ok(#(_, there, other)) = list.key_find(w.listeners, "loyalty")
     runtime.link(
@@ -581,79 +569,37 @@ fn renamed(w: World) -> Nil {
       shop.heard_by(w.selling, name, there),
       to: other,
     )
-    |> result.replace(Nil)
   }
-  let assert Error(error.Invalid(why)) = link("rewards")
-  let assert True =
-    string.contains(why, "event.rename")
-    && string.contains(why, "event.subscribe_again")
-  let rename = fn(from, to) { event.rename(old, placed, from:, to:) }
-  let assert Ok(Nil) = rename("loyalty", "rewards")
-  let new = under("rewards")
-  let stale = under("loyalty")
-  // The old process goes on with the copy that it holds.
-  let assert Ok(_) = runtime.deliver(old, waiting)
-  place(w, "c", 1)
-  let assert Ok([ticket]) = runtime.ready(stale, 10)
-  let assert Ok(#(_, runtime.Recorded(_, Accepted("heard by rewards")))) =
-    runtime.deliver(stale, ticket)
-  let assert [] = work(new)
-  let assert #(["loyalty"], 0) = #(
-    seen(new, "rewards").former,
-    seen(new, "rewards").queued.pending,
-  )
-  let import_past = event.import_past(new, placed, _, shop.past(10))
-  let assert Ok(Imported(0, 3)) = import_past("rewards")
-  let assert Ok(Imported(0, 3)) = import_past("loyalty")
-  // The listener lost the first one, which has the old name in its queue.
-  installed.execute(pool_of(w, "loyalty"), "DELETE FROM loyalty.heard")
-  installed.execute(
-    pool_of(w, "loyalty"),
-    "DELETE FROM loyalty.folio_instances",
-  )
-  installed.execute(pool_of(w, "loyalty"), "DELETE FROM loyalty.folio_journal")
-  list.each(copies_of(w, "loyalty"), fn(id) {
-    let assert Ok(Nil) = runtime.send_again(new, id)
-  })
-  let assert [#("a", 1), #("b", 1), #("c", 1)] = heard(w, "loyalty")
-  // Names that would confuse two subscribers, and the way back.
-  let _ = process_with(w, ["billing"])
-  let assert Error(error.Invalid(_)) = rename("rewards", "billing")
-  let assert Error(error.Invalid(_)) = rename("billing", "loyalty")
-  let assert Error(error.Invalid(_)) = rename("rewards", "no name")
-  let assert Error(error.Obsolete) = rename("nobody", "else")
-  let assert Ok(Nil) = rename("rewards", "loyalty")
-  let assert ["rewards"] = seen(new, "loyalty").former
-  // A former name is not free for another listener.
-  let assert Ok(#(_, there, other)) = list.key_find(w.listeners, "shipping")
-  let assert Error(error.Invalid(why)) =
-    runtime.link(
-      installed.open(w.selling.definition, w.pool),
-      shop.heard_by(w.selling, "rewards", there),
-      to: other,
-    )
-    |> result.replace(Nil)
-  let assert True = string.contains(why, "a former name of")
+  let assert Ok(s) = link("loyalty")
+  place(w, "a", 1)
+  let assert [] = work(s)
+  let kept = fn() {
+    let assert Error(error.Invalid(why)) = link("rewards")
+    let assert True =
+      string.contains(why, "Keep the name \"loyalty\"")
+      && string.contains(why, "event.subscribe_again")
+      as why
+    let assert Ok([Announced(subscribers: [_], ..)]) = event.overview(s)
+    Nil
+  }
+  kept()
+  let assert Ok(Nil) = event.unsubscribe(s, w.selling.placed, "loyalty")
+  kept()
+  let assert Ok(Nil) = event.resubscribe(s, w.selling.placed, "loyalty")
+  let assert Ok(s) = link("loyalty")
+  place(w, "b", 1)
+  let assert [] = work(s)
+  let assert [#("a", 1), #("b", 1)] = heard(w, "loyalty")
   io.println(
-    "postgres: a renamed subscriber kept its queue, two releases served it under both names, and nothing came twice; a new name in the link alone was refused",
+    "postgres: a listener under another name was refused with the name to keep, also after its subscription had ended, and nothing came twice",
   )
 }
 
-/// The IDs of the receipts here of a subscriber's copies, by its first name.
-fn copies_of(w: World, first: String) -> List(String) {
-  rows(
-    w.pool,
-    "SELECT id, 0 FROM shop.folio_journal WHERE machine = 'order_placed/"
-      <> first
-      <> "' ORDER BY id",
-  )
-  |> list.map(fn(row) { row.0 })
-}
-
-/// A second name for one listener, when it is meant.
-fn twice(w: World) -> Nil {
+/// A second name for one listener, when it is meant. A sender that is restored
+/// from before it takes it up again, if the code still says that it is meant.
+fn twice(admin: Pool, w: World) -> Nil {
   let assert Ok(#(_, there, other)) = list.key_find(w.listeners, "loyalty")
-  let again = fn(name, beside) {
+  let again = fn(w, name, beside) {
     runtime.link(
       process_with(w, ["loyalty"]),
       event.subscribe_again(
@@ -666,18 +612,28 @@ fn twice(w: World) -> Nil {
       to: other,
     )
   }
-  let assert Error(error.Invalid(_)) = again("points", ["others"])
-  let assert Ok(s) = again("points", ["loyalty"])
+  let assert Error(error.Invalid(_)) = again(w, "points", ["others"])
+  let _ = process_with(w, ["loyalty"])
+  let backup = cloned(admin, "twice_shop", "twice_backup")
+  let assert Ok(s) = again(w, "points", ["loyalty"])
   // The next start finds it, however it is written.
-  let assert Ok(_) = again("points", [])
-  let assert Error(error.Invalid(_)) = again("third", ["loyalty"])
+  let assert Ok(_) = again(w, "points", [])
+  let assert Error(error.Invalid(_)) = again(w, "third", ["loyalty"])
   place(w, "a", 1)
   let assert [] = work(s)
   let assert [#("a", 2)] = heard(w, "loyalty")
   let assert Error(error.Mismatch("order_placed/loyalty")) =
-    again("loyalty", ["points"])
+    again(w, "loyalty", ["points"])
+  // The backup takes its place, and order `a` is placed again.
+  let store = installed.open(w.selling.definition, backup)
+  let w = World(..w, pool: backup, store:)
+  let assert Error(error.Invalid(_)) = again(w, "points", [])
+  let assert Ok(s) = again(w, "points", ["loyalty"])
+  place(w, "a", 1)
+  let assert [] = work(s)
+  let assert [#("a", 2)] = heard(w, "loyalty")
   io.println(
-    "postgres: a second name that is meant gave the listener each event twice, and a third one was refused",
+    "postgres: a second name that is meant gave the listener each event twice, also after a restore to before it, and a third one was refused",
   )
 }
 
@@ -1264,19 +1220,16 @@ fn granted(admin: Pool, w: World) -> Nil {
     [
       event.unsubscribe(s, placed, "billing"),
       event.resubscribe(s, placed, "billing"),
-      event.rename(s, placed, "billing", "invoices"),
     ]
   }
   let assert True = event.unsubscribe(s, placed, "billing") == Error(denied)
-  let assert True =
-    event.rename(s, placed, "billing", "invoices") == Error(denied)
   run("GRANT UPDATE ON shop.folio_subscriptions TO operator")
   let operator = opened("operator")
   let assert Ok(Nil) = event.unsubscribe(operator, placed, "billing")
   let assert Error(error.Storage("42501")) = event.discard(s, placed, "billing")
   let assert Ok(0) = event.discard(operator, placed, "billing")
   let assert Ok(Nil) = event.resubscribe(operator, placed, "billing")
-  let assert [Ok(Nil), Ok(Nil), Ok(Nil)] = changes(operator)
+  let assert [Ok(Nil), Ok(Nil)] = changes(operator)
   // An erasure waits for imports by a lock that needs `UPDATE` too.
   run(
     "GRANT DELETE ON shop.folio_journal, shop.folio_instances, shop.folio_obligations TO seller",
@@ -1286,7 +1239,7 @@ fn granted(admin: Pool, w: World) -> Nil {
     runtime.erase(s, about) |> result.replace(Nil) == Error(denied)
   let assert Ok(Erasure(0, [], [])) = runtime.erase(operator, about)
   io.println(
-    "postgres: the application's role subscribed, copied and imported with two rights on the subscriptions, and could not end, discard, rename or erase, which the operator's did",
+    "postgres: the application's role subscribed, copied and imported with two rights on the subscriptions, and could not end, discard or erase, which the operator's did",
   )
 }
 

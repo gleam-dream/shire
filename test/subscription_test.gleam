@@ -8,7 +8,6 @@ fn one() -> Subscription {
   Subscription(
     event: "placed",
     subscriber: "billing",
-    names: ["billing"],
     listener: "billing.bill",
     since: 100,
     ended: None,

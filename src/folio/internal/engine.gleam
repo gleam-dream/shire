@@ -2865,18 +2865,13 @@ const unheard = "unheard"
 /// The turn that copies an event. Its answer names who got a copy, and its
 /// trace keeps that too, so a replay copies for the same ones.
 fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
-  let names = codec.list(codec.pair(codec.text, codec.text))
-  let turn = fn(input: Input, heard: List(p.Subscriber)) {
-    use known <- result.map(checked(
-      names,
-      list.map(heard, fn(s) { #(s.id, s.name) }),
-      "subscribers",
-      ep.id,
-    ))
+  let names = codec.list(codec.text)
+  let turn = fn(input: Input, heard: List(String)) {
+    use known <- result.map(checked(names, heard, "subscribers", ep.id))
     let actions = {
       use one <- list.map(heard)
-      let message = p.Envelope(p.copies(ep.id.name, one.id), input.body)
-      let id = p.copied(input.id, one.id)
+      let message = p.Envelope(p.copies(ep.id.name, one), input.body)
+      let id = p.copied(input.id, one)
       p.Copy(p.Work(id, input.now, message, None, None, input.depth + 1))
     }
     let evidence = Some(ledger.Evidence(coding.format(names), known, "", None))
@@ -2884,7 +2879,7 @@ fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
       ledger.trace(input.revision, input.rules, "", evidence, actions, None)
     let told = case heard {
       [] -> unheard
-      _ -> "heard by " <> string.join(list.map(heard, fn(s) { s.name }), ", ")
+      _ -> "heard by " <> string.join(heard, ", ")
     }
     Turn(p.Yes(told), trace, actions, Some(0))
   }
@@ -2897,7 +2892,7 @@ fn copying(ep: Endpoint(c, Nil, Nil)) -> Member(mode) {
   let rerun = fn(input: Input, kept: ledger.Kept) {
     use <- bool.guard(kept.formats != coding.format(names), Ok(None))
     use heard <- result.try(decode(names, kept.state, "subscribers", ep.id))
-    turn(input, list.map(heard, fn(s) { p.Subscriber(s.0, s.1) }))
+    turn(input, heard)
     |> result.map(Some)
   }
   let describe = fn(saved: p.Saved) { #(describe(ep, saved).0, saved.detail) }
@@ -2937,7 +2932,7 @@ fn wished(
   subscription.Wish(event:, name:, listener:, beside:)
 }
 
-pub fn subscriber_name(name: String) -> Result(Nil, Fault) {
+fn subscriber_name(name: String) -> Result(Nil, Fault) {
   case valid_name(name) {
     True -> Ok(Nil)
     False -> Error(error.Invalid("subscriber \"" <> name <> "\""))

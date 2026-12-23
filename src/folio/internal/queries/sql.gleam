@@ -1292,7 +1292,7 @@ FROM unnest($1::text[], $2::text[]) AS r (id, reply) WHERE o.id = r.id
   |> pog.execute(db)
 }
 
-/// Write a changed subscription. `$5` holds when it ended, or nothing.
+/// Write a changed subscription. `$4` holds when it ended, or nothing.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -1301,22 +1301,20 @@ pub fn resubscribe(
   db: pog.Connection,
   event: String,
   subscriber: String,
-  arg_3: List(String),
-  arg_4: Int,
-  arg_5: List(Int),
+  arg_3: Int,
+  arg_4: List(Int),
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "-- Write a changed subscription. `$5` holds when it ended, or nothing.
-UPDATE folio_subscriptions SET names = $3::text[], since = $4, ended = ($5::bigint[])[1]
+  "-- Write a changed subscription. `$4` holds when it ended, or nothing.
+UPDATE folio_subscriptions SET since = $3, ended = ($4::bigint[])[1]
 WHERE event = $1 AND subscriber = $2
 "
   |> pog.query
   |> pog.parameter(pog.text(event))
   |> pog.parameter(pog.text(subscriber))
-  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
-  |> pog.parameter(pog.int(arg_4))
-  |> pog.parameter(pog.array(fn(value) { pog.int(value) }, arg_5))
+  |> pog.parameter(pog.int(arg_3))
+  |> pog.parameter(pog.array(fn(value) { pog.int(value) }, arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1439,21 +1437,19 @@ pub fn subscribe(
   db: pog.Connection,
   arg_1: String,
   arg_2: String,
-  arg_3: List(String),
-  arg_4: String,
-  arg_5: Int,
+  arg_3: String,
+  arg_4: Int,
 ) -> Result(pog.Returned(Nil), pog.QueryError) {
   let decoder = decode.map(decode.dynamic, fn(_) { Nil })
 
-  "INSERT INTO folio_subscriptions (event, subscriber, names, listener, since)
-VALUES ($1, $2, $3::text[], $4, $5)
+  "INSERT INTO folio_subscriptions (event, subscriber, listener, since)
+VALUES ($1, $2, $3, $4)
 "
   |> pog.query
   |> pog.parameter(pog.text(arg_1))
   |> pog.parameter(pog.text(arg_2))
-  |> pog.parameter(pog.array(fn(value) { pog.text(value) }, arg_3))
-  |> pog.parameter(pog.text(arg_4))
-  |> pog.parameter(pog.int(arg_5))
+  |> pog.parameter(pog.text(arg_3))
+  |> pog.parameter(pog.int(arg_4))
   |> pog.returning(decoder)
   |> pog.execute(db)
 }
@@ -1468,7 +1464,6 @@ pub type SubscriptionsRow {
   SubscriptionsRow(
     event: String,
     subscriber: String,
-    names: List(String),
     listener: String,
     since: Int,
     ended: Option(Int),
@@ -1488,21 +1483,19 @@ pub fn subscriptions(
   let decoder = {
     use event <- decode.field(0, decode.string)
     use subscriber <- decode.field(1, decode.string)
-    use names <- decode.field(2, decode.list(decode.string))
-    use listener <- decode.field(3, decode.string)
-    use since <- decode.field(4, decode.int)
-    use ended <- decode.field(5, decode.optional(decode.int))
+    use listener <- decode.field(2, decode.string)
+    use since <- decode.field(3, decode.int)
+    use ended <- decode.field(4, decode.optional(decode.int))
     decode.success(SubscriptionsRow(
       event:,
       subscriber:,
-      names:,
       listener:,
       since:,
       ended:,
     ))
   }
 
-  "SELECT event, subscriber, names, listener, since, ended FROM folio_subscriptions
+  "SELECT event, subscriber, listener, since, ended FROM folio_subscriptions
 WHERE event = ANY ($1::text[]) ORDER BY event, subscriber
 "
   |> pog.query

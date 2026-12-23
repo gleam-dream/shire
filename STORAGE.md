@@ -628,14 +628,14 @@ begins after that commit reaches the listener. So:
 3. Import the past, if the listener needs it.
 
 A second name for an address that hears the event already is refused at the start
-with `Invalid`, because it would hear everything twice. The refusal names the two
-ways on: `event.rename` if the name changed, and `event.subscribe_again` if one
-event means two commands to that listener.
+with `Invalid`, because it would hear everything twice. The refusal gives the name
+to keep. `event.subscribe_again` is for one event that means two commands to that
+listener.
 
-**The name is for ever.** To call it something else, let an operator run
-`event.rename(store, event, from:, to:)` before the release that has the new
-name. Nodes with either name then serve the same queue, and nothing is delivered
-twice.
+**The name is for ever**, as an outlet's is, also after the subscription has
+ended. Its queue and the IDs of its copies have it. So a sender that is
+[restored](OPERATIONS.md#a-sender-of-events) from before the subscription makes the
+same IDs again, and the listener knows them.
 
 #### The past of a new listener
 

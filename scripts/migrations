@@ -124,7 +124,7 @@ echo "First file: up, down and up on an empty database; a step is written once"
 kept="the schema holds Folio receipts, pending work or subscriptions"
 sql -c "INSERT INTO loans.folio_pending (id, due, machine, command, depth) VALUES ('p', 0, 'm', 'c', 0)"
 refuses "$kept" cigogne down
-sql -c "DELETE FROM loans.folio_pending" -c "INSERT INTO loans.folio_subscriptions VALUES ('e', 's', '{s}', 'c.a', 0)"
+sql -c "DELETE FROM loans.folio_pending" -c "INSERT INTO loans.folio_subscriptions VALUES ('e', 's', 'c.a', 0)"
 refuses "$kept" cigogne down
 sql -c "DELETE FROM loans.folio_subscriptions" -c "INSERT INTO loans.folio_erased VALUES ('d', now())"
 refuses "$kept" cigogne down

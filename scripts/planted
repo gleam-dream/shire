@@ -132,7 +132,6 @@ events() {
   without "a copy is queued once" past "$queries" 'WHERE j.shard = get_byte(sha256(decode(replace(n.id,' 'WHERE false AND j.shard = get_byte(sha256(decode(replace(n.id,'
   without "a second event under a used key is refused" keys "$postgres" '_ -> Error(error.ReusedId)' '_ -> Ok(0)'
   without "a listener has one name" renamed "$subscription" 'one.listener == wish.listener' 'False'
-  without "a former name still finds the subscription" renamed "$subscription" 'list.contains(one.names, name)' 'list.first(one.names) == Ok(name)'
   without "an ended subscription gets no copy" ended "$subscription" 'one.ended == None' 'True'
   without "an ended subscription gets no import" ended "$engine" 'use <- bool.guard(one.ended != None, Error(error.Obsolete))' ''
   without "a discard is for one ending" restarted "$engine" 'use <- bool.guard(found != Some(ending), Error(error.Obsolete))' ''

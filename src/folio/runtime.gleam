@@ -512,8 +512,7 @@ pub type Queue {
   /// Events that wait to be copied for their subscribers.
   Event(name: String)
   /// The copies of an event for a subscriber that this process has a link for.
-  /// `name` is the subscriber's first one, as in the queue's own name,
-  /// `order_placed/billing`. `event.overview` has the present name.
+  /// The queue's own name is `order_placed/billing`.
   Subscriber(event: String, name: String)
   /// Replies that another context has not fetched yet, by the name that
   /// `folio_reply:<context>:<deployment>:<outlet>` gives it.

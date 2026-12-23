@@ -231,7 +231,7 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 - `folio_subscriptions` belongs to contexts that declare [events](#subscribers).
   With `SELECT` the application's role copies events, and with `INSERT` it
   subscribes and imports. It cannot end a subscription. `event.unsubscribe`,
-  `resubscribe`, `rename` and `discard` need `UPDATE` there, and so does `runtime.erase` for
+  `resubscribe` and `discard` need `UPDATE` there, and so does `runtime.erase` for
   a context with events. Give that to the operator's role only.
 
 Only the application's workflows should write the tables that a decision reads.
@@ -837,9 +837,9 @@ first `runtime.link` that names a subscriber writes it, and no later start write
 there. **It ends only by hand.** STORAGE.md says how to
 [add](STORAGE.md#a-listener-more) and [remove](STORAGE.md#a-listener-less) one.
 
-`event.overview(store)` lists every event with its subscribers: the name and the
-former ones, the listener's address, `since`, `ended`, whether this process has the
-link, and what waits.
+`event.overview(store)` lists every event with its subscribers: the name, the
+listener's address, `since`, `ended`, whether this process has the link, and what
+waits.
 
 **A subscriber that no process serves** keeps its copies, and they add up. Folio
 does not guess when that is too long. `queued.untaken` is since when the next copy has
@@ -858,12 +858,11 @@ While nothing waits there is nothing to see from the queue. Then only
 | end a subscription | `event.unsubscribe` | `Obsolete` if it has ended |
 | delete what still waits for an ended one | `event.discard` | how many. `Invalid("subscriber")` if it has not ended, and `Obsolete` if it began again meanwhile |
 | begin it again, from now on | `event.resubscribe`, then `import_past` | |
-| give it another name | `event.rename`, **before** the release with the new name | |
-| send what it has lost once more | `runtime.send_again` with the ID of each copy | also for a copy made under an old name |
+| send what it has lost once more | `runtime.send_again` with the ID of each copy | |
 
 `import_past` does not help a listener that was restored to an older backup: for
 the sender these copies are delivered. Send them again by their receipts, in the
-sender's `folio_journal` under the `machine` `<event>/<first name>`.
+sender's `folio_journal` under the `machine` `<event>/<name>`.
 
 A copy waits as an outlet's item does, and is paused and resumed like one. An
 event that waits to be copied stands in the context's own work. If its copying is
@@ -1098,7 +1097,7 @@ ID that it had. Whoever still has it takes it for a repeat, so send again too
 many rather than too few.
 
 1. **What this context received.** For each context that sends here, list what
-   its outlet or subscription (`<event>/<first name>`) delivered from some minutes before
+   its outlet or subscription (`<event>/<name>`) delivered from some minutes before
    the backup **began** on, and call
    `send_again` **there** for each ID, with a store that has the link:
 
@@ -1132,6 +1131,22 @@ many rather than too few.
   request was decided again and came to another answer than the one that the
   asker already has. The two contexts disagree now, and a person has to decide
   which one to correct, with a new command.
+
+#### A sender of events
+
+A subscription that is younger than the backup is gone. The next `runtime.link`
+begins it again, from that moment on:
+
+- **Its copies have the IDs that they had**, because the ID follows from the event's
+  key and the subscriber's name. An event that is announced or imported again is a
+  repeat for a listener that had it.
+- **An event that the backup holds as copied** is not copied for it again. If the
+  listener has not had it, [import the past](STORAGE.md#the-past-of-a-new-listener).
+- **The code must have the name that it had.** While the subscription is there,
+  another name is refused. The restored database knows of none, takes a new name
+  for a new subscriber, and the listener has each event twice.
+- **`subscribe_again` must still stand in the code.** The restored database does not
+  know that twice was meant, and refuses a plain `subscribe` for the second name.
 
 ### A copy beside the original
 

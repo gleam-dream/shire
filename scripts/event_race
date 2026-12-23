@@ -28,7 +28,7 @@ if [[ "$RACE" == control ]]; then
     exit 1
   fi
   printf '%s\n' "${text/"$guard"/"fn(session: p.Session(mode)) {
-    let here = fn(one: p.Subscriber) { has_link(store, p.copies(message.target, one.id)) }
+    let here = fn(name) { has_link(store, p.copies(message.target, name)) }
     let subscribers = fn(event) { result.map(session.subscribers(event), list.filter(_, here)) }
     attempt(store.program, member, store.checked, dispatch, p.Session(..session, subscribers:))
   }"}" > "$tmp/tree/$engine"

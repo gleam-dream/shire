@@ -141,7 +141,6 @@ pub fn subscriptions(
   Subscription(
     event: row.event,
     subscriber: row.subscriber,
-    names: row.names,
     listener: row.listener,
     since: row.since,
     ended: row.ended,
@@ -149,16 +148,16 @@ pub fn subscriptions(
 }
 
 pub fn subscribe(tx: Tx, new: Subscription) -> Result(Nil, Fault) {
-  let Subscription(event:, subscriber:, names:, listener:, since:, ..) = new
-  sql.count(tx, queries.subscribe(_, event, subscriber, names, listener, since))
+  let Subscription(event:, subscriber:, listener:, since:, ..) = new
+  sql.count(tx, queries.subscribe(_, event, subscriber, listener, since))
   |> result.replace(Nil)
 }
 
 /// Write a subscription that was changed.
 pub fn resubscribe(tx: Tx, changed: Subscription) -> Result(Nil, Fault) {
-  let Subscription(event:, subscriber:, names:, since:, ended:, ..) = changed
+  let Subscription(event:, subscriber:, since:, ended:, ..) = changed
   let ended = option.values([ended])
-  sql.count(tx, queries.resubscribe(_, event, subscriber, names, since, ended))
+  sql.count(tx, queries.resubscribe(_, event, subscriber, since, ended))
   |> result.replace(Nil)
 }
 
@@ -374,8 +373,7 @@ pub fn transact(
       },
       subscribers: fn(event) {
         use all <- result.map(subscriptions(tx, [event]))
-        use one <- list.map(subscription.heard_by(all))
-        p.Subscriber(one.subscriber, subscription.name(one))
+        list.map(subscription.heard_by(all), fn(one) { one.subscriber })
       },
       now:,
       origin:,

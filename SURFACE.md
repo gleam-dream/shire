@@ -147,7 +147,7 @@ The rest takes both.
 | `subscribe`, `subscribe_again` | A `Link` that gives a listener its copies. The second allows a listener that hears the event already |
 | `import_past` → `Imported` | The past for one subscriber, from the application's tables |
 | `overview` → `Announced`, `Subscriber` | Who gets which event, since when, and how far behind |
-| `unsubscribe`, `resubscribe`, `rename`, `discard` | Operations, with the operator's rights |
+| `unsubscribe`, `resubscribe`, `discard` | Operations, with the operator's rights |
 
 The functions that ask a database take only a PostgreSQL store: in memory the
 links of a simulation are the subscriptions. An `Event` is not an `Outlet`, so the

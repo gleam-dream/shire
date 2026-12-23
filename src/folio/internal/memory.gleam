@@ -127,9 +127,7 @@ pub fn transact(
       trial: fn(run) { run() },
       subscribers: fn(event) {
         subscription.heard_by(subscriptions(state, event))
-        |> list.map(fn(one) {
-          p.Subscriber(one.subscriber, subscription.name(one))
-        })
+        |> list.map(fn(one) { one.subscriber })
         |> Ok
       },
       now:,
