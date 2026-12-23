@@ -305,7 +305,12 @@ fn ended(
   ending: telemetry.Ending,
 ) -> Nil {
   case ending, workflow {
-    telemetry.Accepted, "hold_commands" | telemetry.Repeated, "hold_commands" -> {
+    // `Refused` is inventory's answer, and the delivery is done. `Repeated` comes
+    // only if the other worker had the same item at that moment.
+    telemetry.Accepted, "hold_commands"
+    | telemetry.Refused, "hold_commands"
+    | telemetry.Repeated, "hold_commands"
+    -> {
       let receipts = receipts(w, id)
       let assert Some(_) = receipts.0
       same_receipts(id, receipts)
