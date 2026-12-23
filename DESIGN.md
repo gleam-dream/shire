@@ -299,10 +299,11 @@ schema is at: `folio_engine_1` and `folio_revision_<n>`.
 `runtime.open` compares the catalog of Folio's own tables with what this version
 expects: columns, types, defaults, collation, keys, indexes, the trigger,
 durability and row-level security. An extra index that is not unique is
-accepted. It then compares each workflow's formats with `folio_formats`, and
-records them if the revision is new. It does not look at the application's
-tables, or at pending work. `examples/src/catalog_checks.gleam` has a case for
-each difference.
+accepted. It does not see a `CHECK` constraint that somebody dropped, or a
+trigger that somebody added. It then compares each workflow's formats with
+`folio_formats`, and records them if the revision is new. It does not look at
+the application's tables, or at pending work.
+`examples/src/catalog_checks.gleam` has a case for each difference.
 
 The schema may hold functions and operators of the application, such as a
 trigger's. Folio's own statements do not resolve to them.
