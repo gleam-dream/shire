@@ -6,17 +6,6 @@
 
 import adversity_support as support
 import billing/sql
-import folio/codec.{type Codec}
-import folio/conformance.{type Step}
-import folio/context
-import folio/error
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
-}
-import folio/runtime
-import folio/schedule.{type Run, Submit}
-import folio/simulation.{type Simulation}
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/int
@@ -26,6 +15,17 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import installed
 import pog
+import shire/codec.{type Codec}
+import shire/conformance.{type Step}
+import shire/context
+import shire/error
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
+}
+import shire/runtime
+import shire/schedule.{type Run, Submit}
+import shire/simulation.{type Simulation}
+import shire/workflow.{type Address, Accept, Refuse}
 
 pub type Status {
   Open

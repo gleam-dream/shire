@@ -1,17 +1,17 @@
 # Ledger consumer: friction report
 
-A receivables ledger built only against Folio's public API. It is one context
+A receivables ledger built only against Shire's public API. It is one context
 rooted on the account ID, with three tables of its own (`accounts`,
 `invoices`, `payments`) and six workflows (`credit`, `invoice`, `payment`,
 `collection`, `reopen`, `closing`) that write overlapping rows.
 
 | File | Holds |
 | --- | --- |
-| `src/ledger/policy.gleam` | the domain types and the credit limit rule, `admit`; no Folio types |
+| `src/ledger/policy.gleam` | the domain types and the credit limit rule, `admit`; no Shire types |
 | `src/ledger.gleam` | the six workflows, written once for both backends |
 | `src/ledger/postgres.gleam`, `src/ledger/sql/` | the PostgreSQL ports and their queries |
 | `src/ledger/memory.gleam` | the memory ports, over a book per account |
-| `priv/migrations/` | Folio's tables, then the ledger's |
+| `priv/migrations/` | Shire's tables, then the ledger's |
 
 Run `./run.sh` (toolchain on PATH). It runs `src/ledger_memory.gleam`,
 `src/ledger_probes.gleam` (one reproduction for each finding marked *probe*)
@@ -23,10 +23,10 @@ disposable cluster.
 The account ID is the person's address, so it is in keys, commands, message IDs
 and bank references. `src/ledger_erasure.gleam` erases one of two accounts:
 `closing` deletes its rows, and `runtime.erase` with `ledger.about(account)`
-what Folio keeps. `about` decodes the command of each workflow with its codec;
+what Shire keeps. `about` decodes the command of each workflow with its codec;
 a workflow that is not listed is reported as `unread`.
 
-- Before, six tables name the person. After the first pass only `folio_pending`
+- Before, six tables name the person. After the first pass only `shire_pending`
   does, with the two deadlines not delivered yet, which the erasure lists.
   They are delivered, refused, and gone with the second pass.
 - `public.named` (`scripts/named.sql`) then finds the person in no table. A
@@ -42,7 +42,7 @@ a workflow that is not listed is reported as `unread`.
 ## The credit limit
 
 The rule is that an account's open total never exceeds its limit. It spans all
-invoices of an account, and Folio does not enforce it. Two things do:
+invoices of an account, and Shire does not enforce it. Two things do:
 
 - **The workflows.** The three that can break it load the account's `Standing`
   (the account and its open total) inside their own turn and decide from it:
@@ -64,7 +64,7 @@ invoices of an account, and Folio does not enforce it. Two things do:
 - A reopen is overtaken between its load and its save by another turn that
   commits: an issue, a limit cut, or a reopen of another invoice. Each fits
   alone. The reopen's first load sees a total of 100. PostgreSQL refuses that
-  attempt, Folio loads again, and the reopen is refused with `OverLimit`.
+  attempt, Shire loads again, and the reopen is refused with `OverLimit`.
 
 Without the migration:
 
@@ -105,7 +105,7 @@ controls run, and then exactly their seven accounts. With it, it finds nothing.
   identical submissions share one outcome. 8 racing payloads under one ID give
   1 acceptance and 7 `ReusedId`. One payment ID raced on two invoices commits
   one row and one `DuplicatePayment`, with no duplicate-key fault.
-- **Memory and PostgreSQL agree.** `folio/conformance` sends 67 commands and
+- **Memory and PostgreSQL agree.** `shire/conformance` sends 67 commands and
   deliveries to both, on checked stores. The receipts, with the state and facts
   each turn loaded, the accounts' whole books and the deadlines are equal after
   each. No step is an exception.
@@ -215,14 +215,14 @@ An invoice is now a Gleam type, a table, two Squirrel row types (`InvoiceRow`
 and `InvoicesRow`), a decoder for each, the arguments of `put_invoice`, and a
 codec. The codec exists only because `port.recorded` needs one for the state
 and the facts: about 45 lines for the replay of six workflows. A mapping
-could describe it once, and Folio leaves that to the application.
+could describe it once, and Shire leaves that to the application.
 
 ### 15. Unsafe: the arguments of a generated insert have no names
 
 Squirrel calls them `arg_1` to `arg_7`, and three in a row are integers.
 Exchanging the amount and the applied part of a payment compiled. `checked` did
 not see it, because `load` reads only whether the payment exists. A `CHECK` on
-the table stopped it. This is Squirrel's behaviour, not Folio's, but every
+the table stopped it. This is Squirrel's behaviour, not Shire's, but every
 `save` meets it. The comparison with the memory port now shows both sides, at
 the payment that is the first with two different amounts.
 

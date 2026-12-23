@@ -1,13 +1,13 @@
 # Status, and what 1.0 needs
 
-For the owner. **Folio is not ready for 1.0.** The evidence so far is local
+For the owner. **Shire is not ready for 1.0.** The evidence so far is local
 ([RESULTS.md](RESULTS.md)); no part has run in a real deployment.
 
 | Area | Works locally | Missing |
 | --- | --- | --- |
 | Contexts, workflows and ports | Yes | The open points in [PROPOSALS.md](PROPOSALS.md) and in the consumers' reports |
 | Transactions and concurrency | Yes. Nodes that are killed, cut off or replaced, clocks that differ, and a failover, [in containers of one machine](FAILURES.md#several-nodes) | The same on hosts of their own and over a real network |
-| Migrations and releases | Yes, up and down, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. An [upgrade of Folio's own tables](OPERATIONS.md#another-version-of-folio): there has been none. |
+| Migrations and releases | Yes, up and down, and old and new code in turns on one database | A release under real traffic. A release that raises the revision interrupts service. An [upgrade of Shire's own tables](OPERATIONS.md#another-version-of-shire): there has been none. |
 | Delivery and outlets | Yes | Several workers on several hosts under sustained load. Two deployments of one context that send to one receiver. |
 | Operations | Backlog, quarantine, resume, pruning, erasure, events, and a host that vanishes in a turn | Metrics and alerts in a real deployment |
 | Changed message formats | A new case at each release, and one other step for each codec, always with a new revision | A third form of a codec that is no list of cases |
@@ -21,7 +21,7 @@ nothing. Its Git bundle can differ in bytes between clones; compare its refs.
 
 A release is a tag `v<version>`, such as `v1.0.0`, on its commit in
 `production`. There is none yet. From the first one on, the gate compares every
-migration file that Folio writes with the one that the last release writes, and
+migration file that Shire writes with the one that the last release writes, and
 fails if one changed (`scripts/templates`).
 
 ## Before 1.0
@@ -30,10 +30,10 @@ In the code:
 
 1. Fix or accept the consumers' open findings.
 2. Choose a licence and a way to publish.
-3. Propose to `pg_types` the check of integer sizes that Folio installs in the
+3. Propose to `pg_types` the check of integer sizes that Shire installs in the
    driver. It holds for every `pog` pool on the node.
 4. Accept or change what is cheap to change only before a release: the journal's
-   [key](DESIGN.md#folios-tables), which costs a small turn about 5%, and the
+   [key](DESIGN.md#shires-tables), which costs a small turn about 5%, and the
    [digest of an erased ID](OPERATIONS.md#erasing-a-person), which a guess at the
    ID can confirm.
 
@@ -46,7 +46,7 @@ In a deployment:
 3. A release and a rollback under traffic.
 4. Several workers on several hosts, and operators who repair a quarantine.
 5. A restore with pending work at real size.
-6. Months of growth of `folio_journal` and `folio_instances`, and the cost of
+6. Months of growth of `shire_journal` and `shire_instances`, and the cost of
    pruning them and of an erasure.
 7. A pilot that shadows a real application with its external effects off, before
    it takes traffic.

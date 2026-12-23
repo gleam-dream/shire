@@ -3,11 +3,6 @@
 //// `scripts/planted` runs scenarios by name.
 
 import fan.{numbered}
-import folio/error.{Busy, Mismatch, Rejected, SchemaChanged}
-import folio/port.{type Postgres}
-import folio/runtime.{
-  type Queued, type Store, Accepted, Outlet, Own, Queued, Reply, Unserved,
-}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -22,6 +17,11 @@ import owing_check.{insist, stop, until}
 import pair
 import pog
 import reply_check.{allowed, database, refused}
+import shire/error.{Busy, Mismatch, Rejected, SchemaChanged}
+import shire/port.{type Postgres}
+import shire/runtime.{
+  type Queued, type Store, Accepted, Outlet, Own, Queued, Reply, Unserved,
+}
 
 type Pool =
   process.Name(pog.Message)
@@ -46,10 +46,10 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 fn working(store: Store(Postgres), work: fn() -> a) -> a {
@@ -88,14 +88,14 @@ fn received(pool: Pool, schema: String) -> Int {
     pool,
     "SELECT count(*) FROM "
       <> schema
-      <> ".folio_journal WHERE owner LIKE 'answer:%'",
+      <> ".shire_journal WHERE owner LIKE 'answer:%'",
   )
 }
 
 fn told(pool: Pool) -> Int {
   installed.number(
     pool,
-    "SELECT count(*) FROM hub.folio_journal WHERE owner LIKE 'told:%'",
+    "SELECT count(*) FROM hub.shire_journal WHERE owner LIKE 'told:%'",
   )
 }
 
@@ -209,7 +209,7 @@ fn damaged(admin: Pool) -> Nil {
     sender(admin, "damaged", pair.helper_in("two"))
   installed.new(one, "one", 1, [])
   installed.new(two, "two", 1, [
-    "ALTER TABLE two.folio_pending ADD COLUMN mistake text",
+    "ALTER TABLE two.shire_pending ADD COLUMN mistake text",
   ])
   let assert [_, second] = helpers
   let assert Error(SchemaChanged) = runtime.open(second.definition, two)
@@ -224,7 +224,7 @@ fn damaged(admin: Pool) -> Nil {
   let assert Queued(late: 1, paused: 0, reason:, ..) = queue(store, "two")
   let assert True = string.contains(reason, "schema changed") as reason
   let assert 0 = received(two, "two")
-  installed.execute(two, "ALTER TABLE two.folio_pending DROP COLUMN mistake")
+  installed.execute(two, "ALTER TABLE two.shire_pending DROP COLUMN mistake")
   until("the repaired listener", 1500, fn() { received(two, "two") == 1 })
   io.println(
     "postgres: a link to a schema that open refuses ran nothing there, said so, and delivered once it was repaired",
@@ -254,8 +254,8 @@ fn nodes(admin: Pool) -> Nil {
   let late =
     installed.number(
       pool,
-      "SELECT max(r.moment - s.moment)::bigint FROM hub.folio_journal s
-       JOIN hub.folio_journal r ON r.owner = 'told:' || split_part(s.owner, ':', 2)
+      "SELECT max(r.moment - s.moment)::bigint FROM hub.shire_journal s
+       JOIN hub.shire_journal r ON r.owner = 'told:' || split_part(s.owner, ':', 2)
        WHERE s.owner LIKE 'tell:%'",
     )
   io.println(
@@ -276,7 +276,7 @@ fn queued(admin: Pool) -> Nil {
     insist(all, "later", hub.later, #("in an hour", True))
   installed.execute(
     pool,
-    "UPDATE hub.folio_pending SET due = due + 3600000 WHERE machine = 'later'",
+    "UPDATE hub.shire_pending SET due = due + 3600000 WHERE machine = 'later'",
   )
   // The next release has no longer the last outlet, and never served it.
   let hub = fan.hub(["one", "two"])
@@ -285,8 +285,8 @@ fn queued(admin: Pool) -> Nil {
   let assert True = runtime.id(ticket) != ""
   installed.execute(
     pool,
-    "UPDATE hub.folio_pending SET paused = true, failures = 3, reason = 'no'
-     WHERE id = (SELECT max(id) FROM hub.folio_pending WHERE machine = 'two')",
+    "UPDATE hub.shire_pending SET paused = true, failures = 3, reason = 'no'
+     WHERE id = (SELECT max(id) FROM hub.shire_pending WHERE machine = 'two')",
   )
   let assert Ok([
     Queued(
@@ -323,7 +323,7 @@ fn queued(admin: Pool) -> Nil {
     insist(w.cases, "yes", w.office.cases, owing.Approve("a"))
   let assert Ok([Queued(Own, pending: 0, ..), Queued(Reply(to), pending: 1, ..)]) =
     runtime.queues(w.cases)
-  let assert True = string.starts_with(to, "folio_reply:desk:")
+  let assert True = string.starts_with(to, "shire_reply:desk:")
   io.println(
     "postgres: the queues told the own work, two outlets, one that this release does not have and a reply apart",
   )
@@ -401,14 +401,14 @@ fn resumed(admin: Pool) -> Nil {
   tell(hub, bare, numbered("yes", 1210))
   installed.execute(
     pool,
-    "UPDATE hub.folio_pending SET paused = true, failures = 3,
+    "UPDATE hub.shire_pending SET paused = true, failures = 3,
        reason = CASE WHEN n <= 1200 THEN 'rejected broken' WHEN n <= 1205 THEN 'rejected broken too' ELSE 'copied' END
-     FROM (SELECT id AS numbered, row_number() OVER (ORDER BY id) AS n FROM hub.folio_pending) o WHERE id = numbered",
+     FROM (SELECT id AS numbered, row_number() OVER (ORDER BY id) AS n FROM hub.shire_pending) o WHERE id = numbered",
   )
   let paused = fn() {
     installed.number(
       pool,
-      "SELECT count(*) FROM hub.folio_pending WHERE paused",
+      "SELECT count(*) FROM hub.shire_pending WHERE paused",
     )
   }
   working(broken, fn() {

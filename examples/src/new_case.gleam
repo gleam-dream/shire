@@ -4,12 +4,6 @@
 //// system arrive in the form they were written in.
 
 import check
-import folio/codec.{type Codec}
-import folio/context
-import folio/error.{type Fault}
-import folio/port.{type Postgres}
-import folio/runtime.{type Outcome, type Store, Accepted, Refused}
-import folio/workflow.{type Address}
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -19,6 +13,12 @@ import gleam/time/duration
 import gleam/time/timestamp
 import pog
 import releases
+import shire/codec.{type Codec}
+import shire/context
+import shire/error.{type Fault}
+import shire/port.{type Postgres}
+import shire/runtime.{type Outcome, type Store, Accepted, Refused}
+import shire/workflow.{type Address}
 
 type Command {
   Submit(claim: String, amount: Int)

@@ -8,8 +8,6 @@
 
 import adversity_support as s
 import check
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -20,6 +18,8 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/runtime
+import shire/telemetry
 
 fn submit_batch(db, start, prefix: String, n: Int) -> List(String) {
   s.repeat(n, fn(i) {
@@ -115,7 +115,7 @@ pub fn main() -> Nil {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM reminders.folio_journal WHERE machine='reminder'",
+      "SELECT count(*) FROM reminders.shire_journal WHERE machine='reminder'",
     )
       == 120,
     "one delivery receipt per item",

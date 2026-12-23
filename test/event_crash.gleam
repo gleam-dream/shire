@@ -2,8 +2,6 @@
 //// and its delivery. A trigger holds it at the point, and `kill -9` ends it
 //// there. A second program then does the rest. `scripts/check` runs it.
 
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted}
 import gate.{killed}
 import gleam/dynamic/decode as d
 import gleam/erlang/process.{type Name}
@@ -15,12 +13,14 @@ import gleam/time/duration
 import installed
 import owing_check.{insist, until}
 import pog
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted}
 import shop.{type Shop, Order}
 
 type Pool =
   Name(pog.Message)
 
-@external(erlang, "folio_test_ffi", "env")
+@external(erlang, "shire_test_ffi", "env")
 fn env(name: String) -> String
 
 const names = ["billing", "shipping"]
@@ -42,9 +42,9 @@ type Point {
 fn points() -> List(Point) {
   let event = "order_placed"
   let copies = ["order_placed/billing", "order_placed/shipping"]
-  let pending = fn(queue) { [#("shop.folio_pending", queue)] }
-  let hears = list.map(names, fn(name) { #(name <> ".folio_journal", "hear") })
-  let receipts = list.map(copies, fn(copy) { #("shop.folio_journal", copy) })
+  let pending = fn(queue) { [#("shop.shire_pending", queue)] }
+  let hears = list.map(names, fn(name) { #(name <> ".shire_journal", "hear") })
+  let receipts = list.map(copies, fn(copy) { #("shop.shire_journal", copy) })
   [
     Point("turn", "in the announcing turn", pending(event), 0, [], 0),
     Point(
@@ -82,7 +82,7 @@ pub fn main() -> Nil {
   crashed(admin, point)
 }
 
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
 fn crashed(admin: Pool, point: Point) -> Nil {
@@ -125,7 +125,7 @@ fn crashed(admin: Pool, point: Point) -> Nil {
 
 fn waits(pool: Pool) -> List(String) {
   let assert Ok(pog.Returned(_, rows)) =
-    pog.query("SELECT machine FROM shop.folio_pending ORDER BY machine")
+    pog.query("SELECT machine FROM shop.shire_pending ORDER BY machine")
     |> pog.returning(d.at([0], d.string))
     |> pog.execute(pog.named_connection(pool))
   rows
@@ -157,7 +157,7 @@ fn program(pool: Pool) -> #(Shop(Postgres), Store(Postgres)) {
 /// The program that is killed.
 pub fn child() -> Nil {
   let pool =
-    installed.connect(env("FOLIO_DATABASE"), fn(config) {
+    installed.connect(env("SHIRE_DATABASE"), fn(config) {
       config
       |> pog.pool_size(8)
       |> pog.connection_parameter("application_name", "child")

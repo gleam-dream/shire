@@ -1,6 +1,6 @@
 //// Two BEAM VMs submit the same message IDs at the same moment.
 ////
-//// Run as FOLIO_ROLE=setup, then a and b concurrently, then verify. A
+//// Run as SHIRE_ROLE=setup, then a and b concurrently, then verify. A
 //// database barrier releases both VMs together. For every ID:
 //// - same payload: both VMs must get the identical original outcome;
 //// - different destination instance (split) or different amount on the
@@ -11,8 +11,6 @@ import adversity_capacity as capacity
 import adversity_support as s
 import bank
 import check
-import folio/error
-import folio/runtime
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -22,6 +20,8 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/error
+import shire/runtime
 
 const ids = 48
 
@@ -217,7 +217,7 @@ fn verify(pool) -> Nil {
   s.check(balance("sink") == kinds("move"), "sink holds the winning moves")
   // The journal recorded the winning payload, once per ID.
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM bank.folio_journal") == 4 * ids,
+    s.scalar(admin, "SELECT count(*) FROM bank.shire_journal") == 4 * ids,
     "one receipt per ID",
   )
   // One capacity shared by guests booking from both VMs.
@@ -284,12 +284,12 @@ fn verify(pool) -> Nil {
 
 pub fn main() -> Nil {
   let pool = check.connect()
-  case s.env("FOLIO_ROLE") {
+  case s.env("SHIRE_ROLE") {
     "setup" -> setup(pool)
     "a" -> contend(pool, "a")
     "b" -> contend(pool, "b")
     "verify" -> verify(pool)
-    _ -> panic as "run via scripts/check with FOLIO_ROLE"
+    _ -> panic as "run via scripts/check with SHIRE_ROLE"
   }
-  s.report("Adversity twin " <> s.env("FOLIO_ROLE"))
+  s.report("Adversity twin " <> s.env("SHIRE_ROLE"))
 }

@@ -34,13 +34,13 @@ Each gap has a sign that would bring the work back.
 | A changed rule is found only for a recorded port, and a changed `load`, or a false reason under which old code still runs, not at all | An old writer in production that the rehearsal let through | Run the new `load` beside the old one on the same rows |
 | Service pauses at each new revision | A consumer that cannot accept it | Let a definition serve two revisions |
 | Cigogne gives 5 s to a whole batch | A migration that cannot be split | Ask Cigogne for a setting |
-| Folio does not notice that a database was copied | One copy that sent its original's messages | Keep where the database runs, and refuse to send from another place until somebody says why it moved |
+| Shire does not notice that a database was copied | One copy that sent its original's messages | Keep where the database runs, and refuse to send from another place until somebody says why it moved |
 | The reply to a request and the end of the request are two transactions | A consumer whose load the extra commit limits | Commit both in one, where the contexts share a database |
 | An erasure reads every receipt | A journal whose pass takes longer than an operator can wait, or erasures every hour | Let `about` name instances, and find their receipts by an index |
-| No call discards an item that nobody will repair | Operators who delete rows of `folio_pending` by hand every week | A call that deletes a paused item and leaves a receipt |
+| No call discards an item that nobody will repair | Operators who delete rows of `shire_pending` by hand every week | A call that deletes a paused item and leaves a receipt |
 | A worker's look for replies reads past the other context's due backlog | Looks that take longer than the poll, beside a backlog of many hundred thousand | An index of the replies alone |
 | An instance has one deadline of each declared name, so it cannot have a number of them that only its data knows | An instance whose parts each need a deadline and cannot be instances of their own | A declared family of deadlines, armed with a part in a codec of its own |
 | Only the messages of one turn can keep an order | A consumer that reads another context's changes one after another | Streams with a number, which their receiver checks |
 | A circle through a receiver written by hand is not found | One that ran without an end | Hand the receiver how many turns led to a message, and let `submit` take it |
 | A poll looks up each due message that waits for another | A queue where tens of thousands wait behind paused ones | Keep on the row that it waits |
-| A server's clock can step back, and Folio does not compare a turn's time with the instance's previous one | A rule broken by time running backwards | Keep the last time on the instance and refuse an earlier one |
+| A server's clock can step back, and Shire does not compare a turn's time with the instance's previous one | A rule broken by time running backwards | Keep the last time on the instance and refuse an earlier one |

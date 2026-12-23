@@ -1,15 +1,9 @@
 //// A context's schema that holds functions and operators, run by
 //// `postgres_check`: a trigger function of the application's own, and
-//// look-alikes of everything Folio's statements could call. PostgreSQL finds
+//// look-alikes of everything Shire's statements could call. PostgreSQL finds
 //// a call with exact argument types in `pg_catalog` first. One without them
 //// may choose a look-alike, and every look-alike fails.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Port, type Postgres}
-import folio/runtime.{Accepted}
-import folio/workflow
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -23,6 +17,12 @@ import gleam/time/duration
 import gleam/time/timestamp
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Port, type Postgres}
+import shire/runtime.{Accepted}
+import shire/workflow
 
 const tables = [
   "CREATE TABLE crowded.notes (
@@ -33,7 +33,7 @@ const tables = [
     FOR EACH ROW EXECUTE FUNCTION crowded.touch()",
 ]
 
-/// The types an argument of Folio's calls could have or be cast to.
+/// The types an argument of Shire's calls could have or be cast to.
 const types = [
   "smallint", "integer", "bigint", "numeric", "real", "double precision", "text",
   "varchar", "name", "bpchar", "\"char\"", "boolean", "oid", "regclass", "json",
@@ -115,7 +115,7 @@ fn notes() -> Port(Postgres, String, Int, Nil, Int) {
 }
 
 /// Misuses the connection of a query to leave the turn's transaction for one of
-/// its own in the same schema, so that Folio must ask whether the turn is over.
+/// its own in the same schema, so that Shire must ask whether the turn is over.
 fn leaver() -> Port(Postgres, String, Nil, Nil, Int) {
   port.postgres(load: fn(_, _) { Ok(#(Nil, Nil)) }, save: fn(db, _) {
     port.rows(db, fn(raw) {
@@ -159,7 +159,7 @@ fn large(
 ) -> Nil {
   installed.execute(
     one,
-    "INSERT INTO crowded.folio_journal
+    "INSERT INTO crowded.shire_journal
         (id, owner, machine, command, moment, result, detail, trace, recorded_at)
       SELECT 'input:m' || n, 'o', 'write', 'a', 0, 'ok', '1',
         '{\"v\":1,\"revision\":1}', now() - n * interval '1 second'
@@ -167,15 +167,15 @@ fn large(
   )
   installed.execute(
     one,
-    "INSERT INTO crowded.folio_pending (id, due, machine, command, depth)
+    "INSERT INTO crowded.shire_pending (id, due, machine, command, depth)
       SELECT 'work:' || n, 9000000000000000, 'ring', 'a', 0
       FROM generate_series(1, 20000) AS n",
   )
-  installed.execute(one, "ANALYZE crowded.folio_journal, crowded.folio_pending")
-  let before = #(scans(one, "folio_journal"), scans(one, "folio_pending"))
+  installed.execute(one, "ANALYZE crowded.shire_journal, crowded.shire_pending")
+  let before = #(scans(one, "shire_journal"), scans(one, "shire_pending"))
   let assert Ok(runtime.Comparison([], 0)) =
     runtime.compare(definition, one, turns: 1000)
-  let after = #(scans(one, "folio_journal"), scans(one, "folio_pending"))
+  let after = #(scans(one, "shire_journal"), scans(one, "shire_pending"))
   let assert True =
     after.0.0 == before.0.0
     && after.0.1 - before.0.1 == 1000
@@ -188,7 +188,7 @@ fn large(
   )
 }
 
-@external(erlang, "folio_ffi", "clock")
+@external(erlang, "shire_ffi", "clock")
 fn clock() -> Int
 
 /// Each step of a comparison has the limit of a call, and the whole has none:
@@ -205,7 +205,7 @@ fn bounded(
   }
   installed.execute(
     pool,
-    "UPDATE crowded.folio_pending SET command = 'slow'
+    "UPDATE crowded.shire_pending SET command = 'slow'
       WHERE id IN (SELECT 'work:' || n FROM generate_series(1, 5000) AS n)",
   )
   let assert #(Ok(runtime.Comparison([], _)), whole) = timed()
@@ -213,7 +213,7 @@ fn bounded(
   // The driver gives this up after 5 s, and the server goes on with it.
   process.spawn_unlinked(fn() {
     pog.query(
-      "DO $$ BEGIN LOCK TABLE crowded.folio_pending; PERFORM pg_sleep(60); END $$",
+      "DO $$ BEGIN LOCK TABLE crowded.shire_pending; PERFORM pg_sleep(60); END $$",
     )
     |> pog.execute(pog.named_connection(pool))
   })
@@ -223,7 +223,7 @@ fn bounded(
   installed.execute(
     pool,
     "SELECT pg_terminate_backend(pid) FROM pg_stat_activity
-      WHERE query LIKE 'DO %folio_pending%' AND pid <> pg_backend_pid()",
+      WHERE query LIKE 'DO %shire_pending%' AND pid <> pg_backend_pid()",
   )
   io.println(
     "postgres: a comparison of slow items took "
@@ -374,7 +374,7 @@ pub fn run(
     case
       installed.number(
         pool,
-        "SELECT count(*) FROM crowded.folio_pending WHERE available > due",
+        "SELECT count(*) FROM crowded.shire_pending WHERE available > due",
       )
     {
       2 -> Ok(Nil)
@@ -411,7 +411,7 @@ pub fn run(
   process.sleep(2)
   let assert Ok(6) = runtime.prune_traces(s, duration.milliseconds(1), 100)
   io.println(
-    "postgres: every call ran in a schema with a trigger function and look-alikes of the functions and operators Folio uses",
+    "postgres: every call ran in a schema with a trigger function and look-alikes of the functions and operators Shire uses",
   )
   large(configured(pog.pool_size(_, 1)), definition)
   bounded(pool, definition)

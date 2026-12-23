@@ -1,16 +1,11 @@
 //// PostgreSQL for the checks: a pool on the disposable cluster, and a
 //// context's tables as its migration files make them.
 ////
-//// Folio's own package has no Cigogne. The checks apply the text that
-//// `folio/migration` writes themselves, as Cigogne does: one statement at a
+//// Shire's own package has no Cigogne. The checks apply the text that
+//// `shire/migration` writes themselves, as Cigogne does: one statement at a
 //// time, in one transaction. `scripts/migrations` runs the files through the
 //// real tool.
 
-import folio/context
-import folio/migration
-import folio/port
-import folio/runtime
-import folio/telemetry
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -18,8 +13,13 @@ import gleam/list
 import gleam/otp/actor
 import gleam/string
 import pog
+import shire/context
+import shire/migration
+import shire/port
+import shire/runtime
+import shire/telemetry
 
-@external(erlang, "folio_test_ffi", "socket")
+@external(erlang, "shire_test_ffi", "socket")
 fn socket() -> String
 
 pub fn connect(
@@ -36,11 +36,11 @@ pub fn connect_at(
   configure: fn(pog.Config) -> pog.Config,
 ) -> process.Name(pog.Message) {
   let assert True = socket() != ""
-  let name = process.new_name("folio_tests")
+  let name = process.new_name("shire_tests")
   let config =
     pog.default_config(name)
     |> pog.host(socket() <> folder)
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.database(database)
     |> pog.port(5432)
     |> configure

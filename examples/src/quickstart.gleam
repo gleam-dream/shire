@@ -1,13 +1,13 @@
 //// The smallest context: one workflow in memory, over a map of the
 //// application's own.
 
-import folio/codec
-import folio/context
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/dict.{type Dict}
 import gleam/result
+import shire/codec
+import shire/context
+import shire/port
+import shire/runtime
+import shire/workflow
 
 pub fn main() -> Nil {
   let ctx = context.rooted("warehouse", codec.text)

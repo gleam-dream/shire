@@ -6,18 +6,18 @@
 
 import adversity_support as s
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/time/duration
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port
+import shire/runtime
+import shire/workflow
 
 @external(erlang, "delivery_faults_ffi", "setup")
 fn setup() -> Nil
@@ -104,7 +104,7 @@ pub fn main() {
   let assert 2 =
     s.scalar(
       pog.named_connection(pool),
-      "SELECT count(*) FROM delivery_faults.folio_pending,
+      "SELECT count(*) FROM delivery_faults.shire_pending,
         (SELECT extract(epoch FROM clock_timestamp()) * 1000 AS now) AS clock
       WHERE NOT paused AND available <= now + greatest((now - due) / 4, 100)",
     )

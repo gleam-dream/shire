@@ -2,15 +2,6 @@
 //// when the turn runs again, what is undone and what is recorded, and what
 //// stays a fault. `constraint_test` has the same scenario in memory.
 
-import folio/conformance.{call, deliver, only_postgres, side}
-import folio/error.{Constraint}
-import folio/internal/meter
-import folio/internal/protocol as p
-import folio/internal/sql
-import folio/link
-import folio/port.{type Memory, type Postgres}
-import folio/runtime.{type Store, Accepted, Recorded, Refused}
-import folio/telemetry.{Called, RefusedBy}
 import gleam/dict
 import gleam/dynamic/decode as d
 import gleam/erlang/process
@@ -24,8 +15,17 @@ import installed
 import pair
 import pog
 import rooms.{type House, type Rooms, type TakePort, both, use_named}
+import shire/conformance.{call, deliver, only_postgres, side}
+import shire/error.{Constraint}
+import shire/internal/meter
+import shire/internal/protocol as p
+import shire/internal/sql
+import shire/link
+import shire/port.{type Memory, type Postgres}
+import shire/runtime.{type Store, Accepted, Recorded, Refused}
+import shire/telemetry.{Called, RefusedBy}
 
-@external(erlang, "folio_test_ffi", "count")
+@external(erlang, "shire_test_ffi", "count")
 fn count(key: String) -> Int
 
 type Pool =
@@ -88,7 +88,7 @@ fn left(pool: Pool) -> #(Int, Int, #(Int, Int, Int)) {
   #(
     rows("seats"),
     n("sum(taken)::integer FROM hotel.rooms"),
-    #(rows("folio_journal"), rows("folio_instances"), rows("folio_pending")),
+    #(rows("shire_journal"), rows("shire_instances"), rows("shire_pending")),
   )
 }
 
@@ -525,7 +525,7 @@ fn linked(pool: Pool, named: List(rooms.Named)) {
 fn over_links(pool: Pool) -> Nil {
   installed.execute(
     pool,
-    "TRUNCATE asker.folio_journal, asker.folio_instances, asker.folio_pending, asker.folio_links",
+    "TRUNCATE asker.shire_journal, asker.shire_instances, asker.shire_pending, asker.shire_links",
   )
   let #(app, s) = opened(pool, rooms.postgres())
   let assert Ok(#(_, Accepted(1))) =
@@ -543,7 +543,7 @@ fn over_links(pool: Pool) -> Nil {
     let assert Ok(#(_, Recorded(_, Refused("")))) =
       runtime.deliver(here, ticket)
     let assert Ok([]) = runtime.ready(here, 10)
-    let id = "folio:asker:" <> runtime.id(ticket)
+    let id = "shire:asker:" <> runtime.id(ticket)
     let assert Ok(Some(audit)) = runtime.audit(there, id)
     let assert Refused("full of 1") = audit.recorded.outcome
   })
@@ -551,7 +551,7 @@ fn over_links(pool: Pool) -> Nil {
   let assert 1 =
     installed.number(
       pool,
-      "SELECT count(*) FROM asker.folio_journal WHERE machine = 'told'",
+      "SELECT count(*) FROM asker.shire_journal WHERE machine = 'told'",
     )
   Nil
 }

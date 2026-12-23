@@ -2,12 +2,6 @@
 //// the outlet's removal, which STORAGE.md quotes. `scripts/check` runs it.
 
 import fan.{numbered}
-import folio/codec
-import folio/context
-import folio/link
-import folio/port.{type Port, type Postgres}
-import folio/runtime.{type Store, Accepted, Outlet, Own, Queued}
-import folio/workflow.{type Address, type Outlet}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/io
@@ -20,6 +14,12 @@ import installed
 import owing_check.{insist, stop, until}
 import pog
 import reply_check.{database}
+import shire/codec
+import shire/context
+import shire/link
+import shire/port.{type Port, type Postgres}
+import shire/runtime.{type Store, Accepted, Outlet, Own, Queued}
+import shire/workflow.{type Address, type Outlet}
 
 type Pool =
   process.Name(pog.Message)
@@ -279,7 +279,7 @@ pub fn main() -> Nil {
   )
   // The past went only to the listener that lacked it.
   let assert 260 =
-    installed.number(pool, "SELECT count(*) FROM stock.folio_journal")
+    installed.number(pool, "SELECT count(*) FROM stock.shire_journal")
 
   // Nothing new goes to `stock`, then what waits is delivered, and the release
   // after that does not have it.

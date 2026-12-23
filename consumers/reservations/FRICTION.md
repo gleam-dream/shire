@@ -1,6 +1,6 @@
 # Reservations consumer: friction report
 
-Two bounded contexts built only against Folio's public API, each with its
+Two bounded contexts built only against Shire's public API, each with its
 own definition, schema, tables, migrations, queries, pool and store. Each
 runs in a database of its own, and they talk only through messages.
 
@@ -40,7 +40,7 @@ Then no table of either database holds the name. A repeated order, a repeated
 delivery and a hold request sent again answer `Erased`, and the other customer's
 order and its stock are as they were.
 
-- **Friction.** Only the application knows that a hold ID names a person. Folio
+- **Friction.** Only the application knows that a hold ID names a person. Shire
   cannot tell orders which other contexts have something of a customer.
 
 ## What held (evidence)
@@ -57,7 +57,7 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   concurrent confirmations, cancellations, new holds and stock changes ends
   with stock of 45 or 50 ≥ confirmed + held, while 40 runs of the audit query find
   the counter equal to the sum of the holds. The same test fails when the
-  protection is taken away: with Folio's turns at `READ COMMITTED` it stops
+  protection is taken away: with Shire's turns at `READ COMMITTED` it stops
   at `Constraint("skus_not_oversold")`, and without that `CHECK` as well it
   counts 52 units placed out of 40.
 - **Confirm racing expiry has exactly one winner.** Of 30 confirmations ten
@@ -91,7 +91,7 @@ failures in the server log, 0 deadlocks, 0 duplicate-key errors.
   forgets its confirmed lines when it fails, by 21 of 100 seeds, and one that
   leaves a late grant to expire, by 42. The rule reads only what orders holds.
 - **Two ports, one behaviour.** `src/reservations/scenario.gleam` holds one
-  list of commands for each context, and `folio/conformance` compares the two
+  list of commands for each context, and `shire/conformance` compares the two
   stores after each: receipts, tables and queued work.
 - **The audit finds a breach.** After the run, a write past the counter
   makes `audit.sql` name the SKU, its counter and its sum.
@@ -164,7 +164,7 @@ holds in two queries, and they now agree with each other.
 
 ### W7. Awkward: two contexts of one project in two databases
 
-`folio/migration` writes every context's files into `priv/migrations`, and
+`shire/migration` writes every context's files into `priv/migrations`, and
 Cigogne applies a whole folder. A project whose contexts live in different
 databases gets every schema in each. `--migration-folder` exists, but then
 the files must be moved by hand, and Squirrel needs one database with all of
@@ -196,7 +196,7 @@ played the transport by hand and wrote out each message that `react` should have
 published. Compensation, lost acknowledgements and late messages were proven only
 on PostgreSQL, with real waits.
 
-`bridge` is now one link, and `folio/simulation` runs it between the two
+`bridge` is now one link, and `shire/simulation` runs it between the two
 memory stores. What that changed here:
 
 - A schedule is data. "A hold lapses between the two confirmations" is seven
@@ -217,7 +217,7 @@ outlet therefore submitted twice, translated between the two, and made up the
 reply's ID.
 
 `link.request` does this now: `bridge` only says which reply each answer or
-refusal is, and Folio makes the ID and repeats what was cut off. The compiler
+refusal is, and Shire makes the ID and repeats what was cut off. The compiler
 checks both mappings against the two contracts. What stays:
 
 - The command, the reply and the end of the request are three transactions.
@@ -269,7 +269,7 @@ reminds an author who leaves it out.
 ### R7. Open: the stock rule is written once but applied by every writer
 
 `inventory.admit` is the one rule, and both workflows that can break it must
-call it with a total they loaded. Folio has no place to declare such
+call it with a total they loaded. Shire has no place to declare such
 a rule, so what stands behind a writer that forgets is the application's own:
 the `CHECK` on the SKU's row, which ends the turn with
 `Constraint("skus_not_oversold")`, and the audit query for a writer that

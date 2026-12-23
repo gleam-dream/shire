@@ -6,9 +6,6 @@
 
 import adversity_support as s
 import check
-import folio/port.{type Postgres}
-import folio/runtime.{type Store}
-import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -21,6 +18,9 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/port.{type Postgres}
+import shire/runtime.{type Store}
+import shire/telemetry
 
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int

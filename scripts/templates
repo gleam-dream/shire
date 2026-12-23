@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A migration file that a release of Folio writes never changes: applications
+# A migration file that a release of Shire writes never changes: applications
 # hold copies, and Cigogne checks each by its digest. This writes one file of
 # each kind with the source of the last release and with the present source,
 # and compares them. A file that only the present source writes is a new step.
@@ -18,7 +18,7 @@ if [[ -z "$releases" ]]; then
   exit
 fi
 
-tmp=$(mktemp -d /tmp/folio-templates.XXXXXXXX)
+tmp=$(mktemp -d /tmp/shire-templates.XXXXXXXX)
 trap 'rm -rf -- "$tmp"' EXIT
 
 # write <tree>: its source writes one file of each kind, and they are moved to
@@ -30,7 +30,7 @@ write() {
   if [[ -d "$root/build/packages" ]]; then cp -R "$root/build/packages" build/; fi
   for step in "loans" "loans 1" "loans 2" "loans beside notes"; do
     # shellcheck disable=SC2086
-    if gleam run -m folio/migration -- $step > log 2>&1; then continue; fi
+    if gleam run -m shire/migration -- $step > log 2>&1; then continue; fi
     # A release answers with its usage to a step that came after it.
     if [[ "$1" != "$tmp/present" ]] && grep -q '^Usage:' log; then continue; fi
     cat log >&2

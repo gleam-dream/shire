@@ -2,14 +2,14 @@
 # Sourced by the scripts that need PostgreSQL: a disposable cluster in $tmp,
 # a fresh folder which `disposable` makes and removes, or the caller itself.
 #
-# Folio and the applications connect by the Unix socket in $tmp, port 5432,
-# as folio_test without a password. Squirrel speaks only TCP, so the cluster
+# Shire and the applications connect by the Unix socket in $tmp, port 5432,
+# as shire_test without a password. Squirrel speaks only TCP, so the cluster
 # also listens on a free loopback port, where it asks for a password.
 
 # Make $tmp, and at the end of the script stop its cluster and remove it.
 disposable() {
-  tmp=$(mktemp -d /tmp/folio.XXXXXXXX)
-  export FOLIO_SOCKET="$tmp"
+  tmp=$(mktemp -d /tmp/shire.XXXXXXXX)
+  export SHIRE_SOCKET="$tmp"
   trap discard EXIT
 }
 
@@ -26,7 +26,7 @@ discard() {
 start_cluster() {
   local attempt
   (umask 077 && od -An -N16 -tx1 /dev/urandom | tr -d ' \n' > "$tmp/password")
-  initdb -D "$tmp/db" -U folio_test --encoding=UTF8 --locale=C \
+  initdb -D "$tmp/db" -U shire_test --encoding=UTF8 --locale=C \
     --auth-local=trust --auth-host=scram-sha-256 --pwfile="$tmp/password" > /dev/null
   printf "unix_socket_directories = '%s'\nlisten_addresses = '127.0.0.1'\n" "$tmp" \
     >> "$tmp/db/postgresql.conf"
@@ -55,7 +55,7 @@ resume_cluster() {
 start_standby() {
   mkdir "$tmp/address"
   ln -s "../.s.PGSQL.$port" "$tmp/address/.s.PGSQL.5432"
-  pg_basebackup -h "$tmp" -p 5432 -U folio_test -D "$tmp/standby" -R -X stream -c fast
+  pg_basebackup -h "$tmp" -p 5432 -U shire_test -D "$tmp/standby" -R -X stream -c fast
   # It listens on no port, so it can have the number of its primary.
   mkdir "$tmp/other"
   printf "unix_socket_directories = '%s'\nlisten_addresses = ''\n" "$tmp/other" \
@@ -66,8 +66,8 @@ start_standby() {
 
 # generated <project folder>: the name of the database that `migrated` makes.
 generated() {
-  if [[ -f "$1/src/folio/migration.gleam" ]]; then
-    echo generate_folio
+  if [[ -f "$1/src/shire/migration.gleam" ]]; then
+    echo generate_shire
   else
     echo "generate_$(basename "$1")"
   fi
@@ -75,18 +75,18 @@ generated() {
 
 # migrated <project folder>
 # Make the database generate_<project>, which holds what the project's
-# migrations make and no rows. Folio itself has no migrations: its database
-# holds what `folio/migration` writes for a context.
+# migrations make and no rows. Shire itself has no migrations: its database
+# holds what `shire/migration` writes for a context.
 migrated() {
   local folder database
   folder=$(cd "$1" && pwd)
   database=$(generated "$folder")
-  dropdb -h "$tmp" -p 5432 -U folio_test --if-exists "$database" 2> /dev/null
-  createdb -h "$tmp" -p 5432 -U folio_test "$database"
+  dropdb -h "$tmp" -p 5432 -U shire_test --if-exists "$database" 2> /dev/null
+  createdb -h "$tmp" -p 5432 -U shire_test "$database"
   if [[ -d "$folder/priv/migrations" ]]; then
     (cd "$folder" && DATABASE_URL=$(database_url "$database") gleam run -m cigogne all)
-  elif [[ "$database" == generate_folio ]]; then
-    (cd "$folder" && FOLIO_SOCKET="$tmp" gleam run -m queried)
+  elif [[ "$database" == generate_shire ]]; then
+    (cd "$folder" && SHIRE_SOCKET="$tmp" gleam run -m queried)
   fi
 }
 
@@ -106,7 +106,7 @@ squirrel() {
 }
 
 database_url() {
-  echo "postgres://folio_test:$(cat "$tmp/password")@127.0.0.1:$port/$1"
+  echo "postgres://shire_test:$(cat "$tmp/password")@127.0.0.1:$port/$1"
 }
 
 # example <module>, in the folder examples, after `migrated examples`
@@ -118,10 +118,10 @@ example() {
 
 # copied <module>: only make the module's database.
 copied() {
-  createdb -h "$tmp" -p 5432 -U folio_test -T generate_examples "$1"
+  createdb -h "$tmp" -p 5432 -U shire_test -T generate_examples "$1"
 }
 
 # again <module>: run it in the database it already has.
 again() {
-  FOLIO_DATABASE="$1" gleam run -m "$1"
+  SHIRE_DATABASE="$1" gleam run -m "$1"
 }

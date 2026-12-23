@@ -4,15 +4,6 @@
 //// for each key.
 
 import check
-import folio/codec.{type Codec}
-import folio/context
-import folio/error.{
-  type Declined, Busy, Rejected, RetryLater, SchemaChanged, Standby, Storage,
-  Uncertain,
-}
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted, Refused}
-import folio/workflow.{type Address, type Outlet, Accept, Refuse}
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/io
@@ -24,6 +15,15 @@ import gleam/time/duration.{type Duration}
 import gleam/time/timestamp.{type Timestamp}
 import pog
 import releases
+import shire/codec.{type Codec}
+import shire/context
+import shire/error.{
+  type Declined, Busy, Rejected, RetryLater, SchemaChanged, Standby, Storage,
+  Uncertain,
+}
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted, Refused}
+import shire/workflow.{type Address, type Outlet, Accept, Refuse}
 
 // --- the context -----------------------------------------------------------
 

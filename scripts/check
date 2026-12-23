@@ -9,7 +9,7 @@
 # own work. What measures runs at the end, beside nothing.
 #
 # At most one part runs for every two cores: a part is a program and its
-# PostgreSQL server. FOLIO_PARTS=1 runs them one after another.
+# PostgreSQL server. SHIRE_PARTS=1 runs them one after another.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 if ! command -v gleam >/dev/null || ! command -v initdb >/dev/null || ! command -v rebar3 >/dev/null; then
@@ -45,13 +45,13 @@ part_migrations() {
 part_store() {
   disposable
   start_cluster
-  # Folio's own queries match the tables that `folio/migration` writes.
+  # Shire's own queries match the tables that `shire/migration` writes.
   squirrel . check
   gleam run -m postgres_check
   # Replay evidence survives a dump and restore of the schema it was recorded in.
-  pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n replays -f "$tmp/replays.dump" postgres
-  createdb -h "$tmp" -p 5432 -U folio_test replays_restored
-  pg_restore -h "$tmp" -p 5432 -U folio_test -d replays_restored --exit-on-error "$tmp/replays.dump"
+  pg_dump -h "$tmp" -p 5432 -U shire_test -Fc -n replays -f "$tmp/replays.dump" postgres
+  createdb -h "$tmp" -p 5432 -U shire_test replays_restored
+  pg_restore -h "$tmp" -p 5432 -U shire_test -d replays_restored --exit-on-error "$tmp/replays.dump"
   gleam run -m replay_restored
 }
 
@@ -88,7 +88,7 @@ part_obligations() {
   grep "^postgres:" "$tmp/owing.log"
 }
 
-# What Folio keeps of one person, erased, and every table searched for them.
+# What Shire keeps of one person, erased, and every table searched for them.
 part_erasure() {
   disposable
   start_cluster
@@ -211,7 +211,7 @@ part_turns() {
   # of the database that this makes.
   squirrel examples check
   cd examples
-  gleam run -m folio/migration -- check
+  gleam run -m shire/migration -- check
   gleam run -m quickstart
   gleam run -m ids
   gleam run -m announced
@@ -234,11 +234,11 @@ part_turns() {
   example handoff
   example boundary_faults
   example doc_readme
-  FOLIO_ROLE=seed example recovery
-  pg_dump -h "$tmp" -p 5432 -U folio_test -Fc -n recovery -f "$tmp/recovery.dump" recovery
-  createdb -h "$tmp" -p 5432 -U folio_test restored
-  pg_restore -h "$tmp" -p 5432 -U folio_test -d restored --exit-on-error "$tmp/recovery.dump"
-  FOLIO_ROLE=restore again recovery
+  SHIRE_ROLE=seed example recovery
+  pg_dump -h "$tmp" -p 5432 -U shire_test -Fc -n recovery -f "$tmp/recovery.dump" recovery
+  createdb -h "$tmp" -p 5432 -U shire_test restored
+  pg_restore -h "$tmp" -p 5432 -U shire_test -d restored --exit-on-error "$tmp/recovery.dump"
+  SHIRE_ROLE=restore again recovery
   # Killing a session deliberately makes the connection supervisor log its restart.
   if ! example network > "$tmp/network.log" 2>&1; then
     cat "$tmp/network.log"
@@ -285,16 +285,16 @@ part_adversity() {
   grep "^Vanished:" "$tmp/vanished.log"
   example adversity_observers
   example adversity_memory
-  FOLIO_ROLE=setup example adversity_twin
+  SHIRE_ROLE=setup example adversity_twin
   twice adversity_twin
-  FOLIO_ROLE=verify again adversity_twin
+  SHIRE_ROLE=verify again adversity_twin
 }
 
 # twice <module>: two programs, roles a and b, at once on its database.
 twice() {
   local first second status=0
-  FOLIO_ROLE=a again "$1" & first=$!
-  FOLIO_ROLE=b again "$1" & second=$!
+  SHIRE_ROLE=a again "$1" & first=$!
+  SHIRE_ROLE=b again "$1" & second=$!
   wait "$first" || status=$?
   wait "$second" || status=$?
   return "$status"
@@ -334,8 +334,8 @@ part_pilot() {
   export PGPORT=5432 PGDATABASE=casedesk PGUSER=desk_owner PILOT_POOL_SIZE=6 PILOT_POLL_MS=50
   gleam format --check src test
   gleam build --warnings-as-errors
-  gleam run -m folio/migration -- check
-  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U folio_test -d postgres \
+  gleam run -m shire/migration -- check
+  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -p 5432 -U shire_test -d postgres \
     -c "CREATE ROLE desk_owner LOGIN" -c "CREATE ROLE desk_app LOGIN" \
     -c "CREATE DATABASE casedesk OWNER desk_owner" -c "CREATE DATABASE casedesk_smoke OWNER desk_owner"
   gleam run -- smoke
@@ -348,10 +348,10 @@ part_pilot() {
   "$pilot" run migrate
   psql -X -v ON_ERROR_STOP=1 -h "$tmp" <<'SQL'
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_1, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
-GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_links TO desk_app;
-GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
+GRANT SELECT ON casedesk.shire_engine_1, casedesk.shire_revision_1, casedesk.shire_erased TO desk_app;
+GRANT SELECT, INSERT ON casedesk.shire_journal, casedesk.shire_deployment, casedesk.shire_links TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.shire_instances, casedesk.shire_formats, casedesk.shire_obligations TO desk_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.shire_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 SQL
   export PGUSER=desk_app
@@ -386,7 +386,7 @@ SQL
   # An operator's repair: a right that was missing, and the two items it paused.
   "$pilot" run submit held open held-case 100 | grep '^accepted'
   "$pilot" run submit wide open wide-case 100 | grep '^accepted'
-  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U folio_test -c "REVOKE UPDATE ON casedesk.cases FROM desk_app"
+  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U shire_test -c "REVOKE UPDATE ON casedesk.cases FROM desk_app"
   "$pilot" run serve 300 > "$tmp/held.log" 2>&1 & server=$!
   for _ in {1..400}; do
     held=$("$pilot" run inspect | sed -n 's/^quarantined id=\([^ ]*\) .* reason=storage 42501$/\1/p')
@@ -396,7 +396,7 @@ SQL
   wide=${held##*$'\n'}
   held=${held%%$'\n'*}
   [[ "$held" == work:* && "$wide" == work:* && "$held" != "$wide" ]]
-  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U folio_test -c "GRANT UPDATE ON casedesk.cases TO desk_app"
+  psql -X -q -v ON_ERROR_STOP=1 -h "$tmp" -U shire_test -c "GRANT UPDATE ON casedesk.cases TO desk_app"
   "$pilot" run resume "$held" | grep '^resumed'
   refused 'no item is paused' "$pilot" run resume "$held"
   "$pilot" run resume-all 'storage 42501' | grep '^resumed items=1$'
@@ -416,7 +416,7 @@ SQL
   refused 'Erased' "$pilot" run submit held open held-case 100
   echo "Packaged pilot passed under the application role"
   # The next release's package: this one with the module that names the
-  # revision compiled anew, and the file that `folio/migration` writes.
+  # revision compiled anew, and the file that `shire/migration` writes.
   mkdir -p "$tmp/next/build"
   cp -R build/erlang-shipment "$tmp/next/shipment"
   cp -R src gleam.toml manifest.toml priv "$tmp/next/"
@@ -426,8 +426,8 @@ SQL
   (
     cd "$tmp/next"
     gleam build
-    gleam run -m folio/migration -- casedesk 2
-    gleam run -m folio/migration -- check
+    gleam run -m shire/migration -- casedesk 2
+    gleam run -m shire/migration -- check
     cp build/dev/erlang/pilot/ebin/pilot@casedesk.beam shipment/pilot/ebin/
     cp priv/migrations/*-release_casedesk_2.sql shipment/pilot/priv/migrations/
   )
@@ -499,9 +499,9 @@ part_load() {
   example observed_cost
   copied worker
   twice worker
-  FOLIO_ROLE=verify again worker
+  SHIRE_ROLE=verify again worker
   # One short window of mixed load: every scheduled reminder delivered once.
-  FOLIO_WINDOWS=1 FOLIO_WINDOW_MS=2000 FOLIO_REQUIRE_SETTLED=1 example sustained
+  SHIRE_WINDOWS=1 SHIRE_WINDOW_MS=2000 SHIRE_REQUIRE_SETTLED=1 example sustained
 }
 
 # What the look for owed replies costs, and what an event and an order do. Only
@@ -530,12 +530,12 @@ fi
 # What fails soonest, then the longest, so that none runs on alone at the end.
 beside="library hosts migrations restart turns store obligations erasure planted listeners unguarded events unheard chains unchained lanes unshared newcomer delivery adversity pilot rehearsal reservations ledger rejections"
 alone="load"
-if [[ "${FOLIO_QUALIFY:-0}" == 1 ]]; then
+if [[ "${SHIRE_QUALIFY:-0}" == 1 ]]; then
   beside="schedules $beside"
   alone="$alone looks"
 fi
 cores=$(getconf _NPROCESSORS_ONLN)
-places=${FOLIO_PARTS:-$(((cores + 1) / 2))}
+places=${SHIRE_PARTS:-$(((cores + 1) / 2))}
 
 gleam format --check src test
 (cd examples && gleam format --check src)
@@ -545,7 +545,7 @@ scripts/packages
 gleam build --warnings-as-errors
 (cd examples && gleam build --warnings-as-errors)
 
-logs=$(mktemp -d /tmp/folio-check.XXXXXXXX)
+logs=$(mktemp -d /tmp/shire-check.XXXXXXXX)
 # Each part is a process group, so an interrupted gate can end the programs
 # of its parts, and each part then discards its cluster.
 stop() {

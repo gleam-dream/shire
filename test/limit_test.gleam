@@ -1,8 +1,8 @@
 //// When a cancelled statement counts as the limit of its call. PostgreSQL
 //// answers both with 57014, and a worker counts only the other as a failure.
 
-import folio/internal/sql
 import gleam/list
+import shire/internal/sql
 
 /// The server's own cancellation is the limit for any window, also if its
 /// clock runs 1% ahead of Erlang's, which may be corrected by that much, and

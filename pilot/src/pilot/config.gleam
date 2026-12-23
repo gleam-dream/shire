@@ -50,9 +50,9 @@ fn number(
   }
 }
 
-/// FOLIO_SOCKET (a Unix socket directory) takes precedence over PGHOST.
+/// SHIRE_SOCKET (a Unix socket directory) takes precedence over PGHOST.
 pub fn load() -> Result(Settings, String) {
-  let host = case getenv("FOLIO_SOCKET") {
+  let host = case getenv("SHIRE_SOCKET") {
     Ok(socket) -> socket
     Error(_) -> text("PGHOST", "localhost")
   }
@@ -67,7 +67,7 @@ pub fn load() -> Result(Settings, String) {
     host:,
     port:,
     database: text("PGDATABASE", "postgres"),
-    user: text("PGUSER", "folio_test"),
+    user: text("PGUSER", "shire_test"),
     password:,
     pool_size:,
     poll_ms:,

@@ -13,7 +13,7 @@ repository=$PWD
 source scripts/cluster
 disposable
 start_cluster
-export PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test
+export PGHOST="$tmp" PGPORT=5432 PGUSER=shire_test
 unset PGPASSWORD DATABASE_URL
 # Some sixty short programs, a few at a time: two schedulers each, that sleep
 # when they have nothing to do.
@@ -71,7 +71,7 @@ migration() {
 
 # raised <up> <down>: a release to revision 2.
 raised() {
-  (cd "$tmp/$name" && gleam run --no-print-progress -m folio/migration -- casedesk 2 > /dev/null)
+  (cd "$tmp/$name" && gleam run --no-print-progress -m shire/migration -- casedesk 2 > /dev/null)
   edited "$tmp/$name"/priv/migrations/*-release_casedesk_2.sql awk -v up="$1" -v down="$2" '{ print }
     /^-- Add this release/ { print up }
     /^-- Undo them/ { print down }'
@@ -87,7 +87,7 @@ code() {
   exec erl -noshell -pa build/dev/erlang/*/ebin \
     -eval "{ok, _} = application:ensure_all_started(pilot), '$2':main(), halt()" -extra "${@:3}"
 }
-files() { (code "$1" folio@migration check); }
+files() { (code "$1" shire@migration check); }
 migrate() { (code "$1" cigogne "${2:-all}"); }
 compare() { (code "$1" pilot compare); }
 serve() { (code "$1" rehearsal "$2"); }
@@ -156,7 +156,7 @@ numbered_expect='passed: decided 0 turns again, the old code served'
 
 # A renamed column, in a file whose reason is false.
 renamed() {
-  migration due_at "-- folio:beside only a better name
+  migration due_at "-- shire:beside only a better name
 ALTER TABLE casedesk.cases RENAME COLUMN due_ms TO due_at;" \
     'ALTER TABLE casedesk.cases RENAME COLUMN due_at TO due_ms;'
   change "$queries" 's/revision, due_ms FROM/revision, due_at AS due_ms FROM/' \
@@ -167,7 +167,7 @@ renamed_expect='stopped at the old code: Storage("42703")'
 
 # A column that every writer must know, also with a false reason.
 required() {
-  migration owners "-- folio:beside new cases have an owner
+  migration owners "-- shire:beside new cases have an owner
 ALTER TABLE casedesk.cases ADD COLUMN owner text;
 UPDATE casedesk.cases SET owner = '';
 ALTER TABLE casedesk.cases ALTER owner SET NOT NULL;" \
@@ -178,7 +178,7 @@ required_expect='stopped at the old code: Storage("23502")'
 
 # The first change again, with a false reason: old code leaves the column at its
 # default, and no step can see that.
-unseen() { migration hold_cases "-- folio:beside nothing to see here
+unseen() { migration hold_cases "-- shire:beside nothing to see here
 $held" "$unheld"; }
 unseen_expect='passed: decided 5 turns again, the old code served'
 
@@ -250,7 +250,7 @@ undone() {
 # A file beside running code: the code goes back first, then the file. The
 # other way round the new code fails, and no comparison sees it.
 beside() {
-  migration held_cases "-- folio:beside old code does not name the column
+  migration held_cases "-- shire:beside old code does not name the column
 $held" "$unheld"
   change "$queries" 's/WHERE case_id = \$1/WHERE case_id = $1 AND NOT held/'
   built beside
@@ -269,7 +269,7 @@ $held" "$unheld"
 changes='unchanged column format rule numbered renamed required unseen revision'
 failures='failing killed undone beside'
 for name in $changes $failures; do
-  while [[ $(jobs -pr | wc -l) -ge ${FOLIO_REHEARSALS:-3} ]]; do sleep 0.05; done
+  while [[ $(jobs -pr | wc -l) -ge ${SHIRE_REHEARSALS:-3} ]]; do sleep 0.05; done
   (
     release "$name"
     "$name"

@@ -2,15 +2,6 @@
 //// that was not: over a link with a request, owed or answered at once, an event
 //// with copies, a deadline, messages in a line, and a chain without an end.
 
-import folio/error.{LongChain}
-import folio/internal/engine
-import folio/port.{type Memory}
-import folio/runtime.{type Store}
-import folio/schedule.{
-  type Action, type Frame, type Run, Cut, Deliver, Failure, Faulted, Frame,
-  Settle, Submit,
-}
-import folio/simulation
 import gleam/dict
 import gleam/int
 import gleam/list
@@ -19,6 +10,15 @@ import gleam/string
 import owing.{type Rows, Approve}
 import pair
 import ported
+import shire/error.{LongChain}
+import shire/internal/engine
+import shire/port.{type Memory}
+import shire/runtime.{type Store}
+import shire/schedule.{
+  type Action, type Frame, type Run, Cut, Deliver, Failure, Faulted, Frame,
+  Settle, Submit,
+}
+import shire/simulation
 import shop.{type Book, Order}
 import steps
 
@@ -35,7 +35,7 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 type World {

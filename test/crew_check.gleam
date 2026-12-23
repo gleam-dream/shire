@@ -4,9 +4,6 @@
 //// that forgot the rule.
 
 import crew.{type Crew}
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime.{Accepted, Refused}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -16,6 +13,9 @@ import gleam/string
 import installed
 import pog
 import race
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime.{Accepted, Refused}
 import timing
 
 fn scenario(s: runtime.Store(m), app: Crew(m)) -> runtime.Store(m) {

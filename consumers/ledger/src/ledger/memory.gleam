@@ -1,7 +1,6 @@
 //// The ledger's memory ports, over a book per account. Tests and simulation
 //// use them.
 
-import folio/port.{type Memory, type Port, type Step}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -13,6 +12,7 @@ import ledger/wire.{
   type Close, type Collect, type CreditCommand, type InvoiceCommand, type Pay,
   type Reopen, Cancel, Issue,
 }
+import shire/port.{type Memory, type Port, type Step}
 
 pub type Books =
   Dict(String, Book)

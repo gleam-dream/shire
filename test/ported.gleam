@@ -3,13 +3,6 @@
 //// counts a note and sends an `add`. An addition of 10 arms another of 1 on
 //// the same account.
 
-import folio/codec
-import folio/context
-import folio/port.{
-  type Db, type Memory, type Port, type Postgres, type Reading, type Writing,
-}
-import folio/runtime.{Accepted, Refused}
-import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/list
@@ -18,6 +11,13 @@ import gleam/result
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import shire/codec
+import shire/context
+import shire/port.{
+  type Db, type Memory, type Port, type Postgres, type Reading, type Writing,
+}
+import shire/runtime.{Accepted, Refused}
+import shire/workflow.{type Address}
 
 /// An account and an amount.
 pub type Add =
@@ -236,7 +236,7 @@ pub fn postgres_notes() -> NotePort(Postgres) {
 
 // --- scenarios for both backends -------------------------------------------
 
-@external(erlang, "folio_test_ffi", "raises")
+@external(erlang, "shire_test_ffi", "raises")
 pub fn raises(work: fn() -> a) -> Bool
 
 /// Turns of both workflows in one definition, an armed follow-up and a

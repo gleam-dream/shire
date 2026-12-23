@@ -1,13 +1,13 @@
 //// The databases of the scenarios, and the releases of `hosts/desk` on them.
-//// The statements are those of the files that `folio/migration` writes.
+//// The statements are those of the files that `shire/migration` writes.
 
-import folio/migration
 import gleam/list
 import gleam/result
 import gleam/string
 import hosts/database.{First, Second}
 import hosts/desk
 import pog
+import shire/migration
 
 /// The databases of one run: the context's, and what is on the second server.
 pub type Place {
@@ -52,7 +52,7 @@ pub fn context(
   apply(db, [schema, "1"], tables)
 }
 
-/// One file of Folio's, and the application's statements under it, in one
+/// One file of Shire's, and the application's statements under it, in one
 /// transaction. It must succeed.
 pub fn apply(db: pog.Connection, file: List(String), own: List(String)) -> Nil {
   let assert Ok(Nil) = tried(db, file, own)

@@ -1,12 +1,10 @@
-//// Folio's events in an application's metrics. Folio has no library for
+//// Shire's events in an application's metrics. Shire has no library for
 //// them, so `execute` stands for the one you use: for example Erlang's
 //// `telemetry:execute/3`, which takes a name, measurements and labels.
 //// Run on a disposable cluster: `scripts/bench measures`.
 
 import adversity_support as s
 import check
-import folio/runtime
-import folio/telemetry.{type Event}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -15,6 +13,8 @@ import gleam/string
 import gleam/time/duration
 import installed
 import reminders
+import shire/runtime
+import shire/telemetry.{type Event}
 
 type Execute =
   fn(String, List(#(String, Int)), List(#(String, String))) -> Nil
@@ -29,7 +29,7 @@ fn handle(event: Event, execute: Execute) -> Nil {
         telemetry.Upkeep -> #("upkeep", "")
       }
       execute(
-        "folio.call",
+        "shire.call",
         [
           #("attempts", attempts),
           #("queued_us", spent.instance + spent.place + spent.connection),
@@ -46,24 +46,24 @@ fn handle(event: Event, execute: Execute) -> Nil {
     }
     // The work ID is for a log. As a label it would be a series for each item.
     telemetry.Quarantined(context:, workflow:, work:, fault:) -> {
-      io.println_error("folio paused " <> work <> ": " <> fault)
-      execute("folio.quarantined", [#("count", 1)], [
+      io.println_error("shire paused " <> work <> ": " <> fault)
+      execute("shire.quarantined", [#("count", 1)], [
         #("context", context),
         #("workflow", workflow),
         #("fault", fault),
       ])
     }
     telemetry.Unheard(context:, event:, ..) ->
-      execute("folio.unheard", [#("count", 1)], [
+      execute("shire.unheard", [#("count", 1)], [
         #("context", context),
         #("event", event),
       ])
     telemetry.WorkerStarted(context) ->
-      execute("folio.worker_started", [#("count", 1)], [#("context", context)])
+      execute("shire.worker_started", [#("count", 1)], [#("context", context)])
     telemetry.PageLost(context) ->
-      execute("folio.page_lost", [#("count", 1)], [#("context", context)])
+      execute("shire.page_lost", [#("count", 1)], [#("context", context)])
     telemetry.Dropped(events) ->
-      execute("folio.dropped", [#("count", events)], [])
+      execute("shire.dropped", [#("count", events)], [])
   }
 }
 
@@ -98,7 +98,7 @@ pub fn main() -> Nil {
   let assert True =
     list.contains(
       different,
-      #("folio.call", [
+      #("shire.call", [
         #("context", "reminders"),
         #("call", "deliver"),
         #("workflow", "reminder"),

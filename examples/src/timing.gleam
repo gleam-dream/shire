@@ -4,9 +4,6 @@
 //// becomes due in real time and an example polls for it briefly, bounded by
 //// a deadline, never with a long sleep.
 
-import folio/error.{type Fault}
-import folio/port
-import folio/runtime
 import gleam/erlang/process
 import gleam/int
 import gleam/list
@@ -15,13 +12,16 @@ import gleam/result
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
+import shire/error.{type Fault}
+import shire/port
+import shire/runtime
 
 /// This many milliseconds after 1970, where a memory store's clock starts.
 pub fn moment(ms: Int) -> Timestamp {
   timestamp.add(timestamp.unix_epoch, duration.milliseconds(ms))
 }
 
-/// The other way, for a time that Folio gave: it has whole milliseconds.
+/// The other way, for a time that Shire gave: it has whole milliseconds.
 pub fn unix(time: Timestamp) -> Int {
   timestamp.difference(timestamp.unix_epoch, time) |> duration.to_milliseconds
 }

@@ -29,7 +29,7 @@ pub fn pool(
     pog.default_config(name)
     |> pog.host(env("HOSTS_" <> at(server) <> "_HOST"))
     |> pog.port(port)
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.password(Some(env("HOSTS_PASSWORD")))
     |> pog.database(database)
     |> pog.ssl(pog.SslDisabled)

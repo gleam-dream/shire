@@ -1,9 +1,6 @@
 //// One list of commands for both stores of the ledger, which
-//// `folio/conformance` compares, and what each command must come to.
+//// `shire/conformance` compares, and what each command must come to.
 
-import folio/codec
-import folio/conformance.{type Step, call, deliver}
-import folio/runtime
 import gleam/dict
 import gleam/int
 import gleam/list
@@ -18,6 +15,9 @@ import ledger/policy.{
 import ledger/wire.{
   Cancel, Close, Collect, Issue, OpenAccount, Pay, Remind, Reopen, SetLimit,
 }
+import shire/codec
+import shire/conformance.{type Step, call, deliver}
+import shire/runtime
 
 /// The account's open total and its limit, which it is within.
 pub fn within_limit(book: Option(Book)) -> #(Int, Int) {

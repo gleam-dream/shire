@@ -23,15 +23,15 @@ mkdir -p "$copy/build"
 cp -R gleam.toml manifest.toml src test scripts "$copy/"
 cp -R build/packages build/dev "$copy/build/"
 
-engine=src/folio/internal/engine.gleam
-postgres=src/folio/internal/postgres.gleam
-queries=src/folio/internal/queries/sql.gleam
-runtime=src/folio/runtime.gleam
-subscription=src/folio/internal/subscription.gleam
-sql=src/folio/internal/sql.gleam
-poller=src/folio_poller.erl
-page=src/folio/internal/page.gleam
-admission=src/folio_admission.erl
+engine=src/shire/internal/engine.gleam
+postgres=src/shire/internal/postgres.gleam
+queries=src/shire/internal/queries/sql.gleam
+runtime=src/shire/runtime.gleam
+subscription=src/shire/internal/subscription.gleam
+sql=src/shire/internal/sql.gleam
+poller=src/shire_poller.erl
+page=src/shire/internal/page.gleam
+admission=src/shire_admission.erl
 
 # A loop for each queue of a worker, and one for all of them.
 apart='[taking(own), ..list.map(others, fn(one) { taking([one]) })]'
@@ -60,7 +60,7 @@ without() {
     "$server"
     "$prepare"
     cd "$copy"
-    FOLIO_SCENARIO="$2" gleam run -m "$module"
+    SHIRE_SCENARIO="$2" gleam run -m "$module"
   ) > "$tmp/planted" 2>&1; then
     echo "planted: \"$2\" passed without the guard \"$1\"" >&2
     exit 1
@@ -81,7 +81,7 @@ without "a settled turn is named by its digest" settling "$queries" 'WHERE o.tur
 without "a taken reply's receipt goes with its request" late "$queries" 'id FROM replies
 ' 'id FROM replies WHERE false
 '
-without "a reply's ID names its request" used_again src/folio/internal/protocol.gleam 'child_id(owed, receipt.id' 'child_id("", receipt.id'
+without "a reply's ID names its request" used_again src/shire/internal/protocol.gleam 'child_id(owed, receipt.id' 'child_id("", receipt.id'
 without "an obligation names its reply" late "$postgres" 'sql.count(tx, queries.replied(_, owed, ids)) |> result.replace(works)' 'Ok(works)'
 without "a worker sets the item aside" worker "$runtime" 'error.Erased -> Count(reason)' 'error.Erased -> Skip'
 without "the asker knows that it erased the request" given "$postgres" 'erased: True' 'erased: False'
@@ -112,8 +112,8 @@ without "a receipt that waits by now is not erased" reused "$queries" 'WHERE (o.
 without "a request without an answer is named" orphaned "$queries" 'THEN j.id END)' 'THEN NULL END)'
 without "an answer takes its request with it" coupled "$queries" 'id FROM requests)' 'id FROM requests WHERE false)'
 without "an answer waits for its request" coupled "$queries" 'ELSE p.id END, q.id,' 'ELSE p.id END, NULL,'
-without "an erased answer was an answer" coupled "$queries" 'AND NOT EXISTS (SELECT FROM folio_erased e
-    WHERE' 'AND NOT EXISTS (SELECT FROM folio_erased e
+without "an erased answer was an answer" coupled "$queries" 'AND NOT EXISTS (SELECT FROM shire_erased e
+    WHERE' 'AND NOT EXISTS (SELECT FROM shire_erased e
     WHERE false AND'
 without "a page that changed is judged again" reused "$engine" '_ if changed ->' '_ if False ->'
 without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(call)
@@ -123,11 +123,11 @@ without "reads that are not tracked" apart "$engine" '      use tx <- sql.aside(
 
 links() {
   module=sent_check
-  protocol=src/folio/internal/protocol.gleam
+  protocol=src/shire/internal/protocol.gleam
   without "a repeat is known by the text of its sender" changed "$protocol" 'Some(Over(sent:, ..)), Some(before) -> sent == before' ''
   without "another text is no repeat" another "$protocol" 'Some(Over(sent:, ..)), Some(before) -> sent == before' ''
   without "an answer is known by the request" changed "$engine" 'p.answered(asked.sent, outcome)' 'p.sent(p.Envelope(message.to.name, message.body))'
-  without "an outlet keeps its link" fixed src/folio/internal/subscription.gleam 'Some(before) if before == link -> Ok(False)' 'Some(_) -> Ok(False)'
+  without "an outlet keeps its link" fixed src/shire/internal/subscription.gleam 'Some(before) if before == link -> Ok(False)' 'Some(_) -> Ok(False)'
   without "a late reply is for one request" another "$engine" 'p.sent(request) != late.sent' 'False'
 }
 
@@ -140,8 +140,8 @@ listeners() {
   without "only what was paused for the reason" resumed "$queries" 'WHERE paused AND reason = $1 AND id > $2' 'WHERE paused AND $1::text IS NOT NULL AND id > $2'
   module=standby_check
   prepare=start_standby
-  without "a standby is a passing fault" failover src/folio/internal/sql.gleam 'Error(pog.PostgresqlError("0A000", _, _)) -> astray()' ''
-  without "a connection to a standby is closed" called src/folio_ffi.erl 'pgo_pool:disconnect(Held, {error, standby}, Conn, [])' 'pgo:checkin(Held, Conn)'
+  without "a standby is a passing fault" failover src/shire/internal/sql.gleam 'Error(pog.PostgresqlError("0A000", _, _)) -> astray()' ''
+  without "a connection to a standby is closed" called src/shire_ffi.erl 'pgo_pool:disconnect(Held, {error, standby}, Conn, [])' 'pgo:checkin(Held, Conn)'
   # The simpler rule, by the code alone.
   without "a port's own 25006 is counted" lasting "$engine" '|| code == "55P03"' '|| code == "55P03" || code == "25006"'
 }
@@ -168,7 +168,7 @@ FOR SHARE' 'AND name = $2'
     |> list.map(fn(m) { m.id.name })
   use tx'
   without "a copy is asked about by its event" person "$engine" 'p.Copies(event, _) -> event' 'p.Copies(_, _) -> queue'
-  without "an import knows an erased event" person "$queries" 'AND NOT EXISTS (SELECT FROM folio_erased e WHERE e.digest IN (' 'AND NOT EXISTS (SELECT FROM folio_erased e WHERE false AND e.digest IN ('
+  without "an import knows an erased event" person "$queries" 'AND NOT EXISTS (SELECT FROM shire_erased e WHERE e.digest IN (' 'AND NOT EXISTS (SELECT FROM shire_erased e WHERE false AND e.digest IN ('
   without "an erasure waits for imports" imported "$engine" '_ -> upkeep(store, pool, sql.after_imports)' '_ -> Ok(Nil)'
   without "an import can be waited for" imported "$sql" 'use _ <- result.try(lock(tx, call.schema, "ROW EXCLUSIVE", 750))' ''
 }
@@ -192,17 +192,17 @@ WHERE id = \$1"
   without "so does a resume of all" endless "$queries" "failures = 0, depth = 0,
     reason" "failures = 0,
     reason"
-  without "a turn takes an item only as it was read" resumed "$queries" 'DELETE FROM folio_pending
+  without "a turn takes an item only as it was read" resumed "$queries" 'DELETE FROM shire_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
-  AND depth = $7' 'DELETE FROM folio_pending
+  AND depth = $7' 'DELETE FROM shire_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
   AND $7::bigint IS NOT NULL'
-  without "a receiver is called only for that" resumed "$queries" 'SELECT id FROM folio_pending
+  without "a receiver is called only for that" resumed "$queries" 'SELECT id FROM shire_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
-  AND depth = $7' 'SELECT id FROM folio_pending
+  AND depth = $7' 'SELECT id FROM shire_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
   AND $7::bigint IS NOT NULL'
@@ -229,19 +229,19 @@ ports() {
   module=port_check
   without "a checked load may not write" hidden "$engine" 'case after == before {' 'case after >= before {'
   without "nor the one after the save" hidden "$engine" 'result.try(loaded(session, data, command))' 'result.try(port.load(over, data, command))'
-  without "the load after the save is taken back" hidden "$sql" '"ROLLBACK TO SAVEPOINT folio_trial"' '"RELEASE SAVEPOINT folio_trial"'
+  without "the load after the save is taken back" hidden "$sql" '"ROLLBACK TO SAVEPOINT shire_trial"' '"RELEASE SAVEPOINT shire_trial"'
   without "it is still the turn's transaction" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(counted: True, rows:, ..)]'
-  without "an error is the driver's if its transaction is over" lookalikes src/folio/internal/port.gleam 'fn() { sql.over(connection) }' 'fn() { True }'
-  without "a driver's module is known by its package" named_alike src/folio_ffi.erl 'lists:any(fun(Package) -> lists:member(M, modules(Package)) end,' 'lists:any(fun(Package) -> lists:prefix(atom_to_list(Package), atom_to_list(M)) end,'
+  without "an error is the driver's if its transaction is over" lookalikes src/shire/internal/port.gleam 'fn() { sql.over(connection) }' 'fn() { True }'
+  without "a driver's module is known by its package" named_alike src/shire_ffi.erl 'lists:any(fun(Package) -> lists:member(M, modules(Package)) end,' 'lists:any(fun(Package) -> lists:prefix(atom_to_list(Package), atom_to_list(M)) end,'
   without "a failed transaction is over" retried "$sql" 'Ok(Error(_)) | Error(Nil) -> True' 'Ok(Error(_)) | Error(Nil) -> False'
   without "the server counts" hidden "$postgres" '[queries.WrittenRow(in_turn: True, counted: True, rows:)]' '[queries.WrittenRow(in_turn: True, rows:, ..)]'
 }
 
 replay() {
   module=replay_check
-  ledger=src/folio/internal/ledger.gleam
+  ledger=src/shire/internal/ledger.gleam
   without "a record is read before it differs" unread "$engine" 'legible(program, member, e) |> result.replace(Different)' 'Ok(Different)'
-  without "all of a trace is Folio's" unread "$ledger" 'whole && again == trace' 'whole'
+  without "all of a trace is Shire's" unread "$ledger" 'whole && again == trace' 'whole'
   without "a state after is a digest" unread "$ledger" 'whole && again == trace' 'again == trace'
   without "an effect's command is read" unread "$engine" 'Error(error.Corrupt(_) as fault) -> Error(fault)
             _ -> Ok(Nil)' '_ -> Ok(Nil)'
@@ -259,13 +259,13 @@ replay() {
 # What the random run on both stores finds.
 twins() {
   module=both_check
-  memory=src/folio/internal/memory.gleam
+  memory=src/shire/internal/memory.gleam
   without "a repeat takes its item from the queue in memory too" run "$memory" 'State(..state, pending: remaining, owed:)' 'State(..state, owed:)'
   without "what a decision announces is judged for both stores" run "$engine" '|> result.try(once)' ''
-  without "a ticket is for the item as it was read" run "$queries" 'DELETE FROM folio_pending
+  without "a ticket is for the item as it was read" run "$queries" 'DELETE FROM shire_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
-  AND depth = $7' 'DELETE FROM folio_pending
+  AND depth = $7' 'DELETE FROM shire_pending
 WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
   AND slot IS NOT DISTINCT FROM ($5::text[])[1]
   AND $7::bigint IS NOT NULL'
@@ -274,8 +274,8 @@ WHERE id = $1 AND due = $2 AND machine = $3 AND command = $4
 # What needs no database.
 memory() {
   server=true
-  simulator=src/folio/internal/simulator.gleam
-  memory=src/folio/internal/memory.gleam
+  simulator=src/shire/internal/simulator.gleam
+  memory=src/shire/internal/memory.gleam
   module=resumption_test
   without "an item is named by its context too" equal_ids_test "$simulator" '#(context.name, work)' '#("", work)'
   without "a reply waits for its asker" alone_test "$simulator" '|> result.unwrap(Nobody)' '|> result.unwrap(Itself)'
@@ -351,13 +351,13 @@ fn now_and_never() -> Int {
                 {ended' 'forget(Pid),
                 {ended'
   without "one bad name spoils no other" an_item_whose_lane_cannot_be_named_is_a_failure_test "$poller" '_ -> together([fun() -> Name(Item) end || Item <- Items], Ms)' '_ -> [died_first || _ <- Items]'
-  without "naming has a limit" naming_a_lane_that_does_not_return_is_a_failure_test "$poller" 'folio_ffi:left(Until) ->' 'infinity ->'
+  without "naming has a limit" naming_a_lane_that_does_not_return_is_a_failure_test "$poller" 'shire_ffi:left(Until) ->' 'infinity ->'
   without "free instances go on from the oldest place" instances_share_the_way_to_their_next_items_test "$page" 'False -> before(rules, place, least)' 'False -> known.since < since'
   without "every second time by turn" failing_older_items_do_not_stop_that_way_test "$page" 'True -> known.since < since' 'True -> before(rules, place, least)'
   without "the place of a lane stays" a_look_does_not_move_the_place_of_a_lane_test "$page" '!at_work(page, owner)
       && !before(rules, known.after, from)' '!before(rules, known.after, from)'
   without "a receiver ends with its delivery" a_receiver_does_not_outlive_its_delivery_test "$poller" 'spawn(fun() -> ends_with(Self, Receiver) end),' ''
-  without "a stop is told to each page" a_stop_does_not_wait_for_a_look_test "$poller" '[Pid ! folio_wake || #loop{page={Pid, _, _}} <- maps:values(Loops)],' ''
+  without "a stop is told to each page" a_stop_does_not_wait_for_a_look_test "$poller" '[Pid ! shire_wake || #loop{page={Pid, _, _}} <- maps:values(Loops)],' ''
   without "a wait has a bound beside a long queue" a_wait_does_not_depend_on_what_others_have_behind_it_test "$page" 'let next = next(rules, page)' 'let next = Error(Nil)'
   server=start_cluster
   module=lanes_check
@@ -369,7 +369,7 @@ fn now_and_never() -> Int {
   without "a stop ends what traps exits" endless "$poller" 'stop_task(Pid, _Timer) -> exit(Pid, kill)' 'stop_task(Pid, _Timer) -> exit(Pid, shutdown), self() ! {'"'EXIT'"', Pid, kill}'
   without "a failed look is the last of its page" failing "$page" 'Returned(Looked(Error(fault))) ->
           Page(..page, fault: option.or(page.fault, Some(fault)))' 'Returned(Looked(Error(_))) -> page'
-  without "a running page is woken" followed "$poller" 'Pid ! folio_wake,' ''
+  without "a running page is woken" followed "$poller" 'Pid ! shire_wake,' ''
   without "a lane for each name of a receiver" letters "$engine" '|> result.map(name)' '|> result.replace("")'
   without "one name has one lane" letters "$engine" '|> result.map(name)' '|> result.replace(work.id)'
   without "an item without a name is not offered" letters "$engine" 'let _ = name(command)' ''

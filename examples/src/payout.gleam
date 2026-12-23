@@ -3,11 +3,6 @@
 //// the award paid. The destination ID comes from the award, never the try.
 
 import bank
-import folio/codec
-import folio/context
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/runtime
-import folio/workflow
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/list
@@ -17,6 +12,11 @@ import gleam/set.{type Set}
 import installed
 import payout/sql
 import pog
+import shire/codec
+import shire/context
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/runtime
+import shire/workflow
 
 /// The account to credit and the amount.
 type Award =

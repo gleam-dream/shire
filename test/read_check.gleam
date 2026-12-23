@@ -3,12 +3,6 @@
 //// and a session as it was. The driver's own raises are in the example
 //// `boundary_faults`.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Db, type Failure, type Postgres, type Step}
-import folio/runtime.{Accepted}
-import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/io
@@ -17,15 +11,21 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Db, type Failure, type Postgres, type Step}
+import shire/runtime.{Accepted}
+import shire/workflow.{type Address}
 
-@external(erlang, "folio_test_ffi", "count")
+@external(erlang, "shire_test_ffi", "count")
 fn count(key: String) -> Int
 
-@external(erlang, "folio_test_ffi", "raises")
+@external(erlang, "shire_test_ffi", "raises")
 fn raises(work: fn() -> a) -> Bool
 
 /// The driver reports each connection that ends to the log.
-@external(erlang, "folio_test_ffi", "quietly")
+@external(erlang, "shire_test_ffi", "quietly")
 fn quietly(work: fn() -> a) -> a
 
 const insert = "INSERT INTO reads.words (word) VALUES ($1)"
@@ -173,12 +173,12 @@ fn retried(
   process.sleep(100)
 }
 
-/// What a transaction of Folio's sets, as the pool's session has it now.
+/// What a transaction of Shire's sets, as the pool's session has it now.
 pub fn settings(pool: process.Name(pog.Message)) -> List(String) {
   let assert Ok(pog.Returned(_, [found])) =
     pog.query(
       "SELECT ARRAY[current_setting('search_path'), current_setting('lock_timeout'),
-        current_setting('statement_timeout'), coalesce(current_setting('folio.turn', true), ''),
+        current_setting('statement_timeout'), coalesce(current_setting('shire.turn', true), ''),
         current_setting('transaction_isolation'), current_setting('transaction_read_only'),
         current_setting('idle_in_transaction_session_timeout')]",
     )

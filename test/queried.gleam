@@ -1,10 +1,10 @@
-//// Makes the schema that Folio's own queries are generated and checked
-//// against, run by `scripts/cluster`: as `folio/migration` writes it, and
+//// Makes the schema that Shire's own queries are generated and checked
+//// against, run by `scripts/cluster`: as `shire/migration` writes it, and
 //// found by an unqualified name, as in a turn.
 
 import installed
 
-const database = "generate_folio"
+const database = "generate_shire"
 
 pub fn main() -> Nil {
   let pool = installed.connect(database, fn(config) { config })

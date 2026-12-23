@@ -36,8 +36,8 @@ server() {
   mkdir "$tmp"
   start_cluster
   # The servers of a run have one password.
-  psql -X -q -h "$tmp" -p 5432 -U folio_test postgres \
-    -c "ALTER ROLE folio_test PASSWORD '$HOSTS_PASSWORD'"
+  psql -X -q -h "$tmp" -p 5432 -U shire_test postgres \
+    -c "ALTER ROLE shire_test PASSWORD '$HOSTS_PASSWORD'"
   echo "$tmp" > "$HOSTS_FOLDER/$1.folder"
   echo "$port" > "$HOSTS_FOLDER/$1.port"
 }
@@ -45,7 +45,7 @@ server() {
 standby() {
   local tmp port attempt
   tmp=$(mktemp -d "$HOSTS_FOLDER/standby.XXXX")
-  pg_basebackup -h "$(cat "$HOSTS_FOLDER/first.folder")" -p 5432 -U folio_test \
+  pg_basebackup -h "$(cat "$HOSTS_FOLDER/first.folder")" -p 5432 -U shire_test \
     -D "$tmp/db" -R -X stream -c fast
   echo "unix_socket_directories = '$tmp'" >> "$tmp/db/postgresql.conf"
   for attempt in 1 2 3 4 5; do
@@ -63,7 +63,7 @@ standby() {
 }
 
 lag() {
-  psql -X -q -h "$(cat "$HOSTS_FOLDER/next.folder")" -p 5432 -U folio_test postgres \
+  psql -X -q -h "$(cat "$HOSTS_FOLDER/next.folder")" -p 5432 -U shire_test postgres \
     -c "ALTER SYSTEM SET primary_conninfo = ''" -c "SELECT pg_reload_conf()" > /dev/null
 }
 

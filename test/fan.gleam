@@ -5,17 +5,17 @@
 //// first. The last outlet is a request, whose reply goes to `told`. `later`
 //// has work of the sender's own, due 10 ms after it.
 
-import folio/codec
-import folio/context
-import folio/link.{type Link}
-import folio/port
-import folio/workflow.{type Address, type Outlet}
 import gleam/int
 import gleam/list
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import pair.{type Helper}
+import shire/codec
+import shire/context
+import shire/link.{type Link}
+import shire/port
+import shire/workflow.{type Address, type Outlet}
 
 pub type Hub(mode) {
   Hub(

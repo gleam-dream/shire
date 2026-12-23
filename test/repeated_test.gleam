@@ -2,17 +2,17 @@
 //// gives another result on a retry and on replay. A checked store runs each
 //// rule twice in a turn.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/int
 import gleam/list
 import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
+import shire/codec
+import shire/context
+import shire/error
+import shire/port
+import shire/runtime
+import shire/workflow
 
 fn any() -> Int {
   int.random(9_007_199_254_740_991)

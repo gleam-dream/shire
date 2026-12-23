@@ -6,12 +6,12 @@
 //// question `unwanted` gets a reply that the asker refuses. The link itself
 //// raises on `unmappable`, and in the reply on `unspeakable`.
 
-import folio/codec
-import folio/context
-import folio/link.{type Link}
-import folio/port
-import folio/workflow.{type Address, type Outlet}
 import gleam/string
+import shire/codec
+import shire/context
+import shire/link.{type Link}
+import shire/port
+import shire/workflow.{type Address, type Outlet}
 
 pub type Asker(mode) {
   Asker(

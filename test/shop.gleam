@@ -2,12 +2,6 @@
 //// listener counts how often an order had its effect. `event_test` runs them in
 //// memory, `event_check` on PostgreSQL.
 
-import folio/codec.{type Codec}
-import folio/context
-import folio/event.{type Event}
-import folio/link.{type Link}
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/workflow.{type Address, type Effect, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/int
@@ -15,6 +9,12 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import pog
+import shire/codec.{type Codec}
+import shire/context
+import shire/event.{type Event}
+import shire/link.{type Link}
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/workflow.{type Address, type Effect, Accept, Refuse}
 
 pub type Order {
   Order(id: String, total: Int)

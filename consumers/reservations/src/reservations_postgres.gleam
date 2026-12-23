@@ -1,4 +1,4 @@
-//// PostgreSQL entry point: `FOLIO_SOCKET=<dir> gleam run -m
+//// PostgreSQL entry point: `SHIRE_SOCKET=<dir> gleam run -m
 //// reservations_postgres` (see run.sh).
 ////
 //// Inventory and orders live in two databases of one cluster, each with
@@ -9,13 +9,6 @@
 //// faults are the databases' own: a turn that may not commit yet stands for a
 //// receiver that is not ready, or for an acknowledgement that is lost.
 
-import folio/codec.{type Codec}
-import folio/conformance
-import folio/context
-import folio/error.{type Fault}
-import folio/port
-import folio/runtime.{type Store}
-import folio/telemetry
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/int
@@ -35,6 +28,13 @@ import reservations/moment
 import reservations/orders.{type Orders, type View, View}
 import reservations/readback
 import reservations/scenario
+import shire/codec.{type Codec}
+import shire/conformance
+import shire/context
+import shire/error.{type Fault}
+import shire/port
+import shire/runtime.{type Store}
+import shire/telemetry
 
 @external(erlang, "reservations_ffi", "socket")
 fn socket() -> String
@@ -57,11 +57,11 @@ fn note(key: String) -> Nil {
 }
 
 fn pool(name: String, database: String) -> process.Name(pog.Message) {
-  let assert True = socket() != "" as "FOLIO_SOCKET is not set"
+  let assert True = socket() != "" as "SHIRE_SOCKET is not set"
   let name = process.new_name(name)
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.database(database)
     |> pog.host(socket())
     |> pog.port(5432)
@@ -149,7 +149,7 @@ fn stoppable(pool: process.Name(pog.Message), context: String) -> Nil {
     pool,
     "CREATE TRIGGER refuse_stopped BEFORE INSERT ON "
       <> context
-      <> ".folio_journal FOR EACH ROW EXECUTE FUNCTION public.refuse_stopped()",
+      <> ".shire_journal FOR EACH ROW EXECUTE FUNCTION public.refuse_stopped()",
     [],
   )
 }
@@ -157,7 +157,7 @@ fn stoppable(pool: process.Name(pog.Message), context: String) -> Nil {
 fn unstoppable(pool: process.Name(pog.Message), context: String) -> Nil {
   execute(
     pool,
-    "DROP TRIGGER refuse_stopped ON " <> context <> ".folio_journal",
+    "DROP TRIGGER refuse_stopped ON " <> context <> ".shire_journal",
     [],
   )
 }
@@ -232,7 +232,7 @@ fn receipts(
     let assert Ok(audit) = runtime.audit(store, id)
     audit
   }
-  let id = "folio:orders:" <> id
+  let id = "shire:orders:" <> id
   #(audit(w.stock, id), audit(w.book, id <> ":reply"))
 }
 

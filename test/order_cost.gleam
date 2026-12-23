@@ -4,15 +4,15 @@
 
 import chains_check.{type World, go, working}
 import event_cost.{pct}
-import folio/runtime
 import gleam/int
 import gleam/io
 import gleam/list
 import installed
 import owing_check.{until}
 import pog
+import shire/runtime
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 pub fn main() -> Nil {
@@ -32,7 +32,7 @@ fn drained(w: World, how: String) -> Nil {
   let from = micros()
   use <- working(w.here, 5)
   until("an empty queue", 3000, fn() {
-    installed.number(w.pool, "SELECT count(*) FROM near.folio_pending") == 0
+    installed.number(w.pool, "SELECT count(*) FROM near.shire_pending") == 0
   })
   io.println(
     "cost: "
@@ -44,16 +44,16 @@ fn drained(w: World, how: String) -> Nil {
 }
 
 fn beside(w: World, rows: Int) -> Nil {
-  installed.execute(w.pool, "DELETE FROM near.folio_pending")
+  installed.execute(w.pool, "DELETE FROM near.shire_pending")
   installed.execute(
     w.pool,
-    "INSERT INTO near.folio_pending (id, due, machine, command, paused, line, place, depth)
+    "INSERT INTO near.shire_pending (id, due, machine, command, paused, line, place, depth)
        SELECT 'work:' || i || '.' || place, i, 'step', '', place = 0, 'work:' || i || '.0', place, 0
        FROM generate_series(1, "
       <> int.to_string(rows)
       <> ") i, generate_series(0, 1) place",
   )
-  installed.execute(w.pool, "VACUUM ANALYZE near.folio_pending")
+  installed.execute(w.pool, "VACUUM ANALYZE near.shire_pending")
   let times = {
     use _ <- list.map(list.repeat(Nil, 40))
     let from = micros()

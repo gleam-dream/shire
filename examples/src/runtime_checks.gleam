@@ -5,8 +5,6 @@
 ////   growing (no cursor starvation), and all other work completes.
 
 import check
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -17,6 +15,8 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/runtime
+import shire/telemetry
 
 fn until(probe: fn() -> Bool, attempts: Int, what: String) -> Nil {
   case probe(), attempts {

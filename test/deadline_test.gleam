@@ -1,13 +1,13 @@
 //// Which deadlines a context may declare, and what becomes of an effect that
 //// names one which is not its workflow's.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/string
+import shire/codec
+import shire/context
+import shire/error
+import shire/port
+import shire/runtime
+import shire/workflow
 
 fn address(ctx, name) {
   workflow.apart(

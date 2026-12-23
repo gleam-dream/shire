@@ -2,14 +2,6 @@
 //// asker and the helper are of `pair`; `simulation_test` runs the same links
 //// in memory.
 
-import folio/error.{
-  type Fault, Rejected, RetryLater, SchemaChanged, Storage, Unacknowledged,
-}
-import folio/internal/meter
-import folio/link.{type Link}
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted, Owed, Recorded, Refused}
-import folio/telemetry
 import gleam/bool
 import gleam/erlang/process
 import gleam/int
@@ -24,6 +16,14 @@ import installed
 import pair.{type Asker, type Helper}
 import pog
 import rounds.{until_in_time}
+import shire/error.{
+  type Fault, Rejected, RetryLater, SchemaChanged, Storage, Unacknowledged,
+}
+import shire/internal/meter
+import shire/link.{type Link}
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted, Owed, Recorded, Refused}
+import shire/telemetry
 
 type World {
   World(
@@ -118,7 +118,7 @@ fn delivered(w: World, ticket: runtime.Ticket) -> Result(Nil, Fault) {
 
 /// What the helper recorded of an item, and what the asker did of the reply.
 fn both(w: World, ticket: runtime.Ticket) {
-  let id = "folio:asker:" <> runtime.id(ticket)
+  let id = "shire:asker:" <> runtime.id(ticket)
   let assert Ok(there) = runtime.audit(w.helping, id)
   let assert Ok(back) = runtime.audit(w.asking, id <> ":reply")
   #(
@@ -129,7 +129,7 @@ fn both(w: World, ticket: runtime.Ticket) {
 
 /// Leave nothing pending for the next case.
 fn discarded(w: World) -> Nil {
-  installed.execute(w.pool, "DELETE FROM asker.folio_pending")
+  installed.execute(w.pool, "DELETE FROM asker.shire_pending")
 }
 
 fn outcomes(w: World) -> Nil {
@@ -203,13 +203,13 @@ fn failing(w: World, context: String, code: String, work: fn() -> a) -> a {
       <> "'; END $$",
     "CREATE TRIGGER fail BEFORE INSERT ON "
       <> context
-      <> ".folio_journal FOR EACH ROW EXECUTE FUNCTION public.fail_"
+      <> ".shire_journal FOR EACH ROW EXECUTE FUNCTION public.fail_"
       <> context
       <> "()",
   ])
   let result = work()
   on([
-    "DROP TRIGGER fail ON " <> context <> ".folio_journal",
+    "DROP TRIGGER fail ON " <> context <> ".shire_journal",
     "DROP FUNCTION public.fail_" <> context <> "()",
   ])
   result
@@ -273,7 +273,7 @@ fn faults(w: World) -> Nil {
 /// stands still for longer than that gives the other answers here, and they are
 /// right: none says that something was committed or refused, so the worker
 /// postpones the item, and the next delivery finishes it. Each round holds
-/// Folio to that. The answer of a machine that is in time is asked of one.
+/// Shire to that. The answer of a machine that is in time is asked of one.
 fn limited(w: World) -> Nil {
   let patient = runtime.within(w.asking, duration.milliseconds(1200))
   let later = fn(fault) { Unacknowledged(RetryLater(meter.reason(fault))) }
@@ -347,7 +347,7 @@ fn limited(w: World) -> Nil {
   let postponed = fn() {
     installed.number(
       w.pool,
-      "SELECT count(*) FROM asker.folio_pending WHERE available > due",
+      "SELECT count(*) FROM asker.shire_pending WHERE available > due",
     )
     == 1
   }
@@ -381,10 +381,10 @@ fn limited(w: World) -> Nil {
   )
 }
 
-@external(erlang, "folio_poller", "stop")
+@external(erlang, "shire_poller", "stop")
 fn stop(supervisor: process.Pid) -> Result(Nil, Fault)
 
-@external(erlang, "folio_ffi", "clock")
+@external(erlang, "shire_ffi", "clock")
 fn clock() -> Int
 
 /// Collect what the worker says until `enough`.
@@ -410,9 +410,9 @@ fn released(w: World) -> Nil {
   let rename = fn(from, to) {
     installed.execute(
       w.pool,
-      "ALTER VIEW helper.folio_revision_"
+      "ALTER VIEW helper.shire_revision_"
         <> from
-        <> " RENAME TO folio_revision_"
+        <> " RENAME TO shire_revision_"
         <> to,
     )
   }
@@ -548,7 +548,7 @@ fn deployments(pool: process.Name(pog.Message)) -> Nil {
     #(ticket, delivered(w, ticket))
   }
   let answers = fn() {
-    installed.number(pool, "SELECT count(*) FROM helper.folio_journal")
+    installed.number(pool, "SELECT count(*) FROM helper.shire_journal")
   }
   let before = answers()
   // The control: other IDs do not meet.

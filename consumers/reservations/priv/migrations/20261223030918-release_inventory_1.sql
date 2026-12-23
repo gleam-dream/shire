@@ -3,7 +3,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "inventory".folio_revision_0 RENAME TO folio_revision_1;
+ALTER VIEW "inventory".shire_revision_0 RENAME TO shire_revision_1;
 -- Add this release's changes below.
 CREATE TABLE inventory.skus (
   sku text PRIMARY KEY,
@@ -17,7 +17,7 @@ CREATE TABLE inventory.holds (
   sku text NOT NULL REFERENCES inventory.skus (sku),
   hold_id text NOT NULL,
   quantity bigint NOT NULL CHECK (quantity > 0),
-  -- Unix milliseconds, as Folio stamps a turn.
+  -- Unix milliseconds, as Shire stamps a turn.
   expires_at bigint NOT NULL,
   status text NOT NULL
     CHECK (status IN ('held', 'confirmed', 'released', 'expired')),
@@ -28,7 +28,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "inventory".folio_revision_1 RENAME TO folio_revision_0;
+ALTER VIEW "inventory".shire_revision_1 RENAME TO shire_revision_0;
 -- Undo them below.
 DROP TABLE inventory.holds, inventory.skus;
 --- migration:end

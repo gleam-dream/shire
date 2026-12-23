@@ -1,19 +1,8 @@
 //// Integers that a column does not hold, run by `postgres_check`. The driver
 //// drops the bits that do not fit, so a number past `bigint` was stored as
-//// another one. Folio makes it refuse such a number, for every pool that
-//// starts after Folio, and `runtime.open` refuses a pool that does not.
+//// another one. Shire makes it refuse such a number, for every pool that
+//// starts after Shire, and `runtime.open` refuses a pool that does not.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/internal/meter
-import folio/internal/moment
-import folio/internal/protocol.{Schema}
-import folio/internal/queries/sql as queries
-import folio/internal/sql
-import folio/port
-import folio/runtime.{Accepted}
-import folio/workflow
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -23,15 +12,26 @@ import gleam/option.{type Option, None, Some}
 import gleam/string
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/internal/meter
+import shire/internal/moment
+import shire/internal/protocol.{Schema}
+import shire/internal/queries/sql as queries
+import shire/internal/sql
+import shire/port
+import shire/runtime.{Accepted}
+import shire/workflow
 
 /// Run this while the driver's setting holds these modules, and no other.
-@external(erlang, "folio_test_claims", "with_modules")
+@external(erlang, "shire_test_claims", "with_modules")
 fn with_modules(modules: List(String), work: fn() -> a) -> a
 
-@external(erlang, "folio_test_claims", "claim")
+@external(erlang, "shire_test_claims", "claim")
 fn claim(send: String) -> a
 
-@external(erlang, "folio_integers", "install")
+@external(erlang, "shire_integers", "install")
 fn install() -> a
 
 type Pool =
@@ -63,9 +63,9 @@ pub fn run(
   io.println(
     "postgres: both ends of int8, int4 and int2 were stored as before, and one past each was refused, alone, in an array and beside a null",
   )
-  folios_own(pool)
+  shires_own(pool)
   io.println(
-    "postgres: a deadline and a time of Folio's kept 2^63-1 exactly and refused 2^63",
+    "postgres: a deadline and a time of Shire's kept 2^63-1 exactly and refused 2^63",
   )
   opened(pool, bare, connect)
   io.println(
@@ -204,17 +204,17 @@ fn marking(revision: Int) {
   #(definition, mark)
 }
 
-fn folios_own(pool: Pool) -> Nil {
+fn shires_own(pool: Pool) -> Nil {
   let #(definition, mark) = marking(1)
   let s = installed.open(definition, pool)
   let most = 9_223_372_036_854_775_807
   let assert Ok(#(_, Accepted(Nil))) = runtime.submit(s, "most", mark, most)
-  let pending = "SELECT due FROM integers.folio_pending"
+  let pending = "SELECT due FROM integers.shire_pending"
   let assert True = installed.number(pool, pending) == most
   let assert Error(error.Invalid("due time of deadline next of mark")) =
     runtime.submit(s, "past", mark, most + 1)
   let assert True = installed.number(pool, pending) == most
-  // Behind the bounds of Folio's own functions: its statements take the same
+  // Behind the bounds of Shire's own functions: its statements take the same
   // refusal, and no number that is not the one they were given.
   let schema = Schema("integers", [], 1)
   let call = fn() {
@@ -240,7 +240,7 @@ fn folios_own(pool: Pool) -> Nil {
   let assert Error(error.Internal("query parameters")) =
     queued("past", -most - 2)
   let assert 1 =
-    installed.number(pool, "SELECT count(*) FROM integers.folio_pending")
+    installed.number(pool, "SELECT count(*) FROM integers.shire_pending")
   // A revision that its column does not hold.
   let #(late, _) = marking(2_147_483_648)
   let assert Error(error.SchemaChanged) = runtime.open(late, pool)
@@ -248,7 +248,7 @@ fn folios_own(pool: Pool) -> Nil {
 }
 
 const refused =
-  "this pool does not refuse an integer that its column cannot hold: start it after the application folio, and leave int8, int4 and int2 to folio_integers in the setting `modules` of pg_types"
+  "this pool does not refuse an integer that its column cannot hold: start it after the application shire, and leave int8, int4 and int2 to shire_integers in the setting `modules` of pg_types"
 
 fn opened(
   pool: Pool,
@@ -262,19 +262,19 @@ fn opened(
   let assert Error(error.Internal(_)) = runtime.open(definition, bare)
   let assert 1 = installed.number(bare, "SELECT 1")
   let assert Ok(_) = runtime.open(definition, pool)
-  // Another module that takes one of the types after Folio.
+  // Another module that takes one of the types after Shire.
   list.each(kinds, fn(kind) {
     claim(kind.0 <> "send")
-    let taken = as_driven(connect, ["folio_integers", "folio_test_claims"])
+    let taken = as_driven(connect, ["shire_integers", "shire_test_claims"])
     let found = runtime.open(definition, taken)
     let assert True = found == Error(error.Internal(refused)) as kind.0
-    // Folio's own module after it takes the type back.
-    let kept = as_driven(connect, ["folio_test_claims", "folio_integers"])
+    // Shire's own module after it takes the type back.
+    let kept = as_driven(connect, ["shire_test_claims", "shire_integers"])
     let assert Ok(_) = runtime.open(definition, kept) as kind.0
   })
-  // A module for another type was there first, and Folio goes behind it, once.
+  // A module for another type was there first, and Shire goes behind it, once.
   let beside = {
-    use <- with_modules(["folio_test_types"])
+    use <- with_modules(["shire_test_types"])
     install()
     install()
     connected(connect)

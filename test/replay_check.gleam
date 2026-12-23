@@ -6,9 +6,6 @@
 //// behind.
 
 import capped.{type Capped, Rules, first}
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime.{Accepted, Comparison, Diverged, Refused, Reproduced, Turn}
 import gleam/erlang/process.{type Subject}
 import gleam/io
 import gleam/list
@@ -17,6 +14,9 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime.{Accepted, Comparison, Diverged, Refused, Reproduced, Turn}
 
 /// Open the schema with these rules and a receiver that reports each call
 /// to `calls`.
@@ -98,7 +98,7 @@ const unrecorded = "{\"v\":1,\"revision\":1}"
 fn rewrite(pool: process.Name(pog.Message), id: String, trace: String) -> Nil {
   let assert Ok(pog.Returned(1, _)) =
     pog.query(
-      "UPDATE replays.folio_journal SET trace=$2::text::json WHERE id=$1",
+      "UPDATE replays.shire_journal SET trace=$2::text::json WHERE id=$1",
     )
     |> pog.parameter(pog.text("input:" <> id))
     |> pog.parameter(pog.text(trace))
@@ -130,7 +130,7 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 /// Whatever is wrong with what a turn came to, a record that cannot be read is
@@ -229,7 +229,7 @@ fn came_to(
 ) -> Nil {
   let assert Ok(pog.Returned(1, _)) =
     pog.query(
-      "UPDATE replays.folio_journal SET result=$1, detail=$2 WHERE id='input:read'",
+      "UPDATE replays.shire_journal SET result=$1, detail=$2 WHERE id='input:read'",
     )
     |> pog.parameter(pog.text(result))
     |> pog.parameter(pog.text(detail))
@@ -290,7 +290,7 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   // A refusal that stays as recorded, for `replay_restored`.
   let assert Ok(#(_, Refused("cap"))) = runtime.submit(s, "kept", app.set, "b")
   // Evidence that does not decode is corruption, not a missing record, and so
-  // is a trace that Folio never wrote.
+  // is a trace that Shire never wrote.
   let assert Ok(#(_, Refused("cap"))) =
     runtime.submit(s, "damaged", app.set, "c")
   list.each(["{}", "{\"revision\":1}", "{\"v\":2,\"revision\":1}"], fn(trace) {
@@ -345,7 +345,7 @@ fn recorded_as(
 ) -> Nil {
   let assert Ok(pog.Returned(1, _)) =
     pog.query(
-      "UPDATE replays.folio_journal SET result=$2, detail=$3, trace=$4::text::json WHERE id=$1",
+      "UPDATE replays.shire_journal SET result=$2, detail=$3, trace=$4::text::json WHERE id=$1",
     )
     |> pog.parameter(pog.text(id))
     |> pog.parameter(pog.text(result))
@@ -365,7 +365,7 @@ fn unknown_results(
   let rows = fn() {
     installed.number(
       pool,
-      "SELECT (SELECT count(*) FROM replays.levels) * 1000000 + (SELECT count(*) FROM replays.owners) * 10000 + (SELECT count(*) FROM replays.folio_pending) * 100 + (SELECT count(*) FROM replays.folio_journal)",
+      "SELECT (SELECT count(*) FROM replays.levels) * 1000000 + (SELECT count(*) FROM replays.owners) * 10000 + (SELECT count(*) FROM replays.shire_pending) * 100 + (SELECT count(*) FROM replays.shire_journal)",
     )
   }
   let assert Ok(#(_, Accepted(Nil))) = runtime.submit(s, "owner", app.own, "o")

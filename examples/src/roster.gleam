@@ -2,15 +2,6 @@
 //// two people have disjoint rows, so checking row versions alone fails: a
 //// departure counts who is on duty, inside its own turn.
 
-import folio/codec
-import folio/context
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
-}
-import folio/runtime
-import folio/schedule.{Submit}
-import folio/simulation.{type Simulation}
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/io
@@ -18,6 +9,15 @@ import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import roster/sql
+import shire/codec
+import shire/context
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+}
+import shire/runtime
+import shire/schedule.{Submit}
+import shire/simulation.{type Simulation}
+import shire/workflow.{type Address, Accept, Refuse}
 
 /// A person, and whether they go on duty or off.
 pub type Change =

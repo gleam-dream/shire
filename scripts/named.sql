@@ -1,7 +1,7 @@
 -- What `scripts/check` looks for a person with after an erasure.
 --
 -- public.forms(text): the text as it is and as it stands inside base64, which
--- is how Folio writes keys and commands: base64 of parts that are base64 again.
+-- is how Shire writes keys and commands: base64 of parts that are base64 again.
 -- Base64 of a text depends on where in the whole the text begins, at one of
 -- three offsets. What its neighbours change at both ends is left out.
 CREATE FUNCTION public.forms(person text) RETURNS SETOF text
@@ -18,7 +18,7 @@ LANGUAGE sql IMMUTABLE AS $$
   )
   SELECT form FROM forms
 $$;
--- public.named(text): the tables of this database, Folio's and the
+-- public.named(text): the tables of this database, Shire's and the
 -- application's, that hold the text in a row, in any column, and in how many.
 CREATE FUNCTION public.named(person text) RETURNS TABLE (name text, holding bigint)
 LANGUAGE plpgsql AS $$

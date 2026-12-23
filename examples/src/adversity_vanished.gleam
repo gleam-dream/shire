@@ -1,5 +1,5 @@
 //// A host that vanishes closes nothing, so PostgreSQL would keep the session
-//// of its turn, with its locks. Folio has PostgreSQL end a transaction that
+//// of its turn, with its locks. Shire has PostgreSQL end a transaction that
 //// is idle for longer than its attempt may take.
 ////
 //// The host is a second program that is stopped by a signal: its kernel still
@@ -10,11 +10,6 @@ import adversity_support as s
 import bank
 import bank/sql
 import check
-import folio/codec
-import folio/error
-import folio/migration
-import folio/port
-import folio/runtime
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -26,6 +21,11 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import shire/codec
+import shire/error
+import shire/migration
+import shire/port
+import shire/runtime
 
 type Program
 
@@ -52,7 +52,7 @@ const margin = 200
 const soon = 2000
 
 pub fn main() -> Nil {
-  case s.env("FOLIO_ROLE") {
+  case s.env("SHIRE_ROLE") {
     "" -> judge()
     "migrator" as how | "unlimited migrator" as how -> migrator(how)
     how -> host(how)
@@ -67,7 +67,7 @@ fn host(how: String) -> Nil {
   let store =
     opened(check.connect(), fn(db) {
       use _ <- result.try(case how {
-        // The control: as if Folio had set no limit.
+        // The control: as if Shire had set no limit.
         "unlimited" -> idle(db, "0")
         _ -> Ok(Nil)
       })
@@ -216,7 +216,7 @@ fn judge() -> Nil {
     Nil
   }
   io.println(
-    "Vanished: CONTROL, without Folio's limit the other host was Busy for 3000 ms and a release failed on its lock",
+    "Vanished: CONTROL, without Shire's limit the other host was Busy for 3000 ms and a release failed on its lock",
   )
 
   // While a statement runs: its own limit ends it, and the turn with it.
@@ -279,9 +279,9 @@ fn vanished(
   work: fn(Program, Int) -> a,
 ) -> a {
   let environment = [
-    #("FOLIO_ROLE", how),
-    #("FOLIO_SOCKET", check.socket()),
-    #("FOLIO_DATABASE", check.own_database()),
+    #("SHIRE_ROLE", how),
+    #("SHIRE_SOCKET", check.socket()),
+    #("SHIRE_DATABASE", check.own_database()),
   ]
   use program, pid <- beside("adversity_vanished", environment)
   let assert Ok("saved " <> ms) = hear(program, 20_000) as how
@@ -328,7 +328,7 @@ fn release(look: pog.Connection, limit: String) {
         pog.execute(pog.query("SET LOCAL lock_timeout = '" <> limit <> "'"), db)
         |> result.map_error(Error),
       )
-      pog.query("ALTER VIEW bank.folio_revision_1 RENAME TO folio_revision_2")
+      pog.query("ALTER VIEW bank.shire_revision_1 RENAME TO shire_revision_2")
       |> pog.execute(db)
       |> result.map_error(Error)
       |> result.try(fn(_) { Error(Ok(Nil)) })
@@ -366,14 +366,14 @@ fn ended(pool, look: pog.Connection) -> Nil {
   let assert 0 =
     s.scalar(
       look,
-      "SELECT count(*) FROM bank.folio_journal WHERE id = 'input:always'",
+      "SELECT count(*) FROM bank.shire_journal WHERE id = 'input:always'",
     )
 
   // A worker whose sessions end does not count it against the item.
   again()
   let assert Ok(command) =
     codec.encode(codec.pair(codec.text, codec.integer), #("item", 1))
-  s.sql(look, "INSERT INTO bank.folio_pending (id, due, machine, command, depth)
+  s.sql(look, "INSERT INTO bank.shire_pending (id, due, machine, command, depth)
       VALUES ('work:item', 0, 'credit', '" <> command <> "', 0)")
   let #(store, _) = slow(12)
   let assert Ok(run) = runtime.start(store, duration.milliseconds(10))
@@ -383,9 +383,9 @@ fn ended(pool, look: pog.Connection) -> Nil {
     "ten attempts of the worker",
   )
   let assert 0 =
-    s.scalar(look, "SELECT failures::bigint FROM bank.folio_pending")
+    s.scalar(look, "SELECT failures::bigint FROM bank.shire_pending")
   s.until(
-    fn() { s.scalar(look, "SELECT count(*) FROM bank.folio_pending") == 0 },
+    fn() { s.scalar(look, "SELECT count(*) FROM bank.shire_pending") == 0 },
     20_000,
     "the item",
   )

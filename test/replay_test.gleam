@@ -4,11 +4,11 @@
 //// duplicate still returns the recorded outcome.
 
 import capped.{type Capped, Rules, first}
-import folio/port.{type Memory}
-import folio/runtime.{Accepted, Diverged, Owed, Refused, Reproduced}
 import gleam/dict
 import gleam/list
 import gleam/option.{Some}
+import shire/port.{type Memory}
+import shire/runtime.{Accepted, Diverged, Owed, Refused, Reproduced}
 
 @external(erlang, "replay_test_ffi", "writer")
 fn rules() -> capped.Rules

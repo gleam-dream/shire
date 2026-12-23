@@ -49,7 +49,7 @@ pub fn settled(at: Place, count: Int, unit: Int) -> List(String) {
     credited(at, count, unit),
     holds(
       "receipts",
-      "SELECT count(*) FROM desk.folio_journal WHERE machine = 'add'",
+      "SELECT count(*) FROM desk.shire_journal WHERE machine = 'add'",
     ),
     holds(
       "reminders",
@@ -62,7 +62,7 @@ pub fn settled(at: Place, count: Int, unit: Int) -> List(String) {
     ),
     expect(
       "pending",
-      number(at.db, "SELECT count(*) FROM desk.folio_pending"),
+      number(at.db, "SELECT count(*) FROM desk.shire_pending"),
       0,
     ),
   ])
@@ -70,12 +70,12 @@ pub fn settled(at: Place, count: Int, unit: Int) -> List(String) {
 
 /// Counts the receipt of a message ID.
 pub fn receipt(id: String) -> String {
-  "SELECT count(*) FROM desk.folio_journal WHERE id = 'input:" <> id <> "'"
+  "SELECT count(*) FROM desk.shire_journal WHERE id = 'input:" <> id <> "'"
 }
 
 /// Wait until the workers have done everything, or for `ms`.
 pub fn idle(at: Place, ms: Int) -> Nil {
-  waits(at.db, "SELECT count(*) FROM desk.folio_pending", 0, ms)
+  waits(at.db, "SELECT count(*) FROM desk.shire_pending", 0, ms)
 }
 
 /// Wait until the query gives this number, or for `ms`: what was waited for is
@@ -167,7 +167,7 @@ pub fn stamped(at: Place) -> List(String) {
       "turns with another time than the server's",
       number(
         at.db,
-        "SELECT count(*) FROM desk.folio_journal
+        "SELECT count(*) FROM desk.shire_journal
           WHERE abs(moment - extract(epoch FROM recorded_at) * 1000) > 5000",
       ),
       0,
@@ -178,7 +178,7 @@ pub fn stamped(at: Place) -> List(String) {
         at.db,
         "SELECT count(*) FROM (SELECT moment - lag(moment)
             OVER (PARTITION BY owner ORDER BY detail::bigint) AS later
-          FROM desk.folio_journal WHERE machine = 'add') AS turns WHERE later < 0",
+          FROM desk.shire_journal WHERE machine = 'add') AS turns WHERE later < 0",
       ),
       0,
     ),
@@ -188,7 +188,7 @@ pub fn stamped(at: Place) -> List(String) {
         at.db,
         "WITH turns AS (SELECT machine, right(owner, 2) AS account, moment,
             row_number() OVER (PARTITION BY owner ORDER BY moment) AS n
-          FROM desk.folio_journal)
+          FROM desk.shire_journal)
         SELECT count(*) FROM turns AS a JOIN turns AS r USING (account, n)
           WHERE a.machine = 'add' AND r.machine = 'remind' AND r.moment < a.moment + 50",
       ),

@@ -1,13 +1,6 @@
-//// `folio/conformance` on ports that agree, and on ports with one mistake
+//// `shire/conformance` on ports that agree, and on ports with one mistake
 //// each, which it must find. Run by `postgres_check`.
 
-import folio/codec
-import folio/conformance.{type Step, call, deliver, only_postgres, side}
-import folio/context
-import folio/error
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/runtime
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
@@ -22,6 +15,13 @@ import gleam/time/timestamp
 import installed
 import owing
 import pog
+import shire/codec
+import shire/conformance.{type Step, call, deliver, only_postgres, side}
+import shire/context
+import shire/error
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/runtime
+import shire/workflow.{type Address, Accept, Refuse}
 
 type Pool =
   process.Name(pog.Message)
@@ -263,7 +263,7 @@ fn compared(
 ) -> Result(List(String), String) {
   installed.execute(
     pool,
-    "TRUNCATE conform.kept, conform.marks, conform.folio_journal, conform.folio_instances, conform.folio_pending",
+    "TRUNCATE conform.kept, conform.marks, conform.shire_journal, conform.shire_instances, conform.shire_pending",
   )
   again(pool, pair, steps)
 }
@@ -558,7 +558,7 @@ fn obligations(pool: Pool) -> Nil {
   let changed = fn() {
     installed.execute(
       pool,
-      "UPDATE office.folio_obligations SET detail = 'other' WHERE id = 'input:b two' AND turn IS NOT NULL",
+      "UPDATE office.shire_obligations SET detail = 'other' WHERE id = 'input:b two' AND turn IS NOT NULL",
     )
     status()
   }

@@ -2,14 +2,6 @@
 //// of messages that do not end, and deliveries that the receiver refused.
 //// `scripts/check` runs it, and `scripts/planted` runs scenarios by name.
 
-import folio/conformance
-import folio/error.{TooEarly}
-import folio/internal/engine
-import folio/port.{type Postgres}
-import folio/runtime.{
-  Accepted, Diverged, Outlet, Own, Queued, Recorded, Refused, Reproduced,
-}
-import folio/telemetry
 import gate.{gated, held, session}
 import gleam/bool
 import gleam/dict
@@ -27,6 +19,14 @@ import installed
 import owing_check.{insist, until}
 import pog
 import reply_check.{cloned}
+import shire/conformance
+import shire/error.{TooEarly}
+import shire/internal/engine
+import shire/port.{type Postgres}
+import shire/runtime.{
+  Accepted, Diverged, Outlet, Own, Queued, Recorded, Refused, Reproduced,
+}
+import shire/telemetry
 import steps.{type Far, type Near}
 
 pub type Pool =
@@ -80,10 +80,10 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 pub fn world(database: String) -> World {
@@ -168,7 +168,7 @@ fn line(w: World) -> Nil {
     use <- working(other.here, 5)
     use <- working(other.here, 5)
     until("the steps", 3000, fn() {
-      count("SELECT count(*) FROM near.folio_pending") == 0
+      count("SELECT count(*) FROM near.shire_pending") == 0
     })
   }
   round("loose")
@@ -204,13 +204,13 @@ fn at_once(w: World) -> Nil {
   )
 }
 
-@external(erlang, "folio_test_ffi", "read")
+@external(erlang, "shire_test_ffi", "read")
 fn read(path: String) -> String
 
 /// A query that OPERATIONS.md quotes, in this schema.
 fn documented(name: String) -> String {
   read("scripts/" <> name)
-  |> string.replace("folio_", "near.folio_")
+  |> string.replace("shire_", "near.shire_")
   |> string.replace(";", "")
 }
 
@@ -287,13 +287,13 @@ fn held_back(w: World) -> Nil {
   // As OPERATIONS says how to discard an item.
   installed.execute(
     w.pool,
-    "DELETE FROM near.folio_pending WHERE id = '" <> here.id <> "' AND paused",
+    "DELETE FROM near.shire_pending WHERE id = '" <> here.id <> "' AND paused",
   )
   until("those behind it", 1000, fn() { list.length(noted(w)) == 7 })
   let assert ["b 2", "b 3"] = list.drop(noted(w), 5)
   installed.execute(
     w.pool,
-    "DELETE FROM near.folio_pending WHERE id = '" <> there.id <> "' AND paused",
+    "DELETE FROM near.shire_pending WHERE id = '" <> there.id <> "' AND paused",
   )
   until("those behind the other", 1000, fn() { list.length(noted(w)) == 9 })
   let assert ["a 2", "a 3"] = list.drop(noted(w), 7)
@@ -303,14 +303,14 @@ fn held_back(w: World) -> Nil {
 /// One that is discarded from the middle leaves the last behind the first.
 fn between(w: World) -> Nil {
   go(w, "a", "stuck here")
-  installed.execute(w.pool, "DELETE FROM near.folio_pending WHERE place = 1")
+  installed.execute(w.pool, "DELETE FROM near.shire_pending WHERE place = 1")
   use <- working(w.here, 5)
   until("the pause", 1000, fn() {
     runtime.quarantined(w.here, 10) |> result.map(list.length) == Ok(1)
   })
   let assert Queued(following: 1, untaken: None, ..) = queued(w, Own)
   let assert ["a beside"] = noted(w)
-  installed.execute(w.pool, "DELETE FROM near.folio_pending WHERE paused")
+  installed.execute(w.pool, "DELETE FROM near.shire_pending WHERE paused")
   until("the last", 1000, fn() { noted(w) == ["a beside", "a 3"] })
   io.println(
     "postgres: with the middle one discarded the last still waited for the first",
@@ -350,10 +350,10 @@ fn early(w: World) -> Nil {
   // A receiver that took the first is not enough: its receipt is.
   installed.execute(
     w.pool,
-    "UPDATE near.folio_pending SET available = 9000000000000000 WHERE place = 0",
+    "UPDATE near.shire_pending SET available = 9000000000000000 WHERE place = 0",
   )
   refused(1)
-  installed.execute(w.pool, "UPDATE near.folio_pending SET available = 0")
+  installed.execute(w.pool, "UPDATE near.shire_pending SET available = 0")
   taken(0)
   refused(2)
   taken(1)
@@ -372,7 +372,7 @@ type Looked {
   Looked(loop: String, times: Int, go: process.Subject(Bool))
 }
 
-@external(erlang, "folio_poller", "start")
+@external(erlang, "shire_poller", "start")
 fn start_loops(
   first: Int,
   lost: fn() -> Nil,
@@ -496,22 +496,22 @@ fn untracked(w: World) -> Nil {
           w,
           "SELECT DISTINCT relation::regclass::text || ' ' || locktype FROM pg_locks
              WHERE mode = 'SIReadLock' AND database = (SELECT oid FROM pg_database WHERE datname = current_database())
-               AND relation::regclass::text LIKE '%folio%' ORDER BY 1",
+               AND relation::regclass::text LIKE '%shire%' ORDER BY 1",
         )
         |> process.send(locks, _)
       })
     let assert Ok(found) = process.receive(locks, 0)
-    installed.execute(w.pool, "DELETE FROM near.folio_pending")
+    installed.execute(w.pool, "DELETE FROM near.shire_pending")
     found
   }
   // Enough rows that PostgreSQL reads by the index, as in a queue in use.
   installed.execute(
     w.pool,
-    "INSERT INTO near.folio_pending (id, due, machine, command, line, place, depth)
+    "INSERT INTO near.shire_pending (id, due, machine, command, line, place, depth)
        SELECT 'work:' || i, 9000000000000000, 'gone', '', 'line ' || i, 0, 0 FROM generate_series(1, 5000) i",
   )
-  installed.execute(w.pool, "ANALYZE near.folio_pending")
-  gated(w.pool, "near.folio_journal", "step")
+  installed.execute(w.pool, "ANALYZE near.shire_pending")
+  gated(w.pool, "near.shire_journal", "step")
   let alone = read(w, "a", "loose", 0)
   let following = read(w, "b", "line", 1)
   let assert True = alone != []
@@ -544,7 +544,7 @@ fn endless(w: World) -> Nil {
   let turns = fn() {
     installed.number(
       w.pool,
-      "SELECT count(*) FROM near.folio_journal WHERE machine = 'spin'",
+      "SELECT count(*) FROM near.shire_journal WHERE machine = 'spin'",
     )
   }
   use <- working(store, 5)
@@ -580,13 +580,13 @@ fn endless(w: World) -> Nil {
 /// says so before the receiver hears of the message.
 fn resumed(w: World) -> Nil {
   let stale = fn(id, begin: fn(String) -> runtime.Outcome(Nil, Nil), resume) {
-    installed.execute(w.pool, "DELETE FROM near.folio_pending")
+    installed.execute(w.pool, "DELETE FROM near.shire_pending")
     let assert Accepted(Nil) = begin(id)
-    installed.execute(w.pool, "UPDATE near.folio_pending SET depth = 100")
+    installed.execute(w.pool, "UPDATE near.shire_pending SET depth = 100")
     let assert Ok([ticket]) = runtime.ready(w.here, 10)
     installed.execute(
       w.pool,
-      "UPDATE near.folio_pending SET paused = true, reason = 'by hand'",
+      "UPDATE near.shire_pending SET paused = true, reason = 'by hand'",
     )
     resume(runtime.id(ticket))
     let assert #(_, Error(error.Obsolete)) = #(
@@ -609,7 +609,7 @@ fn resumed(w: World) -> Nil {
     Nil
   }
   let depth = fn() {
-    installed.number(w.pool, "SELECT depth FROM near.folio_pending")
+    installed.number(w.pool, "SELECT depth FROM near.shire_pending")
   }
   use resume <- list.each([#("one", one), #("all", all)])
   let #(how, resume) = resume
@@ -620,7 +620,7 @@ fn resumed(w: World) -> Nil {
   let go_on =
     stale("p " <> how, insist(w.here, _, w.near.ping, "p " <> how), resume)
   let there = fn() {
-    installed.number(w.pool, "SELECT count(*) FROM far.folio_journal")
+    installed.number(w.pool, "SELECT count(*) FROM far.shire_journal")
   }
   let before = there()
   go_on()
@@ -652,7 +652,7 @@ fn circle(w: World) -> Nil {
   // The turns of the workflows and the copying, and not those of the outlets.
   let turns = fn() {
     count(
-      "SELECT count(*) FROM (SELECT machine FROM near.folio_journal UNION ALL SELECT machine FROM far.folio_journal) all_turns
+      "SELECT count(*) FROM (SELECT machine FROM near.shire_journal UNION ALL SELECT machine FROM far.shire_journal) all_turns
          WHERE machine IN ('ping', 'pong', 'ask', 'answer', 'ring', 'rang', 'hear')",
     )
   }
@@ -671,7 +671,7 @@ fn circle(w: World) -> Nil {
     list.each(["near", "far"], fn(context) {
       installed.execute(
         w.pool,
-        "DELETE FROM " <> context <> ".folio_pending WHERE paused",
+        "DELETE FROM " <> context <> ".shire_pending WHERE paused",
       )
     })
   }
@@ -693,7 +693,7 @@ fn honest(w: World) -> Nil {
   let turns = fn(name) {
     installed.number(
       w.pool,
-      "SELECT count(*) FROM near.folio_journal WHERE owner = '" <> name <> "'",
+      "SELECT count(*) FROM near.shire_journal WHERE owner = '" <> name <> "'",
     )
   }
   let whole =
@@ -737,15 +737,15 @@ fn told(w: World) -> Nil {
   )
   installed.execute(
     w.pool,
-    "CREATE TRIGGER lost BEFORE INSERT ON near.folio_journal FOR EACH ROW EXECUTE FUNCTION public.lost()",
+    "CREATE TRIGGER lost BEFORE INSERT ON near.shire_journal FOR EACH ROW EXECUTE FUNCTION public.lost()",
   )
   list.each(all, fn(ticket) {
     let assert Error(error.Storage("53100")) = runtime.deliver(w.here, ticket)
   })
-  installed.execute(w.pool, "DROP TRIGGER lost ON near.folio_journal")
+  installed.execute(w.pool, "DROP TRIGGER lost ON near.shire_journal")
   working(store, 5, fn() {
     until("an empty queue", 1000, fn() {
-      installed.number(w.pool, "SELECT count(*) FROM near.folio_pending") == 0
+      installed.number(w.pool, "SELECT count(*) FROM near.shire_pending") == 0
     })
   })
   let came_to = fn(ticket) {
@@ -771,7 +771,7 @@ fn told(w: World) -> Nil {
   let assert 1 =
     installed.number(
       w.pool,
-      "SELECT count(*) FROM near.folio_journal j WHERE j::text LIKE '%a name%'",
+      "SELECT count(*) FROM near.shire_journal j WHERE j::text LIKE '%a name%'",
     )
   let assert [
     #("out", telemetry.Accepted),
@@ -802,19 +802,19 @@ fn damaged(w: World) -> Nil {
   go(w, "b", "refused")
   working(w.here, 5, fn() {
     until("an empty queue", 1000, fn() {
-      installed.number(w.pool, "SELECT count(*) FROM near.folio_pending") == 0
+      installed.number(w.pool, "SELECT count(*) FROM near.shire_pending") == 0
     })
   })
   // One receipt with these edits, one at a time.
   let edited = fn(which, edits) {
-    let row = "FROM near.folio_journal WHERE " <> which
+    let row = "FROM near.shire_journal WHERE " <> which
     let assert [id] = texts(w, "SELECT id " <> row)
     let assert [trace] = texts(w, "SELECT trace::text " <> row)
     let assert [result] = texts(w, "SELECT result " <> row)
     let write = fn(result, detail, trace) {
       let assert Ok(pog.Returned(1, _)) =
         pog.query(
-          "UPDATE near.folio_journal SET result = $2, detail = $3, trace = $4::text::json WHERE id = $1",
+          "UPDATE near.shire_journal SET result = $2, detail = $3, trace = $4::text::json WHERE id = $1",
         )
         |> pog.parameter(pog.text(id))
         |> pog.parameter(pog.text(result))
@@ -874,8 +874,8 @@ fn said(w: World) -> List(String) {
   texts(
     w,
     "SELECT j.context || ' ' || regexp_replace(j.machine, ':[0-9a-f-]{36}:', ':') || ' ' || j.result || ' ' || j.detail FROM (
-         SELECT 'near' AS context, id, machine, result, detail FROM near.folio_journal
-         UNION ALL SELECT 'far', id, machine, result, detail FROM far.folio_journal) j
+         SELECT 'near' AS context, id, machine, result, detail FROM near.shire_journal
+         UNION ALL SELECT 'far', id, machine, result, detail FROM far.shire_journal) j
        WHERE id LIKE 'work:%' ORDER BY 1",
   )
 }
@@ -895,13 +895,13 @@ fn elsewhere(w: World) -> Nil {
   until("empty queues", 1000, fn() {
     installed.number(
       w.pool,
-      "SELECT (SELECT count(*) FROM near.folio_pending) + (SELECT count(*) FROM far.folio_pending)",
+      "SELECT (SELECT count(*) FROM near.shire_pending) + (SELECT count(*) FROM far.shire_pending)",
     )
     == 0
   })
   let assert [
     "far answer ok ",
-    "far folio_reply:near:asks no ",
+    "far shire_reply:near:asks no ",
     "near asks no ",
     "near asks ok ",
     "near rang ok heard by far",
@@ -932,7 +932,7 @@ fn agreed(w: World) -> Nil {
   let next = conformance.deliver(duration.milliseconds(1000))
   let run = fn(how, deliveries) {
     let taken = list.repeat(next, deliveries)
-    installed.execute(w.pool, "DELETE FROM near.folio_pending")
+    installed.execute(w.pool, "DELETE FROM near.shire_pending")
     installed.execute(w.pool, "DELETE FROM near.notes")
     conformance.run(
       postgres: conformance.side(

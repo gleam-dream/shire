@@ -3,10 +3,6 @@
 //// durable SLA timer. Every timer carries the case revision it was armed
 //// for, so a stale or duplicated timer is refused instead of escalating.
 
-import folio/codec.{type Codec}
-import folio/context
-import folio/port.{type Db, type Failure, type Memory, type Port, type Postgres}
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/option.{type Option, None, Some}
@@ -15,6 +11,10 @@ import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 import pilot/moment
 import pilot/sql
+import shire/codec.{type Codec}
+import shire/context
+import shire/port.{type Db, type Failure, type Memory, type Port, type Postgres}
+import shire/workflow.{type Address, Accept, Refuse}
 
 pub type Status {
   Open

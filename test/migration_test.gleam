@@ -1,12 +1,12 @@
 //// The text of every migration file, whole. A template is frozen once a
-//// release of Folio has carried it: applications hold copies that Cigogne
+//// release of Shire has carried it: applications hold copies that Cigogne
 //// checks by digest. When one of these tests fails, restore the template; a
-//// change to Folio's tables is a new engine version with a file of its own.
+//// change to Shire's tables is a new engine version with a file of its own.
 
-import folio/migration
 import gleam/int
 import gleam/list
 import gleam/string
+import shire/migration
 
 const first =
   "--- migration:up
@@ -15,7 +15,7 @@ SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
 CREATE SCHEMA IF NOT EXISTS \"loans\";
-CREATE TABLE \"loans\".folio_journal (
+CREATE TABLE \"loans\".shire_journal (
   id text COLLATE \"C\" NOT NULL, owner text NOT NULL, machine text NOT NULL,
   command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
   detail text NOT NULL, trace json NOT NULL, sent text,
@@ -23,65 +23,65 @@ CREATE TABLE \"loans\".folio_journal (
   shard smallint NOT NULL GENERATED ALWAYS AS (
     get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 0)) STORED,
   PRIMARY KEY (shard, id));
-CREATE INDEX folio_trace_age
-  ON \"loans\".folio_journal (recorded_at, id) WHERE trace::text <> 'null';
-CREATE TABLE \"loans\".folio_instances (
+CREATE INDEX shire_trace_age
+  ON \"loans\".shire_journal (recorded_at, id) WHERE trace::text <> 'null';
+CREATE TABLE \"loans\".shire_instances (
   owner text COLLATE \"C\" PRIMARY KEY,
   turn text COLLATE \"C\" NOT NULL);
-CREATE FUNCTION \"loans\".folio_recorded() RETURNS trigger LANGUAGE plpgsql AS $folio$ BEGIN
-  IF NOT EXISTS (SELECT FROM \"loans\".folio_journal
+CREATE FUNCTION \"loans\".shire_recorded() RETURNS trigger LANGUAGE plpgsql AS $shire$ BEGIN
+  IF NOT EXISTS (SELECT FROM \"loans\".shire_journal
     WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\\'::text, '\\\\'::text), 'escape'::text)), 0)
       AND id = NEW.turn) THEN
     RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
-      CONSTRAINT = 'folio_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $folio$;
-CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON \"loans\".folio_instances
-  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION \"loans\".folio_recorded();
-CREATE TABLE \"loans\".folio_erased (
+      CONSTRAINT = 'shire_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $shire$;
+CREATE CONSTRAINT TRIGGER shire_turn_recorded AFTER INSERT OR UPDATE ON \"loans\".shire_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION \"loans\".shire_recorded();
+CREATE TABLE \"loans\".shire_erased (
   digest text COLLATE \"C\" PRIMARY KEY, recorded_at timestamptz NOT NULL);
-CREATE TABLE \"loans\".folio_pending (
+CREATE TABLE \"loans\".shire_pending (
   id text COLLATE \"C\" PRIMARY KEY, due bigint NOT NULL,
   machine text COLLATE \"C\" NOT NULL, command text COLLATE \"C\" NOT NULL,
   slot text COLLATE \"C\" UNIQUE, available bigint NOT NULL DEFAULT 0,
   failures integer NOT NULL DEFAULT 0, paused boolean NOT NULL DEFAULT false,
   reason text NOT NULL DEFAULT '', line text COLLATE \"C\",
   place integer NOT NULL DEFAULT 0, depth integer NOT NULL);
-CREATE INDEX folio_ready ON \"loans\".folio_pending (due, id);
-CREATE INDEX folio_line ON \"loans\".folio_pending (line, place) WHERE line IS NOT NULL;
-CREATE TABLE \"loans\".folio_formats (
+CREATE INDEX shire_ready ON \"loans\".shire_pending (due, id);
+CREATE INDEX shire_line ON \"loans\".shire_pending (line, place) WHERE line IS NOT NULL;
+CREATE TABLE \"loans\".shire_formats (
   workflow text COLLATE \"C\" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
-CREATE TABLE \"loans\".folio_obligations (
+CREATE TABLE \"loans\".shire_obligations (
   id text COLLATE \"C\" PRIMARY KEY, owner text COLLATE \"C\" NOT NULL,
   asker text COLLATE \"C\", sent text, turn text COLLATE \"C\",
   result text, detail text, reply text COLLATE \"C\",
-  CONSTRAINT folio_asked_whole CHECK (num_nulls(asker, sent) IN (0, 2)),
-  CONSTRAINT folio_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
-CREATE INDEX folio_owed ON \"loans\".folio_obligations (owner) WHERE turn IS NULL;
-CREATE TABLE \"loans\".folio_deployment (
+  CONSTRAINT shire_asked_whole CHECK (num_nulls(asker, sent) IN (0, 2)),
+  CONSTRAINT shire_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX shire_owed ON \"loans\".shire_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE \"loans\".shire_deployment (
   one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
-CREATE TABLE \"loans\".folio_links (
+CREATE TABLE \"loans\".shire_links (
   event text COLLATE \"C\" NOT NULL, name text COLLATE \"C\" NOT NULL,
   addresses text[] COLLATE \"C\" NOT NULL, asks boolean NOT NULL DEFAULT false,
   since bigint NOT NULL, ended bigint,
   PRIMARY KEY (event, name),
-  CONSTRAINT folio_outlet_fixed CHECK (CASE event WHEN ''
+  CONSTRAINT shire_outlet_fixed CHECK (CASE event WHEN ''
     THEN cardinality(addresses) = 1 AND ended IS NULL ELSE NOT asks END));
-CREATE VIEW \"loans\".folio_engine_1 AS SELECT 1 AS engine;
-CREATE VIEW \"loans\".folio_revision_0 AS SELECT true AS released;
+CREATE VIEW \"loans\".shire_engine_1 AS SELECT 1 AS engine;
+CREATE VIEW \"loans\".shire_revision_0 AS SELECT true AS released;
 --- migration:down
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-DROP VIEW \"loans\".folio_engine_1, \"loans\".folio_revision_0;
-DO $folio$ BEGIN
-  IF EXISTS (SELECT FROM \"loans\".folio_journal) OR EXISTS (SELECT FROM \"loans\".folio_erased)
-    OR EXISTS (SELECT FROM \"loans\".folio_pending) OR EXISTS (SELECT FROM \"loans\".folio_links WHERE event <> '') THEN
-    RAISE EXCEPTION 'the schema holds Folio receipts, pending work or subscriptions';
+DROP VIEW \"loans\".shire_engine_1, \"loans\".shire_revision_0;
+DO $shire$ BEGIN
+  IF EXISTS (SELECT FROM \"loans\".shire_journal) OR EXISTS (SELECT FROM \"loans\".shire_erased)
+    OR EXISTS (SELECT FROM \"loans\".shire_pending) OR EXISTS (SELECT FROM \"loans\".shire_links WHERE event <> '') THEN
+    RAISE EXCEPTION 'the schema holds Shire receipts, pending work or subscriptions';
   END IF;
-END $folio$;
-DROP TABLE \"loans\".folio_instances, \"loans\".folio_pending, \"loans\".folio_journal, \"loans\".folio_formats,
-  \"loans\".folio_erased, \"loans\".folio_obligations, \"loans\".folio_deployment, \"loans\".folio_links;
-DROP FUNCTION \"loans\".folio_recorded();
+END $shire$;
+DROP TABLE \"loans\".shire_instances, \"loans\".shire_pending, \"loans\".shire_journal, \"loans\".shire_formats,
+  \"loans\".shire_erased, \"loans\".shire_obligations, \"loans\".shire_deployment, \"loans\".shire_links;
+DROP FUNCTION \"loans\".shire_recorded();
 --- migration:end
 "
 
@@ -91,21 +91,21 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW \"loans\".folio_revision_6 RENAME TO folio_revision_7;
+ALTER VIEW \"loans\".shire_revision_6 RENAME TO shire_revision_7;
 -- Add this release's changes below.
 --- migration:down
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW \"loans\".folio_revision_7 RENAME TO folio_revision_6;
+ALTER VIEW \"loans\".shire_revision_7 RENAME TO shire_revision_6;
 -- Undo them below.
 --- migration:end
 "
 
 const besides =
   "--- migration:up
--- folio:beside <why the code that runs now may go on beside this file>
+-- shire:beside <why the code that runs now may go on beside this file>
 -- If it may not, write a release instead.
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
@@ -122,7 +122,7 @@ SET LOCAL idle_in_transaction_session_timeout = '4s';
 "
 
 pub fn first_file_test() {
-  let assert Ok(#("folio_loans_1", text)) = migration.file(["loans"])
+  let assert Ok(#("shire_loans_1", text)) = migration.file(["loans"])
   assert text == first
 }
 
@@ -147,7 +147,7 @@ pub fn schema_name_test() {
   let longest = string.repeat("a", 40)
   list.each(["order", "a1_b", longest], fn(name) {
     let assert Ok(#(step, text)) = migration.file([name])
-    assert step == "folio_" <> name <> "_1"
+    assert step == "shire_" <> name <> "_1"
     assert text == string.replace(first, "\"loans\"", "\"" <> name <> "\"")
   })
   list.each(
@@ -162,7 +162,7 @@ pub fn schema_name_test() {
       "public",
       "information_schema",
       "pg_loans",
-      "folio_loans",
+      "shire_loans",
       longest <> "a",
     ],
     fn(name) {
@@ -253,7 +253,7 @@ fn refused(
   assert !string.contains(problem, "\n")
 }
 
-/// Folio's tables for `loans`, and its first release.
+/// Shire's tables for `loans`, and its first release.
 fn base() -> List(#(String, String)) {
   [written(1, ["loans"]), written(2, ["loans", "1"])]
 }
@@ -261,7 +261,7 @@ fn base() -> List(#(String, String)) {
 pub fn check_several_schemas_test() {
   let files = [
     written(6, ["orders", "1"]),
-    own(7, up, "-- folio:beside the old code does not name the column\n"),
+    own(7, up, "-- shire:beside the old code does not name the column\n"),
     written(5, ["loans", "2"]),
     written(3, ["orders"]),
     ..base()
@@ -288,15 +288,15 @@ pub fn check_accepts_test() {
     |> edited("changes below.\n", "changes below.\nCREATE TABLE loans.a ();\n")
   accepted([install, changed])
   accepted([install, edited(changed, "\n", "\r\n")])
-  // Rights on a view of Folio's move nothing.
+  // Rights on a view of Shire's move nothing.
   accepted([
     install,
     release,
     own(
       3,
       up,
-      "-- folio:beside rights only
-GRANT SELECT ON loans.folio_revision_1 TO app;
+      "-- shire:beside rights only
+GRANT SELECT ON loans.shire_revision_1 TO app;
 ",
     ),
   ])
@@ -304,24 +304,24 @@ GRANT SELECT ON loans.folio_revision_1 TO app;
   list.each([" disable_transaction", ":disable_transaction"], fn(option) {
     accepted([
       install,
-      own(3, up <> option, "-- folio:beside an index changes no answer\n"),
+      own(3, up <> option, "-- shire:beside an index changes no answer\n"),
     ])
   })
   // A reason in another script.
-  accepted([install, own(3, up, "-- folio:beside 古いコードは読まない\n")])
+  accepted([install, own(3, up, "-- shire:beside 古いコードは読まない\n")])
   // A name that only looks like a release's.
   accepted([
     install,
-    stamped(3, "release_notes_2", own(3, up, "-- folio:beside new table\n").1),
+    stamped(3, "release_notes_2", own(3, up, "-- shire:beside new table\n").1),
   ])
 }
 
 pub fn check_nothing_test() {
-  let nothing = "no file that creates Folio's tables"
+  let nothing = "no file that creates Shire's tables"
   let assert Error(reason) = migration.check([])
   assert string.contains(reason, nothing)
   let assert Error(reason) =
-    migration.check([own(3, up, "-- folio:beside a reason\n")])
+    migration.check([own(3, up, "-- shire:beside a reason\n")])
   assert string.contains(reason, nothing)
 }
 
@@ -330,7 +330,7 @@ pub fn check_silent_file_test() {
   refused([file, ..base()], file, "it moves no revision")
   let file = own(3, up, "-- The old code does not name the column.\n")
   refused([file, ..base()], file, "it moves no revision")
-  let file = own(3, up, "-- folio:besides a reason\n")
+  let file = own(3, up, "-- shire:besides a reason\n")
   refused([file, ..base()], file, "it moves no revision")
 }
 
@@ -347,18 +347,18 @@ pub fn check_untouched_beside_test() {
 
 pub fn check_empty_reason_test() {
   list.each(["", " ", " ...", " <>", " -- 1!", " \u{2014}\u{2026}"], fn(reason) {
-    let file = own(3, up, "-- folio:beside" <> reason <> "\n")
+    let file = own(3, up, "-- shire:beside" <> reason <> "\n")
     refused([file, ..base()], file, "gives no reason")
   })
   // A second line does not make up for the untouched one.
   let file =
     written(3, ["loans", "beside", "notes"])
-    |> edited("-- If it", "-- folio:beside a reason\n-- If it")
+    |> edited("-- If it", "-- shire:beside a reason\n-- If it")
   refused([file, ..base()], file, "gives no reason")
 }
 
 pub fn check_mark_elsewhere_test() {
-  let mark = "-- folio:beside a reason\n"
+  let mark = "-- shire:beside a reason\n"
   let misplaced = fn(file) {
     refused([file, ..base()], file, "counts only above the first statement")
   }
@@ -425,7 +425,7 @@ pub fn check_edited_up_test() {
   wrong("'4s'", "'60s'")
   wrong("SET TRANSACTION", "CREATE TABLE loans.a ();\nSET TRANSACTION")
   wrong("ALTER VIEW", "CREATE TABLE loans.a ();\nALTER VIEW")
-  wrong("TO folio_revision_1", "TO folio_revision_2")
+  wrong("TO shire_revision_1", "TO shire_revision_2")
   wrong("\"loans\"", "\"orders\"")
 }
 
@@ -441,7 +441,7 @@ pub fn check_edited_down_test() {
     refused([install, file], file, back)
   }
   wrong("ALTER VIEW", "-- ALTER VIEW")
-  wrong("ALTER VIEW \"loans\".folio_revision_1 RENAME TO folio_revision_0;", "")
+  wrong("ALTER VIEW \"loans\".shire_revision_1 RENAME TO shire_revision_0;", "")
   wrong("SET LOCAL statement_timeout = '4s';\n", "")
   wrong("SET LOCAL idle_in_transaction_session_timeout = '4s';\n", "")
   wrong("SET LOCAL", "DROP TABLE loans.a;\nSET LOCAL")
@@ -451,7 +451,7 @@ pub fn check_moves_again_test() {
   let install = written(1, ["loans"])
   let file = written(2, ["loans", "1"])
   let again =
-    "ALTER VIEW loans.folio_revision_1\n  rename  to folio_revision_2;\n"
+    "ALTER VIEW loans.shire_revision_1\n  rename  to shire_revision_2;\n"
   let twice = "it renames a revision more than once"
   let up = edited(file, "changes below.\n", "changes below.\n" <> again)
   refused([install, up], up, twice)
@@ -471,7 +471,7 @@ pub fn check_both_test() {
   let install = written(1, ["loans"])
   let file =
     written(2, ["loans", "1"])
-    |> edited(up <> "\n", up <> "\n-- folio:beside nothing changes\n")
+    |> edited(up <> "\n", up <> "\n-- shire:beside nothing changes\n")
   refused([install, file], file, "both")
 }
 
@@ -485,12 +485,12 @@ pub fn check_hidden_release_test() {
     own(
       3,
       up,
-      "-- folio:beside nothing changes
-ALTER VIEW \"loans\".folio_revision_1 RENAME TO \"folio_revision_2\";
+      "-- shire:beside nothing changes
+ALTER VIEW \"loans\".shire_revision_1 RENAME TO \"shire_revision_2\";
 ",
     )
   refused([file, ..base()], file, unnamed)
-  // Folio's tables come first, and `loans` has them only in `base`.
+  // Shire's tables come first, and `loans` has them only in `base`.
   let file = written(3, ["orders", "1"])
   refused([file, ..base()], file, unnamed)
 }
@@ -507,7 +507,7 @@ pub fn check_first_file_test() {
 
 /// Only what Cigogne reads.
 pub fn check_other_files_test() {
-  let text = own(3, up, "-- folio:beside a reason\n").1
+  let text = own(3, up, "-- shire:beside a reason\n").1
   list.each(
     [
       "README.md", "V3__block_members.sql", "003_block_members.up.sql",
@@ -521,7 +521,7 @@ pub fn check_other_files_test() {
   )
   list.each(["up", "down", "end"], fn(guard) {
     let file =
-      own(3, up, "-- folio:beside a reason\n")
+      own(3, up, "-- shire:beside a reason\n")
       |> edited("--- migration:" <> guard, "-- " <> guard)
     refused([file, ..base()], file, "has no line `--- migration:" <> guard)
   })

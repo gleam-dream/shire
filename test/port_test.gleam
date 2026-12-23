@@ -1,13 +1,13 @@
-//// Written ports in memory, and the parts of `folio/port` that need no
+//// Written ports in memory, and the parts of `shire/port` that need no
 //// database. `port_check` runs the shared scenarios and the PostgreSQL
 //// behaviour.
 
-import folio/error
-import folio/port
-import folio/runtime.{Accepted, Refused}
 import gleam/dict
 import gleam/option.{Some}
 import ported.{type Ported, Rules, Tallies, plain}
+import shire/error
+import shire/port
+import shire/runtime.{Accepted, Refused}
 
 @external(erlang, "replay_test_ffi", "writer")
 fn rules() -> ported.Rules

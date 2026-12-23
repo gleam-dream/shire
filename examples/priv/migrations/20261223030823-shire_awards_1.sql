@@ -1,0 +1,74 @@
+--- migration:up
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
+CREATE SCHEMA IF NOT EXISTS "awards";
+CREATE TABLE "awards".shire_journal (
+  id text COLLATE "C" NOT NULL, owner text NOT NULL, machine text NOT NULL,
+  command text NOT NULL, moment bigint NOT NULL, result text NOT NULL,
+  detail text NOT NULL, trace json NOT NULL, sent text,
+  recorded_at timestamptz NOT NULL DEFAULT statement_timestamp(),
+  shard smallint NOT NULL GENERATED ALWAYS AS (
+    get_byte(sha256(decode(replace(id, '\'::text, '\\'::text), 'escape'::text)), 0)) STORED,
+  PRIMARY KEY (shard, id));
+CREATE INDEX shire_trace_age
+  ON "awards".shire_journal (recorded_at, id) WHERE trace::text <> 'null';
+CREATE TABLE "awards".shire_instances (
+  owner text COLLATE "C" PRIMARY KEY,
+  turn text COLLATE "C" NOT NULL);
+CREATE FUNCTION "awards".shire_recorded() RETURNS trigger LANGUAGE plpgsql AS $shire$ BEGIN
+  IF NOT EXISTS (SELECT FROM "awards".shire_journal
+    WHERE shard = get_byte(sha256(decode(replace(NEW.turn, '\'::text, '\\'::text), 'escape'::text)), 0)
+      AND id = NEW.turn) THEN
+    RAISE EXCEPTION 'the turn has no receipt' USING ERRCODE = 'foreign_key_violation',
+      CONSTRAINT = 'shire_turn_recorded', DETAIL = NEW.turn; END IF; RETURN NULL; END $shire$;
+CREATE CONSTRAINT TRIGGER shire_turn_recorded AFTER INSERT OR UPDATE ON "awards".shire_instances
+  DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION "awards".shire_recorded();
+CREATE TABLE "awards".shire_erased (
+  digest text COLLATE "C" PRIMARY KEY, recorded_at timestamptz NOT NULL);
+CREATE TABLE "awards".shire_pending (
+  id text COLLATE "C" PRIMARY KEY, due bigint NOT NULL,
+  machine text COLLATE "C" NOT NULL, command text COLLATE "C" NOT NULL,
+  slot text COLLATE "C" UNIQUE, available bigint NOT NULL DEFAULT 0,
+  failures integer NOT NULL DEFAULT 0, paused boolean NOT NULL DEFAULT false,
+  reason text NOT NULL DEFAULT '', line text COLLATE "C",
+  place integer NOT NULL DEFAULT 0, depth integer NOT NULL);
+CREATE INDEX shire_ready ON "awards".shire_pending (due, id);
+CREATE INDEX shire_line ON "awards".shire_pending (line, place) WHERE line IS NOT NULL;
+CREATE TABLE "awards".shire_formats (
+  workflow text COLLATE "C" PRIMARY KEY, revision integer NOT NULL, shape text NOT NULL);
+CREATE TABLE "awards".shire_obligations (
+  id text COLLATE "C" PRIMARY KEY, owner text COLLATE "C" NOT NULL,
+  asker text COLLATE "C", sent text, turn text COLLATE "C",
+  result text, detail text, reply text COLLATE "C",
+  CONSTRAINT shire_asked_whole CHECK (num_nulls(asker, sent) IN (0, 2)),
+  CONSTRAINT shire_settled_whole CHECK (num_nulls(turn, result, detail) IN (0, 3)));
+CREATE INDEX shire_owed ON "awards".shire_obligations (owner) WHERE turn IS NULL;
+CREATE TABLE "awards".shire_deployment (
+  one boolean PRIMARY KEY CHECK (one), id text NOT NULL, copy text);
+CREATE TABLE "awards".shire_links (
+  event text COLLATE "C" NOT NULL, name text COLLATE "C" NOT NULL,
+  addresses text[] COLLATE "C" NOT NULL, asks boolean NOT NULL DEFAULT false,
+  since bigint NOT NULL, ended bigint,
+  PRIMARY KEY (event, name),
+  CONSTRAINT shire_outlet_fixed CHECK (CASE event WHEN ''
+    THEN cardinality(addresses) = 1 AND ended IS NULL ELSE NOT asks END));
+CREATE VIEW "awards".shire_engine_1 AS SELECT 1 AS engine;
+CREATE VIEW "awards".shire_revision_0 AS SELECT true AS released;
+--- migration:down
+SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
+SET LOCAL lock_timeout = '2s';
+SET LOCAL statement_timeout = '4s';
+SET LOCAL idle_in_transaction_session_timeout = '4s';
+DROP VIEW "awards".shire_engine_1, "awards".shire_revision_0;
+DO $shire$ BEGIN
+  IF EXISTS (SELECT FROM "awards".shire_journal) OR EXISTS (SELECT FROM "awards".shire_erased)
+    OR EXISTS (SELECT FROM "awards".shire_pending) OR EXISTS (SELECT FROM "awards".shire_links WHERE event <> '') THEN
+    RAISE EXCEPTION 'the schema holds Shire receipts, pending work or subscriptions';
+  END IF;
+END $shire$;
+DROP TABLE "awards".shire_instances, "awards".shire_pending, "awards".shire_journal, "awards".shire_formats,
+  "awards".shire_erased, "awards".shire_obligations, "awards".shire_deployment, "awards".shire_links;
+DROP FUNCTION "awards".shire_recorded();
+--- migration:end

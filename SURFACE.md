@@ -1,30 +1,30 @@
-# Folio's public surface
+# Shire's public surface
 
 For the library's owner and contributors: what an application may import, and
 why it has this shape. The documentation of each function is in its module
 (`gleam docs build`).
 
-Thirteen modules are public. Everything under `folio/internal` is not, although
+Thirteen modules are public. Everything under `shire/internal` is not, although
 Gleam cannot stop another package from importing it. Nothing is frozen before a
 published 1.0.
 
 | Module | An application uses it to |
 | --- | --- |
-| [`folio/codec`](#foliocodec) | say how a value is written as text |
-| [`folio/context`](#foliocontext) | declare a context and seal it |
-| [`folio/workflow`](#folioworkflow) | give a workflow its address and rules |
-| [`folio/port`](#folioport) | let a workflow reach its data |
-| [`folio/runtime`](#folioruntime) | run a definition, and look at what it recorded |
-| [`folio/error`](#folioerror) | handle what went wrong |
-| [`folio/event`](#folioevent) | announce what happened, and subscribe to it |
-| [`folio/link`](#foliolink) | join an outlet to an address of another context |
-| [`folio/simulation`](#foliosimulation) | run schedules of one or several contexts in memory, in tests |
-| [`folio/schedule`](#folioschedule) | write such a schedule, and read what it did |
-| [`folio/telemetry`](#foliotelemetry) | hear how each call of a store ended, and where its time went |
-| [`folio/conformance`](#folioconformance) | compare its memory ports with its PostgreSQL ports, in tests |
-| [`folio/migration`](#foliomigration) | write and check migration files, from the command line |
+| [`shire/codec`](#shirecodec) | say how a value is written as text |
+| [`shire/context`](#shirecontext) | declare a context and seal it |
+| [`shire/workflow`](#shireworkflow) | give a workflow its address and rules |
+| [`shire/port`](#shireport) | let a workflow reach its data |
+| [`shire/runtime`](#shireruntime) | run a definition, and look at what it recorded |
+| [`shire/error`](#shireerror) | handle what went wrong |
+| [`shire/event`](#shireevent) | announce what happened, and subscribe to it |
+| [`shire/link`](#shirelink) | join an outlet to an address of another context |
+| [`shire/simulation`](#shiresimulation) | run schedules of one or several contexts in memory, in tests |
+| [`shire/schedule`](#shireschedule) | write such a schedule, and read what it did |
+| [`shire/telemetry`](#shiretelemetry) | hear how each call of a store ended, and where its time went |
+| [`shire/conformance`](#shireconformance) | compare its memory ports with its PostgreSQL ports, in tests |
+| [`shire/migration`](#shiremigration) | write and check migration files, from the command line |
 
-## `folio/codec`
+## `shire/codec`
 
 | Items | |
 | --- | --- |
@@ -36,12 +36,12 @@ published 1.0.
 | `map` | A type written as another codec writes its base |
 | `custom` | An encoding that the others cannot express |
 | `initial`, `upgrade`, `Revision` (`Previous`, `Current`) | A command, answer or refusal whose format changes later |
-| `format`, `encode`, `decode` | Use a codec directly, with the checks Folio makes |
+| `format`, `encode`, `decode` | Use a codec directly, with the checks Shire makes |
 
 A value is written only if its text decodes to the same value and holds no NUL
 at any depth.
 
-## `folio/context`
+## `shire/context`
 
 | Items | |
 | --- | --- |
@@ -50,7 +50,7 @@ at any depth.
 | `build` | Seal it, or say what is wrong: `Problem` (`Duplicate`, `InvalidName`, `ForeignDeclaration`, `Empty`, `Undefined`) |
 | `Builder(root, mode)`, `Definition(mode)`, `Root(k)`, `Rootless` | Types for annotations |
 
-## `folio/workflow`
+## `shire/workflow`
 
 | Items | |
 | --- | --- |
@@ -66,7 +66,7 @@ at any depth.
 `decide` is given the state, the facts, the command and the time. `react` is
 given the `Step`, as `save` is, and the time.
 
-## `folio/port`
+## `shire/port`
 
 | Items | |
 | --- | --- |
@@ -87,7 +87,7 @@ second.
 `Failure` is opaque and has no function to `Fault`: `runtime.read` runs a query
 outside a turn and answers with a `Fault`.
 
-## `folio/runtime`
+## `shire/runtime`
 
 | Items | |
 | --- | --- |
@@ -106,7 +106,7 @@ outside a turn and answers with a `Fault`.
 | `compare` → `Comparison`; `Difference` (`Tables`, `Revision`, `Formats`, `Unread`, `Turn`) | Ask a definition about a database before it serves there |
 | `backlog`, `quarantined`, `resume`, `resume_all`, `send_again`, `unanswered`, `prune_traces`, `detach`, `now`; `Backlog`, `Quarantined` | Operations |
 | `queues` → `Queued`; `Queue` (`Own`, `Outlet`, `Event`, `Subscriber`, `Reply`, `Unserved`) | What waits for whom, and why |
-| `erase` → `Erasure`; `forget` | Remove what Folio keeps of a person; let erased IDs go |
+| `erase` → `Erasure`; `forget` | Remove what Shire keeps of a person; let erased IDs go |
 | `Store(mode)` | Type for annotations |
 
 Here and in the other modules a time is a `Timestamp` and a length a `Duration`,
@@ -116,7 +116,7 @@ both of `gleam_time`. What `telemetry.Spent` measures is in microseconds.
 only a PostgreSQL store or definition. `at` and `data` take only a memory store.
 The rest takes both.
 
-## `folio/error`
+## `shire/error`
 
 `Fault` is why a call recorded nothing, or may not have:
 
@@ -137,11 +137,11 @@ The rest takes both.
 | `DuplicateDeadline(name)` | One turn armed or cancelled a deadline twice |
 | `Unacknowledged(declined)` | An outlet's receiver, or the other context of a link, answered `Declined` |
 | `Unanswered` | It gave no answer in its time, and may have done its work |
-| `Internal(reason)` | Folio could not complete an attempt |
+| `Internal(reason)` | Shire could not complete an attempt |
 
 `Declined` (`RetryLater`, `Rejected`) is what a receiver answers.
 
-## `folio/event`
+## `shire/event`
 
 | Items | |
 | --- | --- |
@@ -155,7 +155,7 @@ The functions that ask a database take only a PostgreSQL store: in memory the
 links of a simulation are the subscriptions. An `Event` is not an `Outlet`, so the
 compiler refuses to publish one or to give it a receiver by hand.
 
-## `folio/link`
+## `shire/link`
 
 | Items | |
 | --- | --- |
@@ -166,7 +166,7 @@ compiler refuses to publish one or to give it a receiver by hand.
 first one that serves an outlet is fixed in the sender's database: `runtime.link`
 answers `Invalid` to one with another address, or of the other kind.
 
-## `folio/simulation`
+## `shire/simulation`
 
 | Items | |
 | --- | --- |
@@ -175,7 +175,7 @@ answers `Invalid` to one with another address, or of the other kind.
 | `run` | Run one schedule |
 | `explore` | Make a schedule from a seed, and shorten it if it fails |
 
-## `folio/schedule`
+## `shire/schedule`
 
 | Items | |
 | --- | --- |
@@ -184,10 +184,10 @@ answers `Invalid` to one with another address, or of the other kind.
 | `Failure`, `Problem` (`Broken`, `Faulted`, `Raised`, `Unsettled`) | Why a run ended early, with its schedule |
 | `show` | A failure for a person, with the schedule as code for a test |
 
-A module of its own, because `folio/simulation` runs in an internal module that
+A module of its own, because `shire/simulation` runs in an internal module that
 needs these types, and an alias carries no constructors.
 
-## `folio/telemetry`
+## `shire/telemetry`
 
 | Items | |
 | --- | --- |
@@ -196,7 +196,7 @@ needs these types, and an alias carries no constructors.
 | `Call` (`Submit`, `Deliver`, `Read`, `Upkeep`), `Ending`, `Conflicts`, `Spent` | Which call, how it ended, why it ran again, and where its time went |
 | `Message` | The observer's name is a `Name(Message)` |
 
-## `folio/conformance`
+## `shire/conformance`
 
 | Items | |
 | --- | --- |
@@ -210,7 +210,7 @@ Each side has steps of its own, since an address belongs to one definition; the
 lists are compared before the first step. The report is text: nothing branches
 on it.
 
-## `folio/migration`
+## `shire/migration`
 
 `main` is the command that writes a file into `priv/migrations`, or checks
 every file there. `file` gives the same name and text without writing it, and
@@ -249,7 +249,7 @@ word of the command, so it writes no files for a context of that name.
 11. **The limit belongs to the store value.** `within` returns another value, as
     `checked` does, so one call can have its own without an argument on every
     function.
-12. **The application owns its tables.** Folio describes no table, writes none
+12. **The application owns its tables.** Shire describes no table, writes none
     but its own eight, and has no way to declare a rule over several rows. The
     port, the database's constraints and triggers, and a query that audits the
     rule do that. A decision only names the constraint.

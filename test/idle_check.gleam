@@ -1,12 +1,9 @@
-//// Every transaction of Folio has PostgreSQL end it when it is idle for longer
+//// Every transaction of Shire has PostgreSQL end it when it is idle for longer
 //// than its attempt may take, or a host that vanishes in one would leave its
 //// locks behind. This reads the limit inside each kind of transaction, and
 //// finds none left in the session. Run by `postgres_check`; what the limit does
 //// is in the example `adversity_vanished`.
 
-import folio/internal/moment
-import folio/port
-import folio/runtime.{Owed}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -19,6 +16,9 @@ import owing
 import owing_check.{until}
 import pog
 import read_check
+import shire/internal/moment
+import shire/port
+import shire/runtime.{Owed}
 
 type Pool =
   process.Name(pog.Message)
@@ -87,14 +87,14 @@ fn written(pool: Pool, look: Pool) -> Nil {
   let assert Ok(_) = runtime.deliver(s, ticket)
   installed.execute(
     look,
-    "INSERT INTO office.folio_pending (id, due, machine, command, depth)
+    "INSERT INTO office.shire_pending (id, due, machine, command, depth)
       VALUES ('work:none', 0, 'cases', 'no command', 0)",
   )
   let assert Ok(run) = runtime.start(s, duration.milliseconds(10))
   until("the pause", 500, fn() {
     installed.number(
       look,
-      "SELECT count(*) FROM office.folio_pending WHERE paused",
+      "SELECT count(*) FROM office.shire_pending WHERE paused",
     )
     == 1
   })
@@ -121,10 +121,10 @@ fn written(pool: Pool, look: Pool) -> Nil {
   let kinds = list.map(found, fn(row) { row.0 })
   list.each(
     [
-      "folio_deployment UPDATE", "folio_erased INSERT", "folio_formats INSERT",
-      "folio_instances INSERT", "folio_journal DELETE", "folio_journal INSERT",
-      "folio_obligations INSERT", "folio_obligations UPDATE",
-      "folio_pending DELETE", "folio_pending INSERT", "folio_pending UPDATE",
+      "shire_deployment UPDATE", "shire_erased INSERT", "shire_formats INSERT",
+      "shire_instances INSERT", "shire_journal DELETE", "shire_journal INSERT",
+      "shire_obligations INSERT", "shire_obligations UPDATE",
+      "shire_pending DELETE", "shire_pending INSERT", "shire_pending UPDATE",
     ],
     fn(kind) {
       let assert True = list.contains(kinds, kind)

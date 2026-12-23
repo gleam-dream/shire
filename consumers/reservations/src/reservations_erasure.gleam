@@ -1,14 +1,11 @@
 //// One customer erased from both contexts, across the link between them:
-//// `FOLIO_SOCKET=<dir> gleam run -m reservations_erasure` (see run.sh).
+//// `SHIRE_SOCKET=<dir> gleam run -m reservations_erasure` (see run.sh).
 ////
 //// Orders knows the customer. Inventory has only the IDs of their orders,
 //// which here hold the customer's name, so that every table of both databases
 //// can be looked through for it. Work is delivered by hand, one item after
 //// another, and what waits is known at each step.
 
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Erasure}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/io
@@ -23,6 +20,9 @@ import reservations/inventory
 import reservations/moment
 import reservations/orders
 import reservations/readback
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Erasure}
 
 @external(erlang, "reservations_ffi", "socket")
 fn socket() -> String
@@ -35,7 +35,7 @@ fn pool(database: String) -> process.Name(pog.Message) {
   let name = process.new_name("erasure_pool")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.database(database)
     |> pog.host(socket())
     |> pog.port(5432)
@@ -76,16 +76,16 @@ pub fn main() -> Nil {
   let assert Ok([asked, ..]) = runtime.ready(ordering, 10)
   deliver()
   let assert [
-    "orders.folio_instances",
-    "orders.folio_journal",
-    "orders.folio_obligations",
     "orders.lines",
     "orders.orders",
+    "orders.shire_instances",
+    "orders.shire_journal",
+    "orders.shire_obligations",
   ] = named(book)
   let assert [
-    "inventory.folio_instances",
-    "inventory.folio_journal",
     "inventory.holds",
+    "inventory.shire_instances",
+    "inventory.shire_journal",
   ] = named(shelves)
 
   // The entry in the application's list of erasures: the customer and the IDs,
@@ -105,7 +105,7 @@ pub fn main() -> Nil {
   // Inventory has not heard of it: its hold is still there, and orders says
   // that something waits.
   let assert Ok(Erasure(_, [_, _], [])) = runtime.erase(ordering, at_orders)
-  let assert ["orders.folio_pending"] = named(book)
+  let assert ["orders.shire_pending"] = named(book)
   let assert True = list.contains(named(shelves), "inventory.holds")
 
   // The sender first, until nothing waits there. Then no message about the
@@ -114,7 +114,7 @@ pub fn main() -> Nil {
   let assert Ok(Erasure(4, [], [])) = runtime.erase(ordering, at_orders)
   let assert Ok(Erasure(0, [], [])) = runtime.erase(ordering, at_orders)
   let assert [] = named(book)
-  let assert ["inventory.folio_instances", "inventory.folio_journal"] =
+  let assert ["inventory.shire_instances", "inventory.shire_journal"] =
     named(shelves)
   let assert Ok(Erasure(_, [], [])) = runtime.erase(stock, at_inventory)
   let assert Ok(Erasure(0, [], [])) = runtime.erase(stock, at_inventory)
@@ -126,7 +126,7 @@ pub fn main() -> Nil {
   let assert Error(error.Erased) =
     runtime.submit(
       stock,
-      "folio:orders:" <> runtime.id(asked),
+      "shire:orders:" <> runtime.id(asked),
       inv.hold,
       contract.Place("A", kept, 3, now + 600_000),
     )

@@ -13,12 +13,6 @@
 import adversity_shutdown/sql
 import adversity_support as s
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -30,6 +24,12 @@ import gleam/time/timestamp.{type Timestamp}
 import installed
 import pog
 import reminders
+import shire/codec
+import shire/context
+import shire/error
+import shire/port
+import shire/runtime
+import shire/workflow
 
 @external(erlang, "adversity_ffi", "supervisor_worker")
 fn supervisor_worker(sup: process.Pid) -> process.Pid
@@ -103,7 +103,7 @@ fn gated(entered: process.Subject(Entered)) {
 }
 
 fn pending(admin: pog.Connection, schema: String) -> Int {
-  s.scalar(admin, "SELECT count(*) FROM " <> schema <> ".folio_pending")
+  s.scalar(admin, "SELECT count(*) FROM " <> schema <> ".shire_pending")
 }
 
 fn receipts(admin: pog.Connection, schema: String, machine: String) -> Int {
@@ -111,7 +111,7 @@ fn receipts(admin: pog.Connection, schema: String, machine: String) -> Int {
     admin,
     "SELECT count(*) FROM "
       <> schema
-      <> ".folio_journal WHERE machine='"
+      <> ".shire_journal WHERE machine='"
       <> machine
       <> "'",
   )

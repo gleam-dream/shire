@@ -1,8 +1,6 @@
 //// Settling in a turn whose save breaks a constraint that the decision names,
 //// on PostgreSQL. `owing_test` has it in memory. `scripts/check` runs this.
 
-import folio/conformance.{call, side}
-import folio/runtime.{Accepted, Refused, Reproduced}
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -14,11 +12,13 @@ import owing.{Approve, Cancel, Open}
 import owing_check.{type World, insist, now, opened, rows, until, working}
 import pog
 import reply_check.{owed, quiet, told}
+import shire/conformance.{call, side}
+import shire/runtime.{Accepted, Refused, Reproduced}
 
 type Pool =
   process.Name(pog.Message)
 
-@external(erlang, "folio_test_ffi", "count")
+@external(erlang, "shire_test_ffi", "count")
 fn count(key: String) -> Int
 
 pub fn main() -> Nil {
@@ -37,7 +37,7 @@ pub fn main() -> Nil {
 fn emptied(pool: Pool) -> Nil {
   installed.execute(
     pool,
-    "TRUNCATE office.cases, office.folio_obligations, office.folio_pending, office.folio_instances, office.folio_journal, desk.told, desk.folio_pending, desk.folio_instances, desk.folio_journal",
+    "TRUNCATE office.cases, office.shire_obligations, office.shire_pending, office.shire_instances, office.shire_journal, desk.told, desk.shire_pending, desk.shire_instances, desk.shire_journal",
   )
 }
 
@@ -45,9 +45,9 @@ fn emptied(pool: Pool) -> Nil {
 fn left(pool: Pool) -> #(Int, Int, Int) {
   let n = fn(what) { installed.number(pool, "SELECT count(*) FROM " <> what) }
   #(
-    n("office.folio_obligations WHERE turn IS NOT NULL"),
-    n("office.folio_pending WHERE machine LIKE 'folio_reply:%'"),
-    n("office.folio_journal"),
+    n("office.shire_obligations WHERE turn IS NOT NULL"),
+    n("office.shire_pending WHERE machine LIKE 'shire_reply:%'"),
+    n("office.shire_journal"),
   )
 }
 
@@ -86,7 +86,7 @@ fn crowd(w: World) -> Nil {
   let assert 39 =
     installed.number(
       w.pool,
-      "SELECT count(*) FROM office.folio_pending WHERE machine = 'cases'",
+      "SELECT count(*) FROM office.shire_pending WHERE machine = 'cases'",
     )
   list.each(ids, fn(id) {
     let assert Ok(Reproduced) = runtime.replay(w.cases, id <> " yes")
@@ -161,13 +161,13 @@ fn accepted(pool: Pool) -> Nil {
   let assert 2 =
     installed.number(
       pool,
-      "SELECT count(DISTINCT turn) FROM office.folio_obligations",
+      "SELECT count(DISTINCT turn) FROM office.shire_obligations",
     )
   let assert Ok(Reproduced) = runtime.replay(cases, "b yes")
   let assert [] =
     rows(
       pool,
-      "SELECT id, trace::text FROM office.folio_journal WHERE trace::text LIKE '%broken%'",
+      "SELECT id, trace::text FROM office.shire_journal WHERE trace::text LIKE '%broken%'",
     )
   io.println(
     "postgres: a settlement whose first attempt broke the constraint and whose second did not was recorded once, with one reply and no word of the first",

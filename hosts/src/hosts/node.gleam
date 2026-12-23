@@ -3,7 +3,7 @@
 //// another except for `load`, and ends when the input ends.
 ////
 ////     work                       start the worker: `working`
-////     load <prefix> <count> <accounts> <callers> <folio | plain>
+////     load <prefix> <count> <accounts> <callers> <shire | plain>
 ////                                 submit that many IDs, each until it is
 ////                                 settled: `settled <id> <answer>`, and last
 ////                                 `loaded <prefix> <what it met>`
@@ -11,12 +11,9 @@
 ////     submit <id> <account> <ms>  submit once: `answer <id> <ms> <late> <answer>`
 ////     hold <turn | bare | call | none>
 ////                                 stop where a turn has saved, `bare` without
-////                                 the limit that Folio gave its session, or
+////                                 the limit that Shire gave its session, or
 ////                                 where the receiver was called: `held …`
 
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime
 import gleam/erlang/process.{type Subject}
 import gleam/int
 import gleam/io
@@ -29,6 +26,9 @@ import hosts/console.{held}
 import hosts/database.{First, Second, env}
 import hosts/desk.{type Desk}
 import pog
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime
 
 type Node {
   Node(

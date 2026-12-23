@@ -3,14 +3,6 @@
 //// non-decreasing times close to `runtime.now`, work that is not yet due is
 //// refused as too early, and an outlet receiver gets the stamped time.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/internal/engine
-import folio/internal/moment
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -22,6 +14,14 @@ import gleam/time/duration
 import gleam/time/timestamp
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/internal/engine
+import shire/internal/moment
+import shire/port
+import shire/runtime
+import shire/workflow
 
 type Clocks {
   Clocks(

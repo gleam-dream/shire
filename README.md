@@ -1,9 +1,9 @@
-# Folio
+# Shire
 
-Folio is a Gleam library for back-office workflows on the BEAM and PostgreSQL:
+Shire is a Gleam library for back-office workflows on the BEAM and PostgreSQL:
 work that takes days, has deadlines, and must not be done twice or half.
 
-You write each workflow as a pure decision over typed state. Folio runs it as a
+You write each workflow as a pure decision over typed state. Shire runs it as a
 **turn**: one PostgreSQL transaction that commits the new state, the answer, the
 work it queues and its deadlines together, or nothing. Sending the same request
 twice returns the first answer.
@@ -16,14 +16,14 @@ The same rules also run in memory, for tests and simulation.
 | --- | --- |
 | A workflow, which you write | Pure decisions: whether to accept a command, the change, and what follows from it |
 | The context, which you write | Rules that several workflows share, the ports, the constraints and the schema |
-| Folio's runtime | Isolation, atomicity, retries, receipts, and the delivery of queued work |
+| Shire's runtime | Isolation, atomicity, retries, receipts, and the delivery of queued work |
 
-**Folio trusts the SQL in your ports.** A `load` that leaves out a row a rule needs, or
-a query that writes where it should read, is a mistake that Folio cannot prevent.
-[DESIGN.md](DESIGN.md#what-folio-cannot-check) says what it does find, and what the
+**Shire trusts the SQL in your ports.** A `load` that leaves out a row a rule needs, or
+a query that writes where it should read, is a mistake that Shire cannot prevent.
+[DESIGN.md](DESIGN.md#what-shire-cannot-check) says what it does find, and what the
 database can keep for you.
 
-Folio is before 1.0 and has no licence yet. [RELEASE.md](RELEASE.md) says what is
+Shire is before 1.0 and has no licence yet. [RELEASE.md](RELEASE.md) says what is
 missing.
 
 ## Install
@@ -32,8 +32,8 @@ There is no Hex package. Use a path or a Git dependency in `gleam.toml`:
 
 ```toml
 [dependencies]
-folio = { path = "../folio" }
-# or: folio = { git = "<repository URL>", ref = "<commit>" }
+shire = { path = "../shire" }
+# or: shire = { git = "<repository URL>", ref = "<commit>" }
 gleam_time = ">= 1.12.0 and < 2.0.0"  # `Timestamp` and `Duration`
 pog = ">= 4.1.0 and < 4.2.0"          # the driver: the pool, and the generated queries
 gleam_erlang = ">= 1.3.0 and < 2.0.0" # the pool's name
@@ -152,7 +152,7 @@ pub fn new(port: LoanPort(mode)) -> Result(Loans(mode), context.Problem) {
 None of them sees a database. A refusal runs neither `evolve` nor `react`.
 
 Whoever has an address can submit any command that its codec takes. So only
-Folio's delivery should be able to say that a loan is overdue. `Clock` is opaque:
+Shire's delivery should be able to say that a loan is overdue. `Clock` is opaque:
 another module that writes `Overdue("emma", Clock)` does not compile. The codec
 stores only the book and puts the `Clock` back when the deadline is delivered.
 
@@ -208,12 +208,12 @@ With `c.member` as the key this does not compile: a `BookId` was expected.
 
 ### The tables
 
-Folio writes the migration files: one with its own eight tables, and one for
+Shire writes the migration files: one with its own eight tables, and one for
 your first release.
 
 ```sh
-gleam run -m folio/migration -- loans
-gleam run -m folio/migration -- loans 1
+gleam run -m shire/migration -- loans
+gleam run -m shire/migration -- loans 1
 ```
 
 Your tables go into the last, under its marked lines:
@@ -224,7 +224,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "loans".folio_revision_0 RENAME TO folio_revision_1;
+ALTER VIEW "loans".shire_revision_0 RENAME TO shire_revision_1;
 -- Add this release's changes below.
 CREATE TABLE loans.members (id text PRIMARY KEY);
 CREATE TABLE loans.loans (
@@ -238,7 +238,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "loans".folio_revision_1 RENAME TO folio_revision_0;
+ALTER VIEW "loans".shire_revision_1 RENAME TO shire_revision_0;
 -- Undo them below.
 DROP TABLE loans.loans, loans.members;
 --- migration:end
@@ -305,13 +305,13 @@ fn save(
 `save` cannot refuse: `decide` refuses, from what `load` returned. The foreign
 key stands behind that decision. The first query that fails ends the turn, and
 nothing is sent after it. The rules for a port's author are at the top of
-[`folio/port`](src/folio/port.gleam). One is easy to miss: let `load` read
+[`shire/port`](src/shire/port.gleam). One is easy to miss: let `load` read
 every row that `decide` relies on.
 
 **An integer that does not fit its column ends the turn.** The driver alone
-would store another number. Folio changes this for the whole node: every `pog`
-pool that starts after the application `folio` refuses such an integer, also a
-pool that Folio never uses.
+would store another number. Shire changes this for the whole node: every `pog`
+pool that starts after the application `shire` refuses such an integer, also a
+pool that Shire never uses.
 
 A `timestamp` column holds UTC to the microsecond. `now` has whole milliseconds,
 but a time from elsewhere can be finer: cut it before `evolve` keeps it.
@@ -319,7 +319,7 @@ but a time from elsewhere can be finer: cut it before `evolve` keeps it.
 ### In memory
 
 A test or a simulation can run the same rules over a value of your own. That
-takes a second port, and [`folio/conformance`](STORAGE.md#one-list-of-commands-both-stores)
+takes a second port, and [`shire/conformance`](STORAGE.md#one-list-of-commands-both-stores)
 finds where the two differ. An application that tests on PostgreSQL alone needs
 only the first.
 
@@ -398,7 +398,7 @@ worker, which here marks the loan late:
 ```gleam
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(app) = loans.new(loans.postgres())
-  // Checks Folio's tables and the revision, and runs no DDL.
+  // Checks Shire's tables and the revision, and runs no DDL.
   let assert Ok(store) = runtime.open(app.definition, pool)
   let db = pog.named_connection(pool)
   let assert Ok(_) = sql.add_member(db, "ana")
@@ -465,7 +465,7 @@ context that asked, also when the other one owes it and settles later. The same 
 let assert Ok(next) = runtime.link(reopened, pays(awards, bank), to: books)
 ```
 
-and in memory, where `folio/simulation` runs many orders of the deliveries,
+and in memory, where `shire/simulation` runs many orders of the deliveries,
 repeats them, and stops them after each commit. Each side commits by itself, so
 [read which of the two to use, and what they do not promise](STORAGE.md#sending-to-another-context).
 
@@ -491,7 +491,7 @@ rest for when you meet it.
 6. **Start it** with a [pool and a
    worker](OPERATIONS.md#starting-the-application) under a supervisor, and look at
    the [pool's size](OPERATIONS.md#pool-size-and-busy).
-7. **Check in CI**: `gleam run -m folio/migration -- check`
+7. **Check in CI**: `gleam run -m shire/migration -- check`
    ([what it reads](STORAGE.md#checking-every-file)) and
    `gleam run -m squirrel check`.
 8. **Install it**: [apply the files](OPERATIONS.md#install) as the owner, and
@@ -510,7 +510,7 @@ rest for when you meet it.
 | --- | --- |
 | [STORAGE.md](STORAGE.md) | write a context: what to load, rules over many rows, releases, tests |
 | [OPERATIONS.md](OPERATIONS.md) | run one: install, release, roles, supervision, monitoring, repair, backup |
-| [DESIGN.md](DESIGN.md) | know exactly what Folio guarantees, how, and where it stops |
+| [DESIGN.md](DESIGN.md) | know exactly what Shire guarantees, how, and where it stops |
 | [FAILURES.md](FAILURES.md) | see what was tested to go wrong |
 | [RESULTS.md](RESULTS.md) | see what the gate checks, and measurements |
 | [RELEASE.md](RELEASE.md), [PROPOSALS.md](PROPOSALS.md) | see what 1.0 needs, and which changes are open |
@@ -519,19 +519,19 @@ The modules, each with its own documentation:
 
 | Module | Holds |
 | --- | --- |
-| [`folio/context`](src/folio/context.gleam) | A named scope with its workflows: one schema on PostgreSQL. |
-| [`folio/workflow`](src/folio/workflow.gleam) | A workflow's address and rules, and the effects `react` returns. |
-| [`folio/port`](src/folio/port.gleam) | `load` and `save`, for PostgreSQL or memory. |
-| [`folio/runtime`](src/folio/runtime.gleam) | Stores, `submit` and `deliver`, audit and replay, the worker, operations. |
-| [`folio/codec`](src/folio/codec.gleam) | How commands, answers and keys are written as text. |
-| [`folio/error`](src/folio/error.gleam) | The faults. |
-| [`folio/telemetry`](src/folio/telemetry.gleam) | The events of an observed store, and the process that handles them. |
-| [`folio/migration`](src/folio/migration.gleam) | The command that writes migration files and checks them. |
-| [`folio/event`](src/folio/event.gleam) | What a context announces, who subscribes to it, and the past for a new listener. |
-| [`folio/link`](src/folio/link.gleam) | How an outlet of one context reaches an address of another. |
-| [`folio/simulation`](src/folio/simulation.gleam) | Many schedules of one or several contexts in memory, each repeatable. |
-| [`folio/schedule`](src/folio/schedule.gleam) | A schedule, its trace and its failure, as plain values. |
-| [`folio/conformance`](src/folio/conformance.gleam) | The same commands on a memory store and a PostgreSQL store, and the first difference. |
+| [`shire/context`](src/shire/context.gleam) | A named scope with its workflows: one schema on PostgreSQL. |
+| [`shire/workflow`](src/shire/workflow.gleam) | A workflow's address and rules, and the effects `react` returns. |
+| [`shire/port`](src/shire/port.gleam) | `load` and `save`, for PostgreSQL or memory. |
+| [`shire/runtime`](src/shire/runtime.gleam) | Stores, `submit` and `deliver`, audit and replay, the worker, operations. |
+| [`shire/codec`](src/shire/codec.gleam) | How commands, answers and keys are written as text. |
+| [`shire/error`](src/shire/error.gleam) | The faults. |
+| [`shire/telemetry`](src/shire/telemetry.gleam) | The events of an observed store, and the process that handles them. |
+| [`shire/migration`](src/shire/migration.gleam) | The command that writes migration files and checks them. |
+| [`shire/event`](src/shire/event.gleam) | What a context announces, who subscribes to it, and the past for a new listener. |
+| [`shire/link`](src/shire/link.gleam) | How an outlet of one context reaches an address of another. |
+| [`shire/simulation`](src/shire/simulation.gleam) | Many schedules of one or several contexts in memory, each repeatable. |
+| [`shire/schedule`](src/shire/schedule.gleam) | A schedule, its trace and its failure, as plain values. |
+| [`shire/conformance`](src/shire/conformance.gleam) | The same commands on a memory store and a PostgreSQL store, and the first difference. |
 
 Examples to read, in [`examples/src/`](examples/src/):
 
@@ -553,7 +553,7 @@ Three complete applications use only the public API:
 [a ledger](consumers/ledger/FRICTION.md); and
 [reservations](consumers/reservations/FRICTION.md) across two contexts.
 
-## Work on Folio
+## Work on Shire
 
 `gleam test` runs the unit tests. The scripts create and delete PostgreSQL
 clusters of their own and touch no existing database. They run from any folder
@@ -568,5 +568,5 @@ user that is not root.
 | `scripts/hosts` | Nodes that are killed, cut off or replaced, wrong clocks, and a failover, in containers of one machine. It needs Docker, and names an image that is missing. `--processes` needs no Docker. The gate only compiles it |
 | `scripts/generate <project>` | Writes the Gleam code of a project's SQL files |
 | `scripts/excerpts` | Compares the code in these documents with its sources |
-| `scripts/templates` | Compares the migration files Folio writes with those of the last release |
+| `scripts/templates` | Compares the migration files Shire writes with those of the last release |
 | `scripts/packaged <archive>` | Uses a source archive from an application outside the repository |

@@ -88,7 +88,7 @@ pub fn queued(
   }
 
   "-- The items in the queue.
-SELECT id, command FROM lanes.folio_pending
+SELECT id, command FROM lanes.shire_pending
 "
   |> pog.query
   |> pog.returning(decoder)
@@ -119,7 +119,7 @@ pub fn refused(
   }
 
   "-- The items that arrived after a later one of their instance.
-SELECT command FROM lanes.folio_journal WHERE machine = 'log' AND result <> 'ok'
+SELECT command FROM lanes.shire_journal WHERE machine = 'log' AND result <> 'ok'
 "
   |> pog.query
   |> pog.returning(decoder)

@@ -3,7 +3,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "adversity_deadlines".folio_revision_0 RENAME TO folio_revision_1;
+ALTER VIEW "adversity_deadlines".shire_revision_0 RENAME TO shire_revision_1;
 -- Add this release's changes below.
 -- Every arming of a lease's deadline, in order. Version zero cancelled it.
 CREATE TABLE adversity_deadlines.changes (
@@ -25,7 +25,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "adversity_deadlines".folio_revision_1 RENAME TO folio_revision_0;
+ALTER VIEW "adversity_deadlines".shire_revision_1 RENAME TO shire_revision_0;
 -- Undo them below.
 DROP TABLE adversity_deadlines.fired, adversity_deadlines.changes;
 --- migration:end

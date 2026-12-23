@@ -3,12 +3,6 @@
 //// a later turn renews, and an item that was postponed or paused after it was
 //// read.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted, Backlog}
-import folio/workflow.{type Address, type Outlet}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -18,6 +12,12 @@ import gleam/time/duration
 import gleam/time/timestamp
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted, Backlog}
+import shire/workflow.{type Address, type Outlet}
 import timing
 
 type Pool =
@@ -175,7 +175,7 @@ fn unrecorded(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   )
   installed.execute(
     pool,
-    "CREATE TRIGGER refuse BEFORE UPDATE OF failures ON held.folio_pending FOR EACH ROW EXECUTE FUNCTION held.refuse()",
+    "CREATE TRIGGER refuse BEFORE UPDATE OF failures ON held.shire_pending FOR EACH ROW EXECUTE FUNCTION held.refuse()",
   )
   let calls = process.new_subject()
   let assert Ok(serving) =
@@ -203,8 +203,8 @@ fn unrecorded(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   let count = fn(text) { list.count(seen, fn(one) { one == text }) }
   let assert True = list.all(others, fn(text) { count(text) == 1 })
   let assert Ok(Backlog(pending: 1, paused: 0, ..)) = runtime.backlog(store)
-  installed.execute(pool, "DROP TRIGGER refuse ON held.folio_pending")
-  installed.execute(pool, "DELETE FROM held.folio_pending")
+  installed.execute(pool, "DROP TRIGGER refuse ON held.shire_pending")
+  installed.execute(pool, "DELETE FROM held.shire_pending")
   io.println(
     "postgres: an item whose failure could not be recorded was postponed, and the forty behind it were delivered",
   )
@@ -269,7 +269,7 @@ fn renewed(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   arm(store, app, "renewed 1", 600_000)
   installed.execute(
     pool,
-    "UPDATE held.folio_pending SET paused = true, failures = 3, available = due, reason = 'callback'",
+    "UPDATE held.shire_pending SET paused = true, failures = 3, available = due, reason = 'callback'",
   )
   let assert Ok(Backlog(pending: 1, paused: 1, ..)) = runtime.backlog(store)
   arm(store, app, "renewed 2", 1)
@@ -286,7 +286,7 @@ fn overtaken(store: Store(Postgres), pool: Pool, app: App) -> Nil {
   arm(store, app, "overtaken 1", 1)
   let assert [ticket] = timing.ready(store, 1, 10)
   let set = fn(values) {
-    installed.execute(pool, "UPDATE held.folio_pending SET " <> values)
+    installed.execute(pool, "UPDATE held.shire_pending SET " <> values)
   }
   set("paused = true")
   let assert Error(error.Obsolete) = runtime.deliver(store, ticket)

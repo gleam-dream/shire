@@ -11,7 +11,7 @@ type Who {
   Worker
 }
 
-/// An attempt's end, as `folio/internal/sql` gives it to admission.
+/// An attempt's end, as `shire/internal/sql` gives it to admission.
 type Attempt {
   Done(Result(Nil, Fault))
   Contended(Nil)
@@ -21,7 +21,7 @@ type Fault {
   Busy
 }
 
-@external(erlang, "folio_admission", "with_slot")
+@external(erlang, "shire_admission", "with_slot")
 fn with_slot(
   scope: String,
   who: Who,
@@ -30,7 +30,7 @@ fn with_slot(
   work: fn() -> Attempt,
 ) -> Attempt
 
-@external(erlang, "folio_ffi", "clock")
+@external(erlang, "shire_ffi", "clock")
 fn clock() -> Int
 
 /// `scripts/planted` runs one of these tests by its name.
@@ -38,11 +38,11 @@ pub fn main() -> Nil {
   one("admission_test")
 }
 
-@external(erlang, "folio_test_ffi", "one")
+@external(erlang, "shire_test_ffi", "one")
 fn one(module: String) -> Nil
 
 /// How many turns of a context have a place, and how many wait for one.
-@external(erlang, "folio_test_ffi", "places")
+@external(erlang, "shire_test_ffi", "places")
 fn places(scope: String) -> #(Int, Int)
 
 /// A turn that has a place, and how to end it.

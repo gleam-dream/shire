@@ -2,16 +2,16 @@
 //// schedule that is tried, with deliveries that stop halfway.
 
 import feed.{Post}
-import folio/error
-import folio/internal/engine
-import folio/runtime
-import folio/schedule.{Deliver, Faulted, Settle, Submit}
-import folio/simulation
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/list
 import gleam/result
 import gleam/string
+import shire/error
+import shire/internal/engine
+import shire/runtime
+import shire/schedule.{Deliver, Faulted, Settle, Submit}
+import shire/simulation
 import shop.{type Book, Order}
 
 /// One test alone, for `scripts/planted`.
@@ -23,7 +23,7 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 type World =

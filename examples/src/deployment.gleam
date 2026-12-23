@@ -5,12 +5,6 @@
 
 import bank
 import check
-import folio/codec
-import folio/context
-import folio/error.{type Fault}
-import folio/port.{type Postgres}
-import folio/runtime
-import folio/workflow.{type Address}
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -22,6 +16,12 @@ import gleam/result
 import installed
 import pog
 import releases
+import shire/codec
+import shire/context
+import shire/error.{type Fault}
+import shire/port.{type Postgres}
+import shire/runtime
+import shire/workflow.{type Address}
 import timing
 
 type Name =
@@ -63,23 +63,23 @@ type Grant =
 
 const grants = [
   #("USAGE", "SCHEMA bank"),
-  #("SELECT", "bank.folio_engine_1"),
-  #("SELECT", "bank.folio_revision_1"),
-  #("SELECT", "bank.folio_erased"),
-  #("SELECT", "bank.folio_journal"),
-  #("INSERT", "bank.folio_journal"),
-  #("SELECT", "bank.folio_instances"),
-  #("INSERT", "bank.folio_instances"),
-  #("UPDATE", "bank.folio_instances"),
-  #("SELECT", "bank.folio_deployment"),
-  #("INSERT", "bank.folio_deployment"),
-  #("SELECT", "bank.folio_formats"),
-  #("INSERT", "bank.folio_formats"),
-  #("UPDATE", "bank.folio_formats"),
-  #("SELECT", "bank.folio_pending"),
-  #("INSERT", "bank.folio_pending"),
-  #("UPDATE", "bank.folio_pending"),
-  #("DELETE", "bank.folio_pending"),
+  #("SELECT", "bank.shire_engine_1"),
+  #("SELECT", "bank.shire_revision_1"),
+  #("SELECT", "bank.shire_erased"),
+  #("SELECT", "bank.shire_journal"),
+  #("INSERT", "bank.shire_journal"),
+  #("SELECT", "bank.shire_instances"),
+  #("INSERT", "bank.shire_instances"),
+  #("UPDATE", "bank.shire_instances"),
+  #("SELECT", "bank.shire_deployment"),
+  #("INSERT", "bank.shire_deployment"),
+  #("SELECT", "bank.shire_formats"),
+  #("INSERT", "bank.shire_formats"),
+  #("UPDATE", "bank.shire_formats"),
+  #("SELECT", "bank.shire_pending"),
+  #("INSERT", "bank.shire_pending"),
+  #("UPDATE", "bank.shire_pending"),
+  #("DELETE", "bank.shire_pending"),
   #("SELECT", "bank.accounts"),
   #("INSERT", "bank.accounts"),
   #("UPDATE", "bank.accounts"),
@@ -135,7 +135,7 @@ fn served(
   app: bank.Bank(Postgres),
   pass: String,
 ) -> Result(Nil, Fault) {
-  releases.execute(db, "DELETE FROM bank.folio_formats")
+  releases.execute(db, "DELETE FROM bank.shire_formats")
   let id = fn(step) { step <> "-" <> pass }
   use s <- result.try(runtime.open(app.program, role))
   use _ <- result.try(runtime.submit(s, id("a"), app.credit, #("a", 10)))
@@ -310,7 +310,7 @@ fn engine(db: pog.Connection, role: Name, app: bank.Bank(Postgres)) -> Nil {
   let assert Ok(s) = runtime.open(app.program, role)
   releases.execute(
     db,
-    "ALTER VIEW bank.folio_engine_1 RENAME TO folio_engine_2",
+    "ALTER VIEW bank.shire_engine_1 RENAME TO shire_engine_2",
   )
   let assert Error(error.SchemaChanged) =
     runtime.submit(s, "fenced", app.credit, #("c", 1))
@@ -318,7 +318,7 @@ fn engine(db: pog.Connection, role: Name, app: bank.Bank(Postgres)) -> Nil {
   let assert Error(error.SchemaChanged) = runtime.open(app.program, role)
   releases.execute(
     db,
-    "ALTER VIEW bank.folio_engine_2 RENAME TO folio_engine_1",
+    "ALTER VIEW bank.shire_engine_2 RENAME TO shire_engine_1",
   )
   let assert Ok(#(_, runtime.Accepted(2))) =
     runtime.submit(s, "fenced", app.credit, #("c", 2))

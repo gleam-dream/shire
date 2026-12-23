@@ -1,5 +1,5 @@
-//// What Folio knows of the driver's inside, run by `postgres_check`. pog has
-//// no limit for the wait for a connection, so Folio checks one out of the
+//// What Shire knows of the driver's inside, run by `postgres_check`. pog has
+//// no limit for the wait for a connection, so Shire checks one out of the
 //// pool itself. An update of pog or pgo that changes a shape fails here, and
 //// says which, before it can look like a pool that is always busy.
 
@@ -12,38 +12,38 @@ import gleam/string
 import installed
 import pog
 
-@external(erlang, "folio_test_ffi", "pool_shape")
+@external(erlang, "shire_test_ffi", "pool_shape")
 fn pool_shape(pool: pog.Connection, name: process.Name(pog.Message)) -> Nil
 
-@external(erlang, "folio_test_ffi", "connection_shape")
+@external(erlang, "shire_test_ffi", "connection_shape")
 fn connection_shape(
   connection: pog.Connection,
   name: process.Name(pog.Message),
 ) -> Nil
 
-@external(erlang, "folio_test_ffi", "raised")
+@external(erlang, "shire_test_ffi", "raised")
 fn raised(work: fn() -> a) -> Dynamic
 
-@external(erlang, "folio_test_ffi", "unknown_pool")
+@external(erlang, "shire_test_ffi", "unknown_pool")
 fn unknown_pool() -> Dynamic
 
-@external(erlang, "folio_ffi", "with_connection")
+@external(erlang, "shire_ffi", "with_connection")
 fn with_connection(
   pool: pog.Connection,
   until: Int,
   work: fn(pog.Connection) -> a,
 ) -> Result(a, Nil)
 
-@external(erlang, "folio_ffi", "driver")
+@external(erlang, "shire_ffi", "driver")
 fn driver(work: fn() -> a) -> Result(a, Nil)
 
-@external(erlang, "folio_test_ffi", "other_pool")
+@external(erlang, "shire_test_ffi", "other_pool")
 fn other_pool() -> pog.Connection
 
-@external(erlang, "folio_test_ffi", "dead")
+@external(erlang, "shire_test_ffi", "dead")
 fn dead(pool: process.Name(pog.Message)) -> Int
 
-@external(erlang, "folio_ffi", "clock")
+@external(erlang, "shire_ffi", "clock")
 fn clock() -> Int
 
 pub fn main() -> Nil {
@@ -66,7 +66,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
     })
     == unknown_pool()
   io.println(
-    "postgres: pog's pool, its connection and pgo's checkout have the shapes that Folio uses",
+    "postgres: pog's pool, its connection and pgo's checkout have the shapes that Shire uses",
   )
   let known = #([Lost, Lost, Lost], Raised)
   let assert True = driver_raises() == known as string.inspect(driver_raises())
@@ -82,14 +82,14 @@ type Made {
   Raised
 }
 
-@external(erlang, "folio_test_ffi", "driver_raises")
+@external(erlang, "shire_test_ffi", "driver_raises")
 fn driver_raises() -> #(List(Made), Made)
 
-@external(erlang, "folio_test_ffi", "unstarted")
+@external(erlang, "shire_test_ffi", "unstarted")
 fn unstarted() -> String
 
 /// The server ends every idle connection, as a restart does. pgo leaves them in
-/// the pool, and gives them out again after each failure. Folio throws them
+/// the pool, and gives them out again after each failure. Shire throws them
 /// away when it meets them: its own work runs, and so does what comes after it.
 fn closed(admin: pog.Connection) -> Nil {
   let assert Ok(_) =

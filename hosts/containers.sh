@@ -16,7 +16,7 @@ faketime=libfaketime-0.9.14-r0.apk
 faketime_from=https://dl-cdn.alpinelinux.org/alpine/v3.24/community/aarch64/$faketime
 faketime_sha256=552e6a7abc71b631c2e7cdfdaadbc2d1aa1624b6e518326197cf1742186d506f
 data=/var/lib/postgresql/data
-export HOSTS_RUN=${HOSTS_RUN:-folio-hosts-$$-$RANDOM}
+export HOSTS_RUN=${HOSTS_RUN:-shire-hosts-$$-$RANDOM}
 
 node() {
   local name="$HOSTS_RUN-$1" clock=
@@ -24,7 +24,7 @@ node() {
     clock="apk add --quiet --no-network /$faketime
       export LD_PRELOAD=/usr/lib/faketime/libfaketimeMT.so.1 FAKETIME=$4 FAKETIME_DONT_FAKE_MONOTONIC=1"
   fi
-  docker create -i --pull never --name "$name" --label "folio.hosts=$HOSTS_RUN" \
+  docker create -i --pull never --name "$name" --label "shire.hosts=$HOSTS_RUN" \
     --network "$HOSTS_RUN" --cap-add NET_ADMIN \
     -e HOSTS_NODE="$1" -e HOSTS_DATABASE="$2" -e HOSTS_RELEASE="$3" -e HOSTS_PASSWORD \
     -e HOSTS_FIRST_HOST=first -e HOSTS_FIRST_PORT=5432 \
@@ -66,14 +66,14 @@ heal() {
 # A host that vanished leaves its sessions there, so there is room for more.
 start_server() {
   POSTGRES_PASSWORD=$HOSTS_PASSWORD docker run -d --pull never --name "$2" \
-    --label "folio.hosts=$HOSTS_RUN" --network "$HOSTS_RUN-judge" \
+    --label "shire.hosts=$HOSTS_RUN" --network "$HOSTS_RUN-judge" \
     --cap-add NET_ADMIN --publish 127.0.0.1::5432 --volume "$2:$data" \
-    -e POSTGRES_USER=folio_test -e POSTGRES_PASSWORD "$postgres_image" \
+    -e POSTGRES_USER=shire_test -e POSTGRES_PASSWORD "$postgres_image" \
     -c max_connections=300 > /dev/null
   docker network connect --alias "$1" "$HOSTS_RUN" "$2"
   # While it makes its cluster, it listens on its socket only.
   for _ in {1..300}; do
-    if docker exec "$2" pg_isready -q -h 127.0.0.1 -U folio_test; then
+    if docker exec "$2" pg_isready -q -h 127.0.0.1 -U shire_test; then
       echo "$2" > "$HOSTS_FOLDER/$1.name"
       port=$(published "$2")
       return
@@ -88,7 +88,7 @@ published() {
   at=$(docker port "$1" 5432/tcp)
   echo "${at##*:}"
 }
-volume() { docker volume create --label "folio.hosts=$HOSTS_RUN" "$1" > /dev/null; }
+volume() { docker volume create --label "shire.hosts=$HOSTS_RUN" "$1" > /dev/null; }
 
 standby() {
   local first name
@@ -98,9 +98,9 @@ standby() {
   docker exec "$first" sh -c "echo 'host replication all all scram-sha-256' >> $data/pg_hba.conf"
   docker exec -u postgres "$first" pg_ctl reload > /dev/null
   PGPASSWORD=$HOSTS_PASSWORD docker run --rm --pull never --user postgres \
-    --name "$name-taken" --label "folio.hosts=$HOSTS_RUN" --network "$HOSTS_RUN" \
+    --name "$name-taken" --label "shire.hosts=$HOSTS_RUN" --network "$HOSTS_RUN" \
     --volume "$name:$data" -e PGPASSWORD "$postgres_image" \
-    pg_basebackup -h first -U folio_test -D "$data" -R -X stream -c fast
+    pg_basebackup -h first -U shire_test -D "$data" -R -X stream -c fast
   start_server next "$name"
 }
 
@@ -132,8 +132,8 @@ servers() {
     missing=1
   fi
   if [[ -n "$missing" ]]; then return 1; fi
-  docker network create --label "folio.hosts=$HOSTS_RUN" "$HOSTS_RUN" > /dev/null
-  docker network create --label "folio.hosts=$HOSTS_RUN" "$HOSTS_RUN-judge" > /dev/null
+  docker network create --label "shire.hosts=$HOSTS_RUN" "$HOSTS_RUN" > /dev/null
+  docker network create --label "shire.hosts=$HOSTS_RUN" "$HOSTS_RUN-judge" > /dev/null
   volume "$HOSTS_RUN-first"
   start_server first "$HOSTS_RUN-first"
   HOSTS_FIRST_PORT=$port
@@ -143,7 +143,7 @@ servers() {
 }
 
 remove() {
-  local mine="label=folio.hosts=$HOSTS_RUN"
+  local mine="label=shire.hosts=$HOSTS_RUN"
   # A run that was stopped may still have been making something.
   for _ in {1..20}; do
     docker ps -aq --filter "$mine" | xargs -n 20 docker rm -f -v > /dev/null 2>&1 || true

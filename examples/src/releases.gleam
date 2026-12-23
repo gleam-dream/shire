@@ -1,8 +1,7 @@
 //// Releases of contexts, for the tests of the release fence: the files that
-//// `folio/migration` writes, with the application's own statements under them,
+//// `shire/migration` writes, with the application's own statements under them,
 //// each applied in one transaction.
 
-import folio/migration
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -10,11 +9,12 @@ import gleam/list
 import gleam/result
 import gleam/string
 import pog
+import shire/migration
 
 pub type Refused =
   pog.TransactionError(pog.QueryError)
 
-/// One direction of a migration file of Folio's, as statements: the isolation
+/// One direction of a migration file of Shire's, as statements: the isolation
 /// level and the two timeouts first, then what the file does.
 fn file(arguments: List(String), direction: Direction) -> List(String) {
   let assert Ok(#(_, text)) = migration.file(arguments)
@@ -36,7 +36,7 @@ type Direction {
   Down
 }
 
-/// Install Folio's tables at revision 0, and the application's own. `$s`
+/// Install Shire's tables at revision 0, and the application's own. `$s`
 /// stands for the schema in every statement given to this module.
 pub fn install(
   db: pog.Connection,

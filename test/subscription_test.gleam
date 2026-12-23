@@ -1,10 +1,10 @@
 //// The rules for who hears an event, without a store.
 
-import folio/error
-import folio/internal/subscription.{type Subscription, Subscription, Wish}
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
+import shire/error
+import shire/internal/subscription.{type Subscription, Subscription, Wish}
 
 fn one() -> Subscription {
   Subscription(

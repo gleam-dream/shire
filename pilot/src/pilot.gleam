@@ -10,16 +10,12 @@
 ////   inspect [case]                   case state, backlog, quarantine
 ////   resume <id>                      deliver a quarantined item again
 ////   resume-all <reason>              the same for all with this reason
-////   erase <case>                     remove a resolved case, and what Folio
+////   erase <case>                     remove a resolved case, and what Shire
 ////                                    keeps of it (owner role)
 ////   smoke [memory]                   self-check (memory, then PostgreSQL)
 
 import cigogne
 import cigogne/config as cigogne_config
-import folio/error.{type Fault}
-import folio/port
-import folio/runtime
-import folio/telemetry
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -37,6 +33,10 @@ import pilot/config.{type Settings}
 import pilot/moment
 import pilot/sql
 import pog
+import shire/error.{type Fault}
+import shire/port
+import shire/runtime
+import shire/telemetry
 
 @external(erlang, "pilot_ffi", "args")
 fn args() -> List(String)
@@ -447,7 +447,7 @@ fn resume_all(settings: Settings, reason: String) -> Result(Nil, String) {
   |> result.map_error(fault("resume-all"))
 }
 
-/// The case's own row first, then what Folio keeps of it. It may be run again
+/// The case's own row first, then what Shire keeps of it. It may be run again
 /// after any failure.
 fn erase(settings: Settings, id: String) -> Result(Nil, String) {
   use opened <- result.try(open(settings))

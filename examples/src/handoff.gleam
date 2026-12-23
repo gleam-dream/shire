@@ -5,15 +5,6 @@
 
 import bank.{type Bank}
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/link.{type Link}
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/runtime
-import folio/schedule
-import folio/simulation
-import folio/workflow.{type Address, type Outlet}
 import gleam/dict
 import gleam/int
 import gleam/io
@@ -23,6 +14,15 @@ import gleam/set.{type Set}
 import gleam/time/duration
 import handoff/sql
 import installed
+import shire/codec
+import shire/context
+import shire/error
+import shire/link.{type Link}
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/runtime
+import shire/schedule
+import shire/simulation
+import shire/workflow.{type Address, type Outlet}
 
 type Awards(mode) {
   Awards(
@@ -162,7 +162,7 @@ fn delivered() -> Nil {
   let assert Error(_) = runtime.start(db, duration.milliseconds(10))
   // A delivery that got as far as the bank's commit and no further: the link
   // submits under this ID.
-  let id = "folio:award_source:" <> runtime.id(payment)
+  let id = "shire:award_source:" <> runtime.id(payment)
   let assert Ok(#(_, runtime.Accepted(10))) =
     runtime.submit(books, id, bank.credit, #("user", 10))
   let assert Ok(#(_, runtime.Accepted(11))) =

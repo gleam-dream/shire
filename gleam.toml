@@ -1,18 +1,18 @@
-name = "folio"
+name = "shire"
 version = "0.1.0"
 description = "Back-office workflows as pure decisions, each committed once in one serializable PostgreSQL transaction with its receipt, queued work and deadlines."
 target = "erlang"
 gleam = ">= 1.19.0"
-internal_modules = ["folio/internal", "folio/internal/*"]
+internal_modules = ["shire/internal", "shire/internal/*"]
 
 [erlang]
-application_start_module = "folio_app"
+application_start_module = "shire_app"
 
 [dependencies]
 gleam_otp = ">= 1.3.0 and < 2.0.0"
 gleam_stdlib = ">= 1.3.0 and < 2.0.0"
 gleam_erlang = ">= 1.3.0 and < 2.0.0"
-# Folio takes connections out of the pool itself, because pog has no limit for
+# Shire takes connections out of the pool itself, because pog has no limit for
 # that wait. It relies on how pog 4.1 writes a pool and a connection, and on
 # what pgo's checkout answers. Before a wider range: `test/driver_check`.
 pog = ">= 4.1.0 and < 4.2.0"

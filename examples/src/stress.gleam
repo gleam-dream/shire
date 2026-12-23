@@ -2,8 +2,6 @@
 
 import bank
 import check
-import folio/error
-import folio/runtime
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -14,6 +12,8 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/error
+import shire/runtime
 
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int
@@ -106,7 +106,7 @@ fn flood(
     True -> {
       run(
         pool,
-        "INSERT INTO bank.folio_journal
+        "INSERT INTO bank.shire_journal
           (id, owner, machine, command, moment, result, detail, trace)
         SELECT 'input:' || md5(n::text), '', '', '', 0, 'ok', '', 'null'
         FROM generate_series(1, 100000) AS n",
@@ -188,7 +188,7 @@ fn transfers(pool: process.Name(pog.Message)) -> Nil {
   let assert 96 =
     scalar(
       pool,
-      "SELECT count(*) FROM bank.folio_journal WHERE machine='move' AND result='ok'",
+      "SELECT count(*) FROM bank.shire_journal WHERE machine='move' AND result='ok'",
     )
   Nil
 }

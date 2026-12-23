@@ -2,11 +2,11 @@
 //// where turns race.
 
 import crew.{type Crew, type Rota}
-import folio/error
-import folio/port.{type Memory}
-import folio/runtime.{Accepted, Refused}
 import gleam/option.{Some}
 import gleam/string
+import shire/error
+import shire/port.{type Memory}
+import shire/runtime.{Accepted, Refused}
 
 fn opened(cap: Int) -> #(Crew(Memory(Rota)), runtime.Store(Memory(Rota))) {
   let app = crew.new(crew.memory())

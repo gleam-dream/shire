@@ -1,8 +1,6 @@
 import bank
 import billing
 import booking
-import folio/runtime
-import folio_examples
 import gleam/erlang/process
 import gleam/io
 import gleam/otp/actor
@@ -10,6 +8,8 @@ import installed
 import links
 import payout
 import pog
+import shire/runtime
+import shire_examples
 import timing
 
 @external(erlang, "check_ffi", "socket")
@@ -26,10 +26,10 @@ pub fn connect() -> process.Name(pog.Message) {
 
 pub fn database(database: String) -> process.Name(pog.Message) {
   let assert True = socket() != "" && database != ""
-  let name = process.new_name("folio_tests")
+  let name = process.new_name("shire_tests")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.database(database)
     |> pog.host(socket())
     |> pog.port(5432)
@@ -60,7 +60,7 @@ pub fn main() -> Nil {
   )
   let app = booking.app(booking.postgres())
   let actual =
-    folio_examples.scenario(
+    shire_examples.scenario(
       installed.open(app.program, pool),
       app,
       timing.database(),
@@ -71,7 +71,7 @@ pub fn main() -> Nil {
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(actual)
   let memory = booking.app(booking.memory())
   let reference =
-    folio_examples.scenario(
+    shire_examples.scenario(
       runtime.memory(memory.program, booking.no_rooms()),
       memory,
       timing.memory(),

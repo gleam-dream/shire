@@ -2,12 +2,6 @@
 //// availability depends on every guest in the room.
 
 import booking/sql
-import folio/codec
-import folio/context
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
-}
-import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/list
@@ -16,6 +10,12 @@ import gleam/result
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import pog
+import shire/codec
+import shire/context
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+}
+import shire/workflow.{type Address}
 
 pub type Request {
   Hold(room: String, guest: String)

@@ -13,15 +13,6 @@
 //// placements on different SKUs do not meet. Each writer still has to call
 //// `admit`; a CHECK on the row and the query `audit` stand behind them.
 
-import folio/codec.{type Codec}
-import folio/context
-import folio/error.{type Fault}
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
-  type Step, type Writing,
-}
-import folio/runtime.{type Store}
-import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -34,6 +25,15 @@ import reservations/contract.{
 }
 import reservations/inventory/sql
 import reservations/moment
+import shire/codec.{type Codec}
+import shire/context
+import shire/error.{type Fault}
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+  type Step, type Writing,
+}
+import shire/runtime.{type Store}
+import shire/workflow.{type Address}
 
 pub type Hold {
   Hold(quantity: Int, expires_at: Int, status: HoldStatus)

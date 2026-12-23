@@ -2,11 +2,6 @@
 //// an item's review arms a reminder, which resumes ten milliseconds later as
 //// a turn of its own and counts itself. An item is scheduled once.
 
-import folio/codec
-import folio/context
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/runtime
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/option.{type Option, None, Some}
@@ -16,6 +11,11 @@ import gleam/time/duration
 import gleam/time/timestamp
 import pog
 import reminders/sql
+import shire/codec
+import shire/context
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/runtime
+import shire/workflow.{type Address, Accept, Refuse}
 import timing
 
 pub type Reminders(mode) {

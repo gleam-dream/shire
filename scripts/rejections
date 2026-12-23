@@ -37,32 +37,32 @@ accept() {
   gleam check > error.log 2>&1 || { cat error.log >&2; echo "Rejected the valid $1" >&2; exit 1; }
   echo "Accepted the valid $1"
 }
-reject 'a root-relative address without a root' 'import folio/codec
-import folio/context
-import folio/workflow
+reject 'a root-relative address without a root' 'import shire/codec
+import shire/context
+import shire/workflow
 pub fn bad(){workflow.at(context.new("shop"),"sale",codec.integer,fn(i){i},codec.unit,codec.unit)}' 'Rootless'
-reject 'wrong message type' 'import folio/workflow
+reject 'wrong message type' 'import shire/workflow
 pub fn bad(a:workflow.Address(Int,String,Nil)){workflow.send(a,"1")}' 'Type mismatch'
 # A declaration returns the builder beside the address, so its result is not
 # an address until the pair is taken apart.
-reject 'a declaration result used as its address' 'import folio/codec
-import folio/context
-import folio/workflow
+reject 'a declaration result used as its address' 'import shire/codec
+import shire/context
+import shire/workflow
 pub fn bad(){
   let sale = workflow.apart(context.new("shop"),"sale",codec.text,codec.text,fn(k){k},codec.unit,codec.unit)
   workflow.send(sale,"x")
 }' 'Type mismatch' 'workflow.Address(String, a, b)' '#(context.Builder(context.Rootless, c), workflow.Address(String, Nil, Nil))'
-accept 'declaration taken apart' 'import folio/codec
-import folio/context
-import folio/workflow
+accept 'declaration taken apart' 'import shire/codec
+import shire/context
+import shire/workflow
 pub fn good(){
   let #(shop, sale) = workflow.apart(context.new("shop"),"sale",codec.text,codec.text,fn(k){k},codec.unit,codec.unit)
   #(shop, workflow.send(sale,"x"))
 }'
 # The command comes before the key, so its type is known there.
-accept 'key without a type' 'import folio/codec
-import folio/context
-import folio/workflow
+accept 'key without a type' 'import shire/codec
+import shire/context
+import shire/workflow
 pub type Sale{Sale(order:String,total:Int)}
 pub fn good(sale:codec.Codec(Sale)){workflow.apart(context.new("shop"),"sale",identity:codec.text,command:sale,key:fn(s){s.order},answer:codec.unit,refusal:codec.unit)}'
 # A deadline's command stays with its module, in the README's own example.
@@ -82,9 +82,9 @@ reject 'a key from another ID' "$(sed 's/key: fn(c) { c.book }/key: fn(c) { c.me
 # A deadline is declared for one workflow and one target. The workflow `order`
 # takes an `Int`, and what may arm or cancel it is typed by that.
 over_deadline() { # over_deadline <the command of the workflow> <its effect>
-  printf '%s\n' "import folio/context
-import folio/port
-import folio/workflow
+  printf '%s\n' "import shire/context
+import shire/port
+import shire/workflow
 import gleam/time/duration
 import gleam/time/timestamp
 pub fn client(c:context.Builder(r,m),order:workflow.Address(Int,Nil,Nil),pay:workflow.Address(String,Nil,Nil),a:workflow.Address($1,Nil,Nil),p:port.Port(m,$1,Nil,Nil,Nil)){
@@ -108,26 +108,26 @@ accept 'messages in order' "$(over_deadline Int 'workflow.in_order([workflow.sen
 reject 'a deadline in an order' "$(over_deadline Int 'workflow.in_order([workflow.send(pay,"x"),workflow.arm(approval,"x",due:now)])')" 'Type mismatch' 'List(engine.Effect(Int, engine.OnlyMessages))' 'List(engine.Effect(Int, engine.AnyEffect))'
 reject 'a cancelled deadline in an order' "$(over_deadline Int 'workflow.in_order([workflow.disarm(approval)])')" 'Type mismatch'
 reject 'an order in an order' "$(over_deadline Int 'workflow.in_order([workflow.in_order([workflow.send(pay,"x")])])')" 'Type mismatch'
-reject 'an event in an order' 'import folio/event
-import folio/workflow
+reject 'an event in an order' 'import shire/event
+import shire/workflow
 pub fn bad(placed:event.Event(Int)){workflow.in_order([event.announce(placed,1)])}' 'Type mismatch'
-reject 'writes in a refusal' 'import folio/workflow
+reject 'writes in a refusal' 'import shire/workflow
 pub fn bad(){workflow.Refuse("no",[])}' 'Incorrect arity'
-reject 'a live database in simulation' 'import folio/port
-import folio/runtime
-import folio/simulation
+reject 'a live database in simulation' 'import shire/port
+import shire/runtime
+import shire/simulation
 pub fn bad(s:runtime.Store(port.Postgres)){simulation.context(s,fn(w:Int,_){w})}' 'Type mismatch' 'runtime.Store(port.Memory(a))' 'runtime.Store(port.Postgres)'
-reject 'an existing transaction as a pool' 'import folio/context
-import folio/port
-import folio/runtime
+reject 'an existing transaction as a pool' 'import shire/context
+import shire/port
+import shire/runtime
 import pog
 pub fn bad(d:context.Definition(port.Postgres),tx:pog.Connection){runtime.open(d,tx)}' 'Type mismatch'
 # One client, wrong one way at a time: a port has its workflow's command,
 # state, facts and change, and every port of a definition has its backend.
 over_port() {
-  printf '%s\n' "import folio/context
-import folio/port
-import folio/workflow
+  printf '%s\n' "import shire/context
+import shire/port
+import shire/workflow
 import gleam/int
 pub fn client(c:context.Builder(r,port.Postgres),a:workflow.Address(Int,Nil,Nil),p:port.Port($1)){
   context.workflow(c,workflow.define(a,$2decide:fn(n:Int,_:Bool,_:Int,_){workflow.Accept(Nil,int.to_string(n))},evolve:fn(n,_:String){n},react:fn(_,_){[]}))
@@ -141,10 +141,10 @@ reject 'a port of other facts' "$(over_port 'port.Postgres,Int,Int,Int,String' '
 reject 'a port of another change' "$(over_port 'port.Postgres,Int,Int,Bool,Int' 'p,')" 'Type mismatch' 'fn(Int, Bool, Int, timestamp.Timestamp) -> workflow.Decision(Nil, Int, Nil)' 'fn(Int, Bool, Int, timestamp.Timestamp) -> workflow.Decision(Nil, String, a)'
 reject 'a memory port in a PostgreSQL definition' "$(over_port 'port.Memory(Int),Int,Int,Bool,String' 'p,')" 'Type mismatch' 'workflow.Workflow(port.Postgres)' 'workflow.Workflow(port.Memory(Int))'
 # One port, wrong one way at a time: its two functions agree on the state, and
-# only the helpers of `folio/port` make a failure.
+# only the helpers of `shire/port` make a failure.
 port_of() { # port_of <load's result> <the step's state> <save's result>
-  printf '%s\n' "import folio/port
-import folio/workflow
+  printf '%s\n' "import shire/port
+import shire/workflow
 import gleam/result
 import pog
 pub fn client(ask:fn(pog.Connection)->Result(pog.Returned(Int),pog.QueryError),raw:pog.Connection){
@@ -162,8 +162,8 @@ reject 'a reason as the failure of a save' "$(port_of "$loads" Int 'Error("no")'
 # The turn's transaction is a handle: a port can neither end it, nor give it to
 # the driver, nor write with the one that only reads.
 handled() { # handled <the handle's access> <what a port does with it>
-  printf '%s\n' "import folio/port
-import folio/runtime
+  printf '%s\n' "import shire/port
+import shire/runtime
 import pog
 pub fn ask(db){pog.query(\"SELECT 1\")|>pog.execute(db)}
 pub fn client(db:port.Db($1),raw:pog.Connection,s:runtime.Store(port.Postgres)){#(db,raw,s,$2)}"
@@ -178,33 +178,33 @@ reject 'a write in a load' "$(handled port.Reading 'port.wrote(db,ask,rows:1)')"
 reject 'several writes in a load' "$(handled port.Reading 'port.each(db,[""],key:fn(k){k},query:fn(c,_){ask(c)})')" 'Type mismatch' 'port.Db(port.Writing)' 'port.Db(port.Reading)'
 accept 'read of a store' "$(handled port.Reading 'runtime.read(s,port.rows(_,ask))')"
 reject 'a write in a read of a store' "$(handled port.Reading 'runtime.read(s,port.wrote(_,ask,rows:1))')" 'Type mismatch' 'port.Db(port.Writing)' 'port.Db(port.Reading)'
-reject 'a PostgreSQL function in a memory port' 'import folio/port
+reject 'a PostgreSQL function in a memory port' 'import shire/port
 pub fn bad(load:fn(port.Db(port.Reading),Int)->Result(#(Int,Nil),port.Failure),save:fn(port.Db(port.Writing),port.Step(Int,Int,Nil))->Result(Nil,port.Failure)){
   port.memory(load,save)
 }' 'Type mismatch' 'fn(port.Db(port.Reading), Int) -> #(a, b)' 'fn(port.Db(port.Reading), Int) -> Result(#(Int, Nil), port.Failure)'
-reject 'evidence in the format of another state' 'import folio/codec
-import folio/port
+reject 'evidence in the format of another state' 'import shire/codec
+import shire/port
 pub fn bad(p:port.Port(port.Postgres,Int,Int,Nil,Nil)){port.recorded(p,state:codec.text,facts:codec.unit)}' 'Type mismatch' 'codec.Codec(Int)' 'codec.Codec(String)'
-reject 'the data of a PostgreSQL store' 'import folio/port
-import folio/runtime
+reject 'the data of a PostgreSQL store' 'import shire/port
+import shire/runtime
 pub fn bad(s:runtime.Store(port.Postgres)){runtime.data(s)}' 'Type mismatch' 'runtime.Store(port.Memory(a))' 'runtime.Store(port.Postgres)'
-reject 'a query of a memory store' 'import folio/port
-import folio/runtime
+reject 'a query of a memory store' 'import shire/port
+import shire/runtime
 pub fn bad(s:runtime.Store(port.Memory(Int))){runtime.read(s,fn(_){Ok(Nil)})}' 'Type mismatch' 'runtime.Store(port.Postgres)' 'runtime.Store(port.Memory(Int))'
-reject 'a query error as the failure of a read' 'import folio/port
-import folio/runtime
+reject 'a query error as the failure of a read' 'import shire/port
+import shire/runtime
 import pog
 pub fn bad(s:runtime.Store(port.Postgres),ask:fn(port.Db(port.Reading))->Result(Int,pog.QueryError)){runtime.read(s,ask)}' 'Type mismatch' 'fn(port.Db(port.Reading)) -> Result(Int, port.Failure)' 'fn(port.Db(port.Reading)) -> Result(Int, pog.QueryError)'
-reject 'a simulated call of another command' 'import folio/simulation
-import folio/workflow
+reject 'a simulated call of another command' 'import shire/simulation
+import shire/workflow
 pub fn bad(a:workflow.Address(Int,Nil,Nil)){simulation.call("c",a,"x")}' 'Type mismatch' 'Int' 'String'
-reject 'contexts of two worlds in one simulation' 'import folio/simulation
+reject 'contexts of two worlds in one simulation' 'import shire/simulation
 pub fn bad(a:simulation.Context(Int),b:simulation.Context(String)){[a,b]}' 'Type mismatch' 'simulation.Context(Int)' 'simulation.Context(String)'
 # One link, wrong one way at a time: each mapping joins the types of the outlet
 # and of the addresses.
 over_link() { # over_link <outlet> <command> <what the reply mapping gives>
-  printf '%s\n' "import folio/link
-import folio/workflow
+  printf '%s\n' "import shire/link
+import shire/workflow
 pub fn client(o:workflow.Outlet($1),to:workflow.Address(Int,Bool,Nil),back:workflow.Address(Bool,Nil,Nil)){
   link.request(from:o,to:,command:fn(c:Int){$2},reply:back,with:fn(_,done:Result(Bool,Nil)){$3})
 }"
@@ -214,77 +214,77 @@ reject 'a link from an outlet of another type' "$(over_link String 'c' 'done==Ok
 reject 'a link to an address of another command' "$(over_link Int '"x"' 'done==Ok(True)')" 'Type mismatch' 'fn(Int) -> Int' 'fn(Int) -> String'
 reject 'a reply of another command' "$(over_link Int 'c' '1')" 'Type mismatch' 'fn(Int, Result(Bool, Nil)) -> Bool' 'fn(Int, Result(Bool, Nil)) -> Int'
 over_event() { # over_event <what the event carries> <the listener's command>
-  printf '%s\n' "import folio/event
-import folio/workflow
+  printf '%s\n' "import shire/event
+import shire/workflow
 pub fn client(e:event.Event($1),bill:workflow.Address(Int,Nil,Nil)){
   event.subscribe(e,\"billing\",to:bill,command:fn(told){$2})
 }"
 }
 accept 'subscription' "$(over_event '#(String,Int)' 'told.1')"
 reject 'a subscription that gives a listener another type' "$(over_event String 'told')" 'Type mismatch' 'fn(String) -> Int' 'fn(String) -> String'
-reject 'an announcement of another type' 'import folio/event
+reject 'an announcement of another type' 'import shire/event
 pub fn bad(e:event.Event(Int)){event.announce(e,"x")}' 'Type mismatch' 'Int' 'String'
-reject 'an event used as an outlet' 'import folio/event
-import folio/workflow
+reject 'an event used as an outlet' 'import shire/event
+import shire/workflow
 pub fn bad(e:event.Event(Int)){workflow.publish(e,1)}' 'Type mismatch'
-reject 'an outlet that is announced' 'import folio/event
-import folio/workflow
+reject 'an outlet that is announced' 'import shire/event
+import shire/workflow
 pub fn bad(o:workflow.Outlet(Int)){event.announce(o,1)}' 'Type mismatch'
-reject 'an import of another type' 'import folio/event
-import folio/port
-import folio/runtime
+reject 'an import of another type' 'import shire/event
+import shire/port
+import shire/runtime
 pub fn bad(s:runtime.Store(port.Postgres),e:event.Event(Int)){event.import_past(s,e,"billing",page:fn(_,_){Ok(["x"])})}' 'Type mismatch'
-reject 'an import whose page writes' 'import folio/event
-import folio/port
-import folio/runtime
+reject 'an import whose page writes' 'import shire/event
+import shire/port
+import shire/runtime
 pub fn bad(s:runtime.Store(port.Postgres),e:event.Event(Int),page:fn(port.Db(port.Writing))->Result(List(Int),port.Failure)){event.import_past(s,e,"billing",page:fn(db,_){page(db)})}' 'Type mismatch'
-reject 'a subscription ended in memory' 'import folio/event
-import folio/port
-import folio/runtime
+reject 'a subscription ended in memory' 'import shire/event
+import shire/port
+import shire/runtime
 pub fn bad(s:runtime.Store(port.Memory(Int)),e:event.Event(Int)){event.unsubscribe(s,e,"billing")}' 'Type mismatch'
-reject 'a link connected between memory stores' 'import folio/link
-import folio/port
-import folio/runtime
+reject 'a link connected between memory stores' 'import shire/link
+import shire/port
+import shire/runtime
 pub fn bad(l:link.Link,s:runtime.Store(port.Memory(Int))){runtime.link(s,l,to:s)}' 'Type mismatch' 'runtime.Store(port.Postgres)' 'runtime.Store(port.Memory(Int))'
-reject 'a comparison of a memory definition' 'import folio/context
-import folio/port
-import folio/runtime
+reject 'a comparison of a memory definition' 'import shire/context
+import shire/port
+import shire/runtime
 pub fn bad(d:context.Definition(port.Memory(Int)),pool){runtime.compare(d,pool,turns:1)}' 'Type mismatch' 'context.Definition(port.Postgres)' 'context.Definition(port.Memory(Int))'
-reject 'a memory definition on PostgreSQL' 'import folio/context
-import folio/port
-import folio/runtime
+reject 'a memory definition on PostgreSQL' 'import shire/context
+import shire/port
+import shire/runtime
 pub fn bad(d:context.Definition(port.Memory(Int)),pool){runtime.open(d,pool)}' 'Type mismatch' 'context.Definition(port.Postgres)' 'context.Definition(port.Memory(Int))'
-reject 'a PostgreSQL definition in memory' 'import folio/context
-import folio/port
-import folio/runtime
+reject 'a PostgreSQL definition in memory' 'import shire/context
+import shire/port
+import shire/runtime
 pub fn bad(d:context.Definition(port.Postgres)){runtime.memory(d,Nil)}' 'Type mismatch' 'context.Definition(port.Memory(Nil))' 'context.Definition(port.Postgres)'
-reject 'a constraint checked by hand on a PostgreSQL port' 'import folio/port
+reject 'a constraint checked by hand on a PostgreSQL port' 'import shire/port
 pub fn bad(p:port.Port(port.Postgres,Int,Int,Int,Int)){port.constrained(p,fn(_){Ok(Nil)})}' 'Type mismatch'
-accept 'constraint of a memory port' 'import folio/port
+accept 'constraint of a memory port' 'import shire/port
 pub fn good(p:port.Port(port.Memory(Int),Int,Int,Int,Int)){port.constrained(p,fn(_){Ok(Nil)})}'
-reject 'a memory store over another value' 'import folio/context
-import folio/port
-import folio/runtime
+reject 'a memory store over another value' 'import shire/context
+import shire/port
+import shire/runtime
 pub fn bad(d:context.Definition(port.Memory(Int))){runtime.memory(d,"x")}' 'Type mismatch' 'Int' 'String'
-reject 'a failure made by hand' 'import folio/error
-import folio/port
+reject 'a failure made by hand' 'import shire/error
+import shire/port
 pub fn bad(){port.Failure(error.Busy)}' 'Unknown module value'
-reject 'an unfinished workflow address' 'import folio/context
-import folio/workflow
+reject 'an unfinished workflow address' 'import shire/context
+import shire/workflow
 pub fn bad(a:workflow.Address(Int,Nil,Nil)){
   context.workflow(context.new("c"),a)
 }' 'Type mismatch'
-reject 'an unsealed context' 'import folio/context
-import folio/runtime
+reject 'an unsealed context' 'import shire/context
+import shire/runtime
 pub fn bad(){runtime.memory(context.new("c"),Nil)}' 'Type mismatch'
-reject 'a clock set on a PostgreSQL store' 'import folio/port
-import folio/runtime
+reject 'a clock set on a PostgreSQL store' 'import shire/port
+import shire/runtime
 import gleam/time/timestamp
 pub fn bad(s:runtime.Store(port.Postgres)){runtime.at(s,timestamp.unix_epoch)}' 'Type mismatch' 'runtime.Store(port.Memory(a))' 'runtime.Store(port.Postgres)'
 # Seconds, milliseconds or days: a length says which.
 timed() { # timed <a call with a length>
-  printf '%s\n' "import folio/port
-import folio/runtime
+  printf '%s\n' "import shire/port
+import shire/runtime
 import gleam/time/duration
 pub fn client(s:runtime.Store(port.Postgres)){#(s,duration.hours(1),$1)}"
 }
@@ -294,20 +294,20 @@ for call in 'runtime.within(s,2)' 'runtime.start(s,poll:50)' 'runtime.supervised
   reject "a number as a length in $call" "$(timed "$call")" 'Type mismatch' 'duration.Duration' 'Int'
 done
 reject 'the limit of rows as the age' "$(timed 'runtime.forget(s,1000,duration.hours(1))')" 'Type mismatch'
-reject 'a codec constructed directly' 'import folio/codec
+reject 'a codec constructed directly' 'import shire/codec
 pub fn bad(){codec.Codec("lossy",fn(_:Int){"1"},fn(_){Ok(1)})}' 'Unknown module value'
-reject 'an unchecked encoder read from a codec' 'import folio/codec
+reject 'an unchecked encoder read from a codec' 'import shire/codec
 pub fn bad(c:codec.Codec(Int)){c.encode(1)}' 'Unknown record field'
-reject 'a receiver answering with an engine fault' 'import folio/error
-import folio/port
-import folio/runtime
-import folio/workflow
+reject 'a receiver answering with an engine fault' 'import shire/error
+import shire/port
+import shire/runtime
+import shire/workflow
 pub fn bad(s:runtime.Store(port.Postgres),o:workflow.Outlet(Int)){
   runtime.connect(s,o,fn(_){""},fn(_,_,_){Error(error.SchemaChanged)})
 }' 'Type mismatch'
-accept 'query of Folio through the rule for its errors' 'import folio/internal/queries/sql as queries
-import folio/internal/sql
+accept 'query of Shire through the rule for its errors' 'import shire/internal/queries/sql as queries
+import shire/internal/sql
 pub fn good(call,id){sql.serial(call,fn(tx){sql.count(tx,queries.resume(_,id))})}'
-reject 'a query of Folio past the rule for its errors' 'import folio/internal/queries/sql as queries
-import folio/internal/sql
+reject 'a query of Shire past the rule for its errors' 'import shire/internal/queries/sql as queries
+import shire/internal/sql
 pub fn bad(call,id){sql.serial(call,fn(tx){queries.resume(sql.connection(tx),id)})}' 'Type mismatch' 'fn(sql.Tx) -> Result(pog.Returned(Nil), error.Fault)' 'fn(sql.Tx) -> Result(pog.Returned(Nil), pog.QueryError)'

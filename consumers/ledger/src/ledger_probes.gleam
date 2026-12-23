@@ -2,12 +2,6 @@
 //// Each probe asserts the behaviour it documents, so a library change that
 //// fixes one makes this module fail loudly at that probe.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Memory, type Port}
-import folio/runtime
-import folio/workflow
 import gleam/dict
 import gleam/io
 import gleam/option.{None, Some}
@@ -19,6 +13,12 @@ import ledger/moment
 import ledger/policy
 import ledger/scenario
 import ledger/wire.{Issue, OpenAccount, Pay}
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Memory, type Port}
+import shire/runtime
+import shire/workflow
 
 /// One number, whatever the command or the change.
 fn tally() -> Port(Memory(Int), String, Int, Nil, change) {

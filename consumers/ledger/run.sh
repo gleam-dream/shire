@@ -4,7 +4,7 @@
 # Usage: consumers/ledger/run.sh   (needs gleam, erlang, rebar3, initdb, pg_ctl, createdb, psql)
 set -euo pipefail
 cd "$(dirname "$0")"
-tmp=$(mktemp -d /tmp/folio-ledger.XXXXXXXX)
+tmp=$(mktemp -d /tmp/shire-ledger.XXXXXXXX)
 cleanup() {
   if [[ -f "$tmp/db/postmaster.pid" ]]; then
     pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
@@ -14,23 +14,23 @@ cleanup() {
 trap cleanup EXIT
 gleam build --warnings-as-errors
 gleam format --check src
-gleam run -m folio/migration -- check
+gleam run -m shire/migration -- check
 gleam run -m ledger_memory
 gleam run -m ledger_probes
-export FOLIO_SOCKET="$tmp"
+export SHIRE_SOCKET="$tmp"
 source ../../scripts/cluster
 start_cluster
 squirrel . check
 # That database holds what the migrations make. Take them all down and apply
 # them again, and run the checks on a copy.
 (
-  export DATABASE_URL="postgres://folio_test:$(cat "$tmp/password")@127.0.0.1:$port/generate_ledger"
+  export DATABASE_URL="postgres://shire_test:$(cat "$tmp/password")@127.0.0.1:$port/generate_ledger"
   gleam run -m cigogne down --count 3
   gleam run -m cigogne all
 )
-export PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test
+export PGHOST="$tmp" PGPORT=5432 PGUSER=shire_test
 sql() { psql -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
-cigogne() { DATABASE_URL="postgres://folio_test:$(cat "$tmp/password")@127.0.0.1:$port/$1" gleam run -m cigogne "${@:2}"; }
+cigogne() { DATABASE_URL="postgres://shire_test:$(cat "$tmp/password")@127.0.0.1:$port/$1" gleam run -m cigogne "${@:2}"; }
 # The file that protects the credit limit, over accounts that are there. It
 # counts what they owe, and fails whole if one is over its limit.
 createdb -T generate_ledger used

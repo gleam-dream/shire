@@ -1,7 +1,6 @@
 //// Shared helpers for the adversity modules: concurrency, bounded waits,
 //// raw SQL against the disposable cluster, and fault classification.
 
-import folio/error
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -9,6 +8,7 @@ import gleam/io
 import gleam/list
 import gleam/string
 import pog
+import shire/error
 
 @external(erlang, "adversity_ffi", "env")
 pub fn env(name: String) -> String
@@ -208,9 +208,9 @@ pub fn rows_eventually(
   eventually(run, millis() + timeout_ms)
 }
 
-// pog raises on some of the errors a dying connection gives. Folio takes such
+// pog raises on some of the errors a dying connection gives. Shire takes such
 // a raise for a lost connection, and so does this.
-@external(erlang, "folio_ffi", "driver")
+@external(erlang, "shire_ffi", "driver")
 fn driver(work: fn() -> a) -> Result(a, Nil)
 
 fn eventually(

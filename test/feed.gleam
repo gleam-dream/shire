@@ -4,13 +4,6 @@
 //// A post without an item is refused. One with a wait arms a deadline, by which
 //// it is posted again without one, and a wait below zero disarms it.
 
-import folio/codec.{type Codec}
-import folio/context
-import folio/event.{type Event}
-import folio/internal/engine
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/runtime.{Accepted}
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/list
@@ -19,6 +12,13 @@ import gleam/result
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import shire/codec.{type Codec}
+import shire/context
+import shire/event.{type Event}
+import shire/internal/engine
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/runtime.{Accepted}
+import shire/workflow.{type Address, Accept, Refuse}
 
 /// Its key and its text.
 pub type Item =

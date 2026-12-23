@@ -2,15 +2,6 @@
 //// what each later use of an erased message ID comes to. `scripts/check` runs
 //// it.
 
-import folio/codec
-import folio/conformance.{call}
-import folio/error.{type Fault, Erased, Rejected, Unacknowledged}
-import folio/internal/moment
-import folio/internal/protocol as p
-import folio/internal/queries/sql as queries
-import folio/link
-import folio/runtime.{Accepted, Erasure, Owed, Refused}
-import folio/workflow
 import gleam/dict
 import gleam/dynamic.{type Dynamic}
 import gleam/erlang/process
@@ -30,6 +21,15 @@ import pair
 import pog
 import reply_check
 import rounds.{until_in_time}
+import shire/codec
+import shire/conformance.{call}
+import shire/error.{type Fault, Erased, Rejected, Unacknowledged}
+import shire/internal/moment
+import shire/internal/protocol as p
+import shire/internal/queries/sql as queries
+import shire/link
+import shire/runtime.{Accepted, Erasure, Owed, Refused}
+import shire/workflow
 
 /// `scripts/planted` runs them by name, each with one guard taken out.
 const scenarios = [
@@ -69,10 +69,10 @@ pub fn main() -> Nil {
 }
 
 /// Each scenario has pools of its own, and the server only so many places.
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 @external(erlang, "file", "read_file")
@@ -87,7 +87,7 @@ fn search(pool: Pool) -> Nil {
   installed.execute(pool, "-- public.named" <> named)
 }
 
-/// The tables of the database that hold this text, of Folio and of the
+/// The tables of the database that hold this text, of Shire and of the
 /// application.
 fn named(pool: Pool, text: String) -> List(String) {
   owing_check.rows(
@@ -129,9 +129,9 @@ fn owed(pool: process.Name(pog.Message)) -> Nil {
   let assert 0 =
     installed.number(
       pool,
-      "SELECT (SELECT count(*) FROM office.folio_obligations)
-        + (SELECT count(*) FROM office.folio_instances)
-        + (SELECT count(*) FROM office.folio_pending)",
+      "SELECT (SELECT count(*) FROM office.shire_obligations)
+        + (SELECT count(*) FROM office.shire_instances)
+        + (SELECT count(*) FROM office.shire_pending)",
     )
   io.println(
     "postgres: an open request blocks its erasure, and a settled one goes with it",
@@ -152,7 +152,7 @@ fn linked(pool: process.Name(pog.Message)) -> Nil {
   // The receiver took the message, the sender does not know it yet, and the
   // receiver is erased first. `there` is the link's first step.
   let there = fn(ticket, text) {
-    let id = "folio:asker:" <> runtime.id(ticket)
+    let id = "shire:asker:" <> runtime.id(ticket)
     let assert Ok(#(_, Accepted(_))) =
       runtime.submit(helping, id, helper.answer, text)
     id
@@ -167,7 +167,7 @@ fn linked(pool: process.Name(pog.Message)) -> Nil {
     runtime.deliver(asking, ticket) |> result.replace(Nil)
   }
   let received = fn() {
-    installed.number(pool, "SELECT count(*) FROM helper.folio_journal")
+    installed.number(pool, "SELECT count(*) FROM helper.shire_journal")
   }
 
   // Without a reply the item is done.
@@ -335,7 +335,7 @@ fn approve(w: World, id: String) -> Nil {
 fn quiet(w: World) -> Bool {
   installed.number(
     w.pool,
-    "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%'",
+    "SELECT count(*) FROM office.shire_pending WHERE machine LIKE 'shire_reply:%'",
   )
   == 0
 }
@@ -358,10 +358,10 @@ fn late(admin: Pool) -> Nil {
   approve(w, "other")
   let assert [
     "office.cases",
-    "office.folio_instances",
-    "office.folio_journal",
-    "office.folio_obligations",
-    "office.folio_pending",
+    "office.shire_instances",
+    "office.shire_journal",
+    "office.shire_obligations",
+    "office.shire_pending",
   ] = named(w.pool, person)
   let about = owing.about(person)
   // Of the person only the turn that settled is over.
@@ -369,7 +369,7 @@ fn late(admin: Pool) -> Nil {
   let assert 1 =
     installed.number(
       w.pool,
-      "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%' AND id = '"
+      "SELECT count(*) FROM office.shire_pending WHERE machine LIKE 'shire_reply:%' AND id = '"
         <> reply
         <> "'",
     )
@@ -444,7 +444,7 @@ fn given(admin: Pool) -> Nil {
   let assert Ok(Erasure(1, [waits], [])) = runtime.erase(w.asking, about)
   let assert True = waits == id
   let answer = fn(store, id, status) {
-    insist(store, "folio:desk:" <> id <> ":reply", w.desk.told, #(
+    insist(store, "shire:desk:" <> id <> ":reply", w.desk.told, #(
       person,
       status,
     ))
@@ -462,7 +462,7 @@ fn given(admin: Pool) -> Nil {
     ask(w, id)
     let assert Ok([item]) = runtime.unanswered(w.asking, w.desk.questions)
     let assert Accepted(Nil) =
-      insist(w.asking, "folio:desk:" <> item <> ":reply", w.desk.told, #(
+      insist(w.asking, "shire:desk:" <> item <> ":reply", w.desk.told, #(
         id,
         "nobody knows",
       ))
@@ -516,12 +516,12 @@ fn coupled(admin: Pool) -> Nil {
   again()
   installed.execute(
     desk,
-    "CREATE TABLE public.replies AS SELECT id FROM desk.folio_journal WHERE machine = 'told'",
+    "CREATE TABLE public.replies AS SELECT id FROM desk.shire_journal WHERE machine = 'told'",
   )
   let assert Ok(Erasure(3, [], [])) = runtime.erase(w.asking, mine)
   installed.execute(
     desk,
-    "DELETE FROM desk.folio_erased WHERE digest NOT IN (
+    "DELETE FROM desk.shire_erased WHERE digest NOT IN (
       SELECT encode(sha256(convert_to(id, 'UTF8')), 'hex') FROM public.replies)",
   )
   again()
@@ -533,7 +533,7 @@ fn coupled(admin: Pool) -> Nil {
   let assert Ok([ticket]) = runtime.ready(w.asking, 10)
   let id = runtime.id(ticket)
   let assert Accepted(Nil) =
-    insist(w.asking, "folio:desk:" <> id <> ":reply", w.desk.told, #(
+    insist(w.asking, "shire:desk:" <> id <> ":reply", w.desk.told, #(
       "early",
       "done",
     ))
@@ -556,7 +556,7 @@ fn taken(admin: Pool) -> Nil {
   )
   installed.execute(
     w.pool,
-    "CREATE TRIGGER short BEFORE DELETE ON office.folio_pending FOR EACH ROW WHEN (OLD.machine LIKE 'folio_reply:%') EXECUTE FUNCTION public.short()",
+    "CREATE TRIGGER short BEFORE DELETE ON office.shire_pending FOR EACH ROW WHEN (OLD.machine LIKE 'shire_reply:%') EXECUTE FUNCTION public.short()",
   )
   approve(w, person)
   working(w, fn() {
@@ -565,7 +565,7 @@ fn taken(admin: Pool) -> Nil {
   let assert False = quiet(w)
   let assert Ok(Erasure(2, [], [])) =
     runtime.erase(w.asking, fn(name, _, _) { Ok(name == "told") })
-  installed.execute(w.pool, "DROP TRIGGER short ON office.folio_pending")
+  installed.execute(w.pool, "DROP TRIGGER short ON office.shire_pending")
   working(w, fn() { until("the office", 500, fn() { quiet(w) }) })
   let assert [_] = reply_check.told(desk, person)
   let assert Ok([]) = runtime.quarantined(w.cases, 10)
@@ -616,7 +616,7 @@ fn repeated(admin: Pool) -> Nil {
   let assert True = listed == item.id
   installed.execute(
     backup,
-    "DELETE FROM desk.folio_pending WHERE id = '" <> listed <> "'",
+    "DELETE FROM desk.shire_pending WHERE id = '" <> listed <> "'",
   )
   let assert Ok(Erasure(0, [], [])) = runtime.erase(w.asking, about)
   let assert [] = named(backup, person)
@@ -634,9 +634,9 @@ fn settling(admin: Pool) -> Nil {
   let assert Accepted("approved") =
     insist(w.cases, id, w.office.cases, Approve("other"))
   let assert [
-    "office.folio_instances",
-    "office.folio_journal",
-    "office.folio_obligations",
+    "office.shire_instances",
+    "office.shire_journal",
+    "office.shire_obligations",
     ..
   ] = named(w.pool, person)
   // The approvals of this case, and not the request.
@@ -647,10 +647,10 @@ fn settling(admin: Pool) -> Nil {
   let assert Ok(Erasure(1, [], [])) = runtime.erase(w.cases, approvals)
   let assert [] = named(w.pool, person)
   let assert Error(Erased) = runtime.audit(w.cases, id)
-  let assert [#("folio:" <> _ as request, _)] =
+  let assert [#("shire:" <> _ as request, _)] =
     owing_check.rows(
       w.pool,
-      "SELECT substr(id, 7), '' FROM office.folio_obligations",
+      "SELECT substr(id, 7), '' FROM office.shire_obligations",
     )
   let assert runtime.Settled(Ok("approved other")) =
     owing_check.settled(w, request)
@@ -694,7 +694,7 @@ fn worker(admin: Pool) -> Nil {
   let assert [item] = held()
   let assert #("later", "erased") = #(item.workflow, item.reason)
   let assert 1 =
-    installed.number(desk, "SELECT count(*) FROM desk.folio_erased")
+    installed.number(desk, "SELECT count(*) FROM desk.shire_erased")
   io.println(
     "postgres: a worker quarantined an item whose receipt was erased, and went on",
   )
@@ -784,8 +784,8 @@ fn renewed(admin: Pool) -> Nil {
 fn vanished(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "vanished")
   // This desk serves its questions by hand, and waits for no answer.
-  installed.execute(desk, "DELETE FROM desk.folio_links")
-  let late = standing(desk, "vanished_desk", "INSERT ON desk.folio_instances")
+  installed.execute(desk, "DELETE FROM desk.shire_links")
+  let late = standing(desk, "vanished_desk", "INSERT ON desk.shire_instances")
   let seen = process.new_subject()
   let connected = fn(pool) {
     let assert Ok(store) =
@@ -921,7 +921,7 @@ fn reused(admin: Pool) -> Nil {
     own_rows(w.pool, "office.cases", other.0)
     installed.execute(
       w.pool,
-      "TRUNCATE office.folio_obligations, office.folio_pending",
+      "TRUNCATE office.shire_obligations, office.shire_pending",
     )
     id_is_free_of(w.cases, owing.about(other.0))
   })
@@ -999,14 +999,14 @@ fn id_is_free_of(store, about) -> Nil {
 }
 
 fn is_journal(name: String) -> Bool {
-  string.ends_with(name, ".folio_journal")
+  string.ends_with(name, ".shire_journal")
 }
 
 /// The time of the turn `id`.
 fn moment_of(pool: Pool, schema: String) -> Int {
   installed.number(
     pool,
-    "SELECT moment FROM " <> schema <> ".folio_journal WHERE id = 'input:id'",
+    "SELECT moment FROM " <> schema <> ".shire_journal WHERE id = 'input:id'",
   )
 }
 
@@ -1016,7 +1016,7 @@ fn set_back(pool: Pool, schema: String, moment: Int) -> Nil {
     pool,
     "UPDATE "
       <> schema
-      <> ".folio_journal SET moment = "
+      <> ".shire_journal SET moment = "
       <> int.to_string(moment)
       <> " WHERE id = 'input:id'",
   )
@@ -1027,7 +1027,7 @@ fn set_back(pool: Pool, schema: String, moment: Int) -> Nil {
 fn meanwhile(admin: Pool) -> Nil {
   let #(_, w) = world(admin, "meanwhile")
   let late =
-    standing(w.pool, "meanwhile_office", "DELETE ON office.folio_obligations")
+    standing(w.pool, "meanwhile_office", "DELETE ON office.shire_obligations")
   let late = installed.open(w.office.definition, late)
   use round <- until_in_time("an erasure beside another")
   let person = person <> round
@@ -1087,9 +1087,9 @@ fn id_is_free(w: World, name: String) -> Nil {
 /// The office's record that the desk took the reply about `name`: every column
 /// of the receipt. The command names the request, whose receipt has the name.
 fn reply_receipts(w: World, name: String) -> List(#(String, String)) {
-  owing_check.rows(w.pool, "SELECT r.id, r::text FROM office.folio_journal r
-      JOIN office.folio_journal j ON starts_with(r.command, translate(encode(j.id::bytea, 'base64'), '+/=' || chr(10), '-_') || '.')
-      WHERE r.machine LIKE 'folio_reply:%' AND j.owner = 'cases:" <> name <> "' ORDER BY 1")
+  owing_check.rows(w.pool, "SELECT r.id, r::text FROM office.shire_journal r
+      JOIN office.shire_journal j ON starts_with(r.command, translate(encode(j.id::bytea, 'base64'), '+/=' || chr(10), '-_') || '.')
+      WHERE r.machine LIKE 'shire_reply:%' AND j.owner = 'cases:" <> name <> "' ORDER BY 1")
 }
 
 /// The ID of a turn that settled is erased, forgotten and used again to settle
@@ -1141,7 +1141,7 @@ fn opens(name: String, body: String) -> Bool {
 fn replies_taken(w: World) -> Int {
   installed.number(
     w.pool,
-    "SELECT count(*) FROM office.folio_journal WHERE machine LIKE 'folio_reply:%'",
+    "SELECT count(*) FROM office.shire_journal WHERE machine LIKE 'shire_reply:%'",
   )
 }
 
@@ -1173,14 +1173,14 @@ fn several(admin: Pool) -> Nil {
   let on = fn(sql, id) {
     installed.execute(w.pool, sql <> " WHERE id = '" <> id <> "'")
   }
-  on("UPDATE office.folio_pending SET paused = true", second)
-  on("UPDATE office.folio_pending SET available = 9e15", third)
+  on("UPDATE office.shire_pending SET paused = true", second)
+  on("UPDATE office.shire_pending SET available = 9e15", third)
   working(w, fn() {
     until("the first reply", 500, fn() { reply_check.told(desk, "one") != [] })
     until("its receipt", 500, fn() { replies_taken(w) == 1 })
   })
   let assert True = waits("2") == second
-  on("DELETE FROM office.folio_pending", second)
+  on("DELETE FROM office.shire_pending", second)
   let assert [#(taken, whole)] = reply_receipts(w, "one")
   let assert True = taken == first
   // The second has no receipt of a reply, and the first's is not its own.
@@ -1190,7 +1190,7 @@ fn several(admin: Pool) -> Nil {
   let assert True = same == whole
   let assert Ok(Erasure(2, [], [])) = runtime.erase(w.cases, about("1"))
   let assert 0 = replies_taken(w)
-  on("UPDATE office.folio_pending SET available = 0", third)
+  on("UPDATE office.shire_pending SET available = 0", third)
   reply_check.until_idle(w, desk)
   let assert [_, _] = reply_check.told(desk, "one")
   let assert Ok(Erasure(2, [], [])) = runtime.erase(w.cases, about("3"))
@@ -1213,10 +1213,10 @@ fn granted(admin: Pool) -> Nil {
     [
       "CREATE ROLE keeper LOGIN",
       "GRANT USAGE ON SCHEMA desk TO keeper",
-      "GRANT SELECT ON desk.folio_engine_1, desk.folio_revision_1, desk.folio_erased, desk.folio_links TO keeper",
-      "GRANT SELECT, INSERT ON desk.folio_journal, desk.folio_deployment TO keeper",
-      "GRANT SELECT, INSERT, UPDATE ON desk.folio_instances, desk.folio_formats, desk.folio_obligations TO keeper",
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON desk.folio_pending TO keeper",
+      "GRANT SELECT ON desk.shire_engine_1, desk.shire_revision_1, desk.shire_erased, desk.shire_links TO keeper",
+      "GRANT SELECT, INSERT ON desk.shire_journal, desk.shire_deployment TO keeper",
+      "GRANT SELECT, INSERT, UPDATE ON desk.shire_instances, desk.shire_formats, desk.shire_obligations TO keeper",
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON desk.shire_pending TO keeper",
     ],
     run,
   )
@@ -1226,21 +1226,21 @@ fn granted(admin: Pool) -> Nil {
   let denied = error.Storage("42501")
   let erased = fn() { runtime.erase(keeper, owing.about(person)) }
   let assert True = erased() == Error(denied)
-  run("GRANT DELETE ON desk.folio_journal TO keeper")
+  run("GRANT DELETE ON desk.shire_journal TO keeper")
   let assert True = erased() == Error(denied)
-  run("GRANT DELETE ON desk.folio_instances TO keeper")
+  run("GRANT DELETE ON desk.shire_instances TO keeper")
   let assert True = erased() == Error(denied)
-  run("GRANT DELETE ON desk.folio_obligations TO keeper")
+  run("GRANT DELETE ON desk.shire_obligations TO keeper")
   let assert True = erased() == Error(denied)
-  run("GRANT INSERT ON desk.folio_erased TO keeper")
+  run("GRANT INSERT ON desk.shire_erased TO keeper")
   let assert Ok(Erasure(1, [], [])) = erased()
   process.sleep(5)
   let assert True =
     runtime.forget(keeper, duration.milliseconds(1), 10) == Error(denied)
-  run("GRANT DELETE ON desk.folio_erased TO keeper")
+  run("GRANT DELETE ON desk.shire_erased TO keeper")
   let assert True =
     runtime.forget(keeper, duration.milliseconds(1), 10) == Error(denied)
-  run("GRANT UPDATE ON desk.folio_erased TO keeper")
+  run("GRANT UPDATE ON desk.shire_erased TO keeper")
   let assert Ok(1) = runtime.forget(keeper, duration.milliseconds(1), 10)
   io.println("postgres: an erasure needs four rights more, and forgetting two")
 }
@@ -1288,7 +1288,7 @@ fn copied(admin: Pool) -> Nil {
   )
 }
 
-/// `folio/conformance` on a database that holds erased receipts.
+/// `shire/conformance` on a database that holds erased receipts.
 fn compared(admin: Pool) -> Nil {
   let #(_, w) = world(admin, "compared")
   let assert runtime.Owed =
@@ -1342,21 +1342,21 @@ fn cut(admin: Pool) -> Nil {
     insist(w.asking, "a", w.desk.told, #(person, "told"))
   installed.execute(
     desk,
-    "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+    "INSERT INTO desk.shire_journal (id, owner, machine, command, moment, result, detail, trace)
       SELECT id || n, owner, machine, command, moment, result, detail, trace
-      FROM desk.folio_journal, generate_series(1001, 2199) n",
+      FROM desk.shire_journal, generate_series(1001, 2199) n",
   )
   installed.execute(
     desk,
-    "UPDATE desk.folio_journal j SET moment = o.place
-      FROM (SELECT id, row_number() OVER (ORDER BY shard, id) AS place FROM desk.folio_journal) o
+    "UPDATE desk.shire_journal j SET moment = o.place
+      FROM (SELECT id, row_number() OVER (ORDER BY shard, id) AS place FROM desk.shire_journal) o
       WHERE o.id = j.id",
   )
   let placed = fn(place) {
     let assert [#(id, _)] =
       owing_check.rows(
         desk,
-        "SELECT substr(id, 7), '' FROM desk.folio_journal WHERE moment = "
+        "SELECT substr(id, 7), '' FROM desk.shire_journal WHERE moment = "
           <> place,
       )
     id
@@ -1379,13 +1379,13 @@ fn cut(admin: Pool) -> Nil {
   let assert Ok(Nil) = process.receive(reached, 5000)
   process.kill(running)
   // What is erased is gone, and what is not is as it was.
-  let assert #(700, 500) = #(count("folio_journal"), count("folio_erased"))
+  let assert #(700, 500) = #(count("shire_journal"), count("shire_erased"))
   let assert Error(Erased) = runtime.audit(w.asking, first)
   let assert Ok(Some(_)) = runtime.audit(w.asking, last)
-  let assert ["desk.folio_journal", "desk.told"] = named(desk, person)
+  let assert ["desk.shire_journal", "desk.told"] = named(desk, person)
   let assert Ok(Erasure(700, [], [])) = runtime.erase(w.asking, about)
   let assert Ok(Erasure(0, [], [])) = runtime.erase(w.asking, about)
-  let assert #(0, 1200) = #(count("folio_journal"), count("folio_erased"))
+  let assert #(0, 1200) = #(count("shire_journal"), count("shire_erased"))
   let assert ["desk.told"] = named(desk, person)
   io.println(
     "postgres: an erasure whose process was ended between two pages had erased the first and left the second, and the next call finished it",
@@ -1400,7 +1400,7 @@ fn cut(admin: Pool) -> Nil {
 /// the two looked for the receipt that the other wrote, and that stops it.
 fn raced(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "raced")
-  let late = standing(desk, "raced_desk", "INSERT ON desk.folio_instances")
+  let late = standing(desk, "raced_desk", "INSERT ON desk.shire_instances")
   let first = fn(id) {
     let assert Accepted(Nil) =
       insist(w.asking, id, w.desk.told, #(person, "told"))
@@ -1434,20 +1434,20 @@ fn raced(admin: Pool) -> Nil {
       list.try_each(
         [
           "SET TRANSACTION ISOLATION LEVEL " <> level,
-          "SELECT 1 WHERE EXISTS (SELECT FROM desk.folio_journal WHERE shard = get_byte(sha256('input:"
+          "SELECT 1 WHERE EXISTS (SELECT FROM desk.shire_journal WHERE shard = get_byte(sha256('input:"
             <> id
             <> "'), 0) AND id = 'input:"
             <> id
-            <> "') OR EXISTS (SELECT FROM desk.folio_erased WHERE digest = '"
+            <> "') OR EXISTS (SELECT FROM desk.shire_erased WHERE digest = '"
             <> p.digest("input:" <> id)
             <> "')",
-          "INSERT INTO desk.folio_instances (owner, turn) VALUES ('told:"
+          "INSERT INTO desk.shire_instances (owner, turn) VALUES ('told:"
             <> id
             <> "', 'input:"
             <> id
             <> "') ON CONFLICT (owner) DO UPDATE SET turn = excluded.turn",
           "INSERT INTO desk.told (id, told) VALUES ('by hand', 'told')",
-          "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+          "INSERT INTO desk.shire_journal (id, owner, machine, command, moment, result, detail, trace)
             VALUES ('input:"
             <> id
             <> "', 'told:"
@@ -1475,7 +1475,7 @@ fn raced(admin: Pool) -> Nil {
 /// makes nobody run again.
 fn apart(admin: Pool) -> Nil {
   let #(desk, w) = world(admin, "apart")
-  let late = standing(desk, "apart_desk", "INSERT ON desk.folio_instances")
+  let late = standing(desk, "apart_desk", "INSERT ON desk.shire_instances")
   let turns = opened(late, w.pool, naming)
   // Receipts enough that `a` and `z` lie on different pages, whatever their
   // numbers in the key: about 400 for each of the 256.
@@ -1483,11 +1483,11 @@ fn apart(admin: Pool) -> Nil {
     insist(w.asking, "k", w.desk.told, #("other", "told"))
   installed.execute(
     desk,
-    "INSERT INTO desk.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+    "INSERT INTO desk.shire_journal (id, owner, machine, command, moment, result, detail, trace)
       SELECT 'input:' || chr(98 + n % 24) || n, owner, machine, command, moment, result, detail, trace
-      FROM desk.folio_journal, generate_series(1, 100000) n",
+      FROM desk.shire_journal, generate_series(1, 100000) n",
   )
-  installed.execute(desk, "ANALYZE desk.folio_journal")
+  installed.execute(desk, "ANALYZE desk.shire_journal")
   // What both had read. Together they have to run again `reruns` times.
   let both = fn(what, run, reruns: Int, meanwhile) {
     use round <- until_in_time("two turns beside " <> what)
@@ -1524,12 +1524,12 @@ fn apart(admin: Pool) -> Nil {
   let undisturbed = fn(nth) {
     let turn = fn(id) { turn(id <> nth) }
     let erase = fn(round) { erase(round <> nth) }
-    let assert ["folio_deployment", "folio_erased" <> _] =
+    let assert ["shire_deployment", "shire_erased" <> _] =
       both("the " <> nth <> " erasure", turn, 0, erase)
   }
   undisturbed("first")
   undisturbed("second")
-  installed.execute(desk, "ANALYZE desk.folio_erased")
+  installed.execute(desk, "ANALYZE desk.shire_erased")
   undisturbed("third")
 
   // The controls. Digests among the receipts, under one number, are one place
@@ -1540,19 +1540,19 @@ fn apart(admin: Pool) -> Nil {
     list.try_each(
       [
         "SET TRANSACTION ISOLATION LEVEL SERIALIZABLE",
-        "SELECT id FROM desk.folio_journal WHERE shard = 0 AND id IN ('input:"
+        "SELECT id FROM desk.shire_journal WHERE shard = 0 AND id IN ('input:"
           <> id
           <> "', 'erased:"
           <> p.digest(id)
           <> "')",
-        "INSERT INTO desk.folio_instances (owner, turn) VALUES ('"
+        "INSERT INTO desk.shire_instances (owner, turn) VALUES ('"
           <> id
           <> "', 'input:k')",
       ],
       fn(sql) { pog.query(sql) |> pog.execute(db) },
     )
   }
-  let assert ["folio_journal_pkey"] =
+  let assert ["shire_journal_pkey"] =
     both("digests among the receipts", mixed, 0, fn(_) { fn() { Nil } })
   let tracked = fn(round) {
     let id = "p" <> round
@@ -1561,12 +1561,12 @@ fn apart(admin: Pool) -> Nil {
     let moment =
       installed.number(
         desk,
-        "SELECT moment FROM desk.folio_journal WHERE id = 'input:" <> id <> "'",
+        "SELECT moment FROM desk.shire_journal WHERE id = 'input:" <> id <> "'",
       )
     let assert [#(command, _)] =
       owing_check.rows(
         desk,
-        "SELECT command, id FROM desk.folio_journal WHERE id = 'input:"
+        "SELECT command, id FROM desk.shire_journal WHERE id = 'input:"
           <> id
           <> "'",
       )
@@ -1588,7 +1588,7 @@ fn apart(admin: Pool) -> Nil {
             ["told"],
             [command],
             [moment],
-            "input:folio:desk:",
+            "input:shire:desk:",
           )
           |> result.map(fn(returned) { returned.count })
         })
@@ -1645,7 +1645,7 @@ fn told(ended: Result(a, Fault)) -> Result(Nil, String) {
   ended |> result.replace(Nil) |> result.map_error(string.inspect)
 }
 
-/// A transaction without Folio, and its SQLSTATE if it failed.
+/// A transaction without Shire, and its SQLSTATE if it failed.
 fn by_hand(
   pool: Pool,
   work: fn(pog.Connection) -> Result(Nil, pog.QueryError),
@@ -1669,20 +1669,20 @@ fn patiently(
   ended
 }
 
-@external(erlang, "folio_ffi", "with_connection")
+@external(erlang, "shire_ffi", "with_connection")
 fn with_connection(
   pool: pog.Connection,
   until: Int,
   work: fn(pog.Connection) -> a,
 ) -> Result(a, Nil)
 
-@external(erlang, "folio_ffi", "clock")
+@external(erlang, "shire_ffi", "clock")
 fn clock() -> Int
 
 /// Run `late` until all of it stands still, then `meanwhile`, and then let it
 /// go on. Each of `late` has to end as `ends` says.
 ///
-/// On a busy machine a turn of Folio's can stand for longer than its 5 s. Then
+/// On a busy machine a turn of Shire's can stand for longer than its 5 s. Then
 /// PostgreSQL or the driver ends it, and the answer in words is an error, for
 /// `until_in_time`. Every other ending fails here, with its fault and time.
 fn beside(
@@ -1742,7 +1742,7 @@ fn beside(
 
 /// Whether a turn ended because its time was over. An attempt has 5 s, and a
 /// statement that PostgreSQL cancels then is `Storage("57014")`, or `Uncertain`
-/// if it was the COMMIT. `Busy` comes at the call's own 10 s. Folio counts from
+/// if it was the COMMIT. `Busy` comes at the call's own 10 s. Shire counts from
 /// eight tenths of the time, as `sql.timed_out` does. The same fault earlier has
 /// another reason.
 fn ran_out(ended: #(Result(Nil, String), Int)) -> Bool {

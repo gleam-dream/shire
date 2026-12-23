@@ -4,12 +4,6 @@
 //// `upgrade_safety` holds what the fence is for.
 
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime
-import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -21,6 +15,12 @@ import gleam/result
 import gleam/time/duration
 import pog
 import releases
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime
+import shire/workflow.{type Address}
 import timing
 
 @external(erlang, "check_ffi", "micros")
@@ -162,7 +162,7 @@ pub fn snapshot(admin: process.Name(pog.Message)) -> Nil {
   let wrong = process.new_subject()
   let one = ticks(schema, 1, wrong)
   move(db, schema, 0, 1)
-  let assert Ok(s) = runtime.open(one.definition, connect("folio_test", 1))
+  let assert Ok(s) = runtime.open(one.definition, connect("shire_test", 1))
   move(db, schema, 1, 0)
   let reply = process.new_subject()
   let assert Ok(Nil) =
@@ -171,12 +171,12 @@ pub fn snapshot(admin: process.Name(pog.Message)) -> Nil {
       schema,
       0,
       1,
-      ["LOCK TABLE $s.folio_engine_1 IN ACCESS EXCLUSIVE MODE", ..data(1)],
+      ["LOCK TABLE $s.shire_engine_1 IN ACCESS EXCLUSIVE MODE", ..data(1)],
       fn() {
         process.spawn(fn() {
           process.send(reply, runtime.submit(s, "early", one.tick, "x"))
         })
-        releases.blocked(db, schema, "folio_engine_1")
+        releases.blocked(db, schema, "shire_engine_1")
         Ok(Nil)
       },
     )
@@ -201,9 +201,9 @@ pub fn flipping(admin: process.Name(pog.Message)) -> Nil {
   let wrong = process.new_subject()
   let zero = ticks(schema, 0, wrong)
   let one = ticks(schema, 1, wrong)
-  let assert Ok(s0) = runtime.open(zero.definition, connect("folio_test", 6))
+  let assert Ok(s0) = runtime.open(zero.definition, connect("shire_test", 6))
   move(db, schema, 0, 1)
-  let assert Ok(s1) = runtime.open(one.definition, connect("folio_test", 6))
+  let assert Ok(s1) = runtime.open(one.definition, connect("shire_test", 6))
   let until = micros() + 3_000_000
   let callers =
     list.repeat([#(s0, zero), #(s1, one)], 6)
@@ -304,14 +304,14 @@ pub fn stalled(admin: process.Name(pog.Message)) -> Nil {
   let before = backends(db)
   let assert 32 = before
   // The migration has a connection of its own.
-  let holder = pog.named_connection(connect("folio_test", 1))
+  let holder = pog.named_connection(connect("shire_test", 1))
   let started = micros()
   let _ =
     process.spawn(fn() {
       pog.transaction(holder, fn(tx) {
         releases.execute(
           tx,
-          "ALTER VIEW fence_stall.folio_revision_0 RENAME TO folio_revision_1",
+          "ALTER VIEW fence_stall.shire_revision_0 RENAME TO shire_revision_1",
         )
         pog.query(
           "SELECT pg_sleep(" <> int.to_string(held_ms) <> "/1000.0)::text",
@@ -360,7 +360,7 @@ pub fn stalled(admin: process.Name(pog.Message)) -> Nil {
 /// A pool of its own. The whole module stays below the hundred connections a
 /// cluster allows.
 fn connect(role: String, size: Int) -> process.Name(pog.Message) {
-  let name = process.new_name("folio_fence")
+  let name = process.new_name("shire_fence")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
     |> pog.user(role)
@@ -382,10 +382,10 @@ fn backends(db: pog.Connection) -> Int {
 /// Items pending, and those with a failure counted.
 fn pending(db: pog.Connection) -> #(Int, Int) {
   #(
-    releases.number(db, "SELECT count(*) FROM fence_stall.folio_pending"),
+    releases.number(db, "SELECT count(*) FROM fence_stall.shire_pending"),
     releases.number(
       db,
-      "SELECT count(*) FROM fence_stall.folio_pending WHERE failures>0 OR paused",
+      "SELECT count(*) FROM fence_stall.shire_pending WHERE failures>0 OR paused",
     ),
   )
 }
@@ -414,7 +414,7 @@ pub fn numbered(admin: process.Name(pog.Message)) -> Nil {
       process.spawn(fn() {
         process.send(second, releases.apply(db, schema, 0, 1, data(1)))
       })
-      releases.blocked(db, schema, "folio_revision_0")
+      releases.blocked(db, schema, "shire_revision_0")
       Ok(Nil)
     })
   let assert Error(pog.TransactionRolledBack(pog.PostgresqlError("42P01", _, _))) =
@@ -436,10 +436,10 @@ pub fn role(admin: process.Name(pog.Message)) -> Nil {
     [
       "CREATE ROLE fence_app LOGIN",
       "GRANT USAGE ON SCHEMA fence_role TO fence_app",
-      "GRANT SELECT ON fence_role.folio_engine_1, fence_role.folio_revision_0, fence_role.folio_erased TO fence_app",
-      "GRANT SELECT, INSERT ON fence_role.folio_journal, fence_role.folio_deployment TO fence_app",
-      "GRANT SELECT, INSERT, UPDATE ON fence_role.folio_instances, fence_role.folio_formats, fence_role.folio_obligations TO fence_app",
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON fence_role.folio_pending TO fence_app",
+      "GRANT SELECT ON fence_role.shire_engine_1, fence_role.shire_revision_0, fence_role.shire_erased TO fence_app",
+      "GRANT SELECT, INSERT ON fence_role.shire_journal, fence_role.shire_deployment TO fence_app",
+      "GRANT SELECT, INSERT, UPDATE ON fence_role.shire_instances, fence_role.shire_formats, fence_role.shire_obligations TO fence_app",
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON fence_role.shire_pending TO fence_app",
       "GRANT SELECT ON fence_role.at TO fence_app",
       "GRANT SELECT, INSERT, UPDATE ON fence_role.ticks TO fence_app",
     ],
@@ -455,7 +455,7 @@ pub fn role(admin: process.Name(pog.Message)) -> Nil {
   let assert Error(error.Obsolete) = runtime.resume(s, "work:none")
   let assert Error(error.Storage("42501")) =
     runtime.prune_traces(s, duration.milliseconds(1), 10)
-  releases.execute(db, "GRANT UPDATE ON fence_role.folio_journal TO fence_app")
+  releases.execute(db, "GRANT UPDATE ON fence_role.shire_journal TO fence_app")
   process.sleep(2)
   let assert Ok(2) = runtime.prune_traces(s, duration.milliseconds(1), 10)
   // The grants stay on the renamed view, and the role records the formats.
@@ -464,13 +464,13 @@ pub fn role(admin: process.Name(pog.Message)) -> Nil {
   let assert Ok(s) = runtime.open(next.definition, name)
   let assert Ok(#(_, runtime.Accepted(2))) =
     runtime.submit(s, "two", next.tick, "twice")
-  // Folio's own tables are still checked, and only they are.
+  // Shire's own tables are still checked, and only they are.
   releases.execute(db, "ALTER TABLE fence_role.ticks ADD COLUMN note text")
   let assert Ok(_) = runtime.open(next.definition, name)
-  releases.execute(db, "ALTER TABLE fence_role.folio_pending ADD COLUMN x int")
+  releases.execute(db, "ALTER TABLE fence_role.shire_pending ADD COLUMN x int")
   let assert Error(error.SchemaChanged) = runtime.open(next.definition, name)
   let assert 1 =
-    releases.number(db, "SELECT revision::bigint FROM fence_role.folio_formats")
+    releases.number(db, "SELECT revision::bigint FROM fence_role.shire_formats")
   io.println(
     "Role: a context installed from its files opened and ran under the application role, before and after a release",
   )

@@ -4,16 +4,16 @@
 //// a redeployment with changed decision code would. Used by `replay_test` in
 //// memory and by `replay_check` on PostgreSQL.
 
-import folio/codec
-import folio/context
-import folio/port.{type Db, type Memory, type Port, type Postgres, type Step}
-import folio/workflow.{type Address, type Outlet, Accept, Owe, Refuse}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/option.{type Option, Some}
 import gleam/result
 import gleam/set.{type Set}
 import pog
+import shire/codec
+import shire/context
+import shire/port.{type Db, type Memory, type Port, type Postgres, type Step}
+import shire/workflow.{type Address, type Outlet, Accept, Owe, Refuse}
 
 pub type Rules {
   Rules(

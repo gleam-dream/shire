@@ -1,0 +1,5 @@
+-- When a subscription ended. It cannot begin again until this transaction is
+-- over, and a transaction that began before it did so fails here.
+SELECT ended FROM shire_links
+WHERE event = $1 AND name = $2
+FOR SHARE

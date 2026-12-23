@@ -5,10 +5,10 @@ For the developer who writes a context's tables, queries and releases. The
 document covers what that example leaves out: what to load, a rule over many
 rows, sending to another context, a new release, and tests.
 
-A **port** is how one workflow reaches its data. Folio owns the transaction
-and eight tables in the context's schema (`folio_…`). You own every other table
+A **port** is how one workflow reaches its data. Shire owns the transaction
+and eight tables in the context's schema (`shire_…`). You own every other table
 there, its migrations and its queries. The rules for a port's author are at
-the top of [`folio/port`](src/folio/port.gleam); read them first.
+the top of [`shire/port`](src/shire/port.gleam); read them first.
 
 ## What to load and what to save
 
@@ -87,20 +87,20 @@ reader of the trace has to think of cases that never happen.
 ## Integers
 
 The driver alone writes an integer that does not fit as another number: 2^63
-becomes −2^63. Folio puts a check for `int8`, `int4` and `int2` into the
+becomes −2^63. Shire puts a check for `int8`, `int4` and `int2` into the
 driver, and such an integer fails before its statement is sent, alone or in an
 array.
 
 **The check is the node's, not the store's.** It holds for every `pog` pool that
-starts after the application `folio`, also one that Folio never uses. A query of
+starts after the application `shire`, also one that Shire never uses. A query of
 yours outside a turn then answers `UnexpectedArgumentType` where it stored a
 wrong number before.
 
 It stands in the setting `modules` of the application `pg_types`, after the
 modules that are already there. Those keep the types they take, except these
-three. `runtime.open` refuses a pool that started before Folio, or on which
-another module took one of the three: set such a module before Folio starts, or
-leave the types to Folio. A pool reads the setting again whenever it connects,
+three. `runtime.open` refuses a pool that started before Shire, or on which
+another module took one of the three: set such a module before Shire starts, or
+leave the types to Shire. A pool reads the setting again whenever it connects,
 so a module added later is found by the next `open` and not by a store that is
 already open.
 
@@ -108,18 +108,18 @@ already open.
 
 | What happened | The turn's result |
 | --- | --- |
-| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again until the [limit](DESIGN.md#the-limit-of-a-call), then `Busy`. The same behind a `let assert` on the driver's error. Two turns that lock rows in a circle usually end with 55P03: Folio waits 750 ms for a lock, and the server looks for a deadlock after a second. |
+| SQLSTATE 40001, 40P01 or 55P03 (contention) | Tried again until the [limit](DESIGN.md#the-limit-of-a-call), then `Busy`. The same behind a `let assert` on the driver's error. Two turns that lock rows in a circle usually end with 55P03: Shire waits 750 ms for a lock, and the server looks for a deadlock after a second. |
 | A lost connection | Tried again until the limit, then `Busy`. While COMMIT is outstanding, `Uncertain`. |
 | One attempt took five seconds | `Storage("57014")`, not tried again. If the call's limit came first, `Busy`. |
 | A constraint, checked at once or at COMMIT | `Constraint(name)` |
 | A constraint that the decision names with `workflow.Unless`, broken in `save` | Not a failure: the turn runs again once, and then [refuses](#a-rule-that-every-writer-must-keep) |
 | Another SQLSTATE | `Storage(sqlstate)` |
 | A wrong number of rows, an integer out of range, a value the driver cannot read or write | `Port(reason)` |
-| A statement that neither reads nor writes rows: `COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`, `SET`, `LOCK TABLE`, `LISTEN` | `Port(reason)`. The transaction is rolled back, also after a `COMMIT`: a deferred key of Folio's refuses that. |
+| A statement that neither reads nor writes rows: `COMMIT`, `ROLLBACK`, `BEGIN`, `SAVEPOINT`, `SET`, `LOCK TABLE`, `LISTEN` | `Port(reason)`. The transaction is rolled back, also after a `COMMIT`: a deferred key of Shire's refuses that. |
 | A write in `load` whose rows are not all returned | `Port(reason)` |
 | A row that does not decode | `Corrupt("sql row")` |
 | A row that makes no sense, which `load` or `save` reports with `port.unexpected(reason)` | `Corrupt("port: " <> reason)`. The [quarantine](OPERATIONS.md#quarantine-and-repair) keeps only `corrupt port`. |
-| Any other exception | Rolls back. `submit` raises it to its caller with its stack; a delivery ends with `CallbackFailed`. So does a `let assert` on an error of your own that looks like one of the driver's, such as a variant `QueryTimeout`: Folio takes it for the driver's only if the transaction has failed or its connection is gone. |
+| Any other exception | Rolls back. `submit` raises it to its caller with its stack; a delivery ends with `CallbackFailed`. So does a `let assert` on an error of your own that looks like one of the driver's, such as a variant `QueryTimeout`: Shire takes it for the driver's only if the transaction has failed or its connection is gone. |
 
 None of these records anything: the message ID stays unused, except perhaps
 after `Uncertain`. After the first failure of `rows`, `optional`, `one`, `wrote` or
@@ -145,7 +145,7 @@ connection during COMMIT.
 
 ### A write in `load`
 
-`load` has a handle that cannot write, but its SQL is yours. Folio does not read
+`load` has a handle that cannot write, but its SQL is yours. Shire does not read
 it, so it can only look at what a transaction did. In production that costs
 nothing, because it takes the answer from statements that the turn sends anyway.
 A checked store asks the server's statistics around each `load`.
@@ -235,7 +235,7 @@ in front. If people need a number in order, keep it in a column that `load`
 does not search. It matters from about 1,000 such commands a second: at 300
 nothing was to be seen, and at 3,000 eight turns at once lost about a third of
 their attempts, against 1% with a hash in front. The keys of instances and the
-IDs of commands may sort by arrival: Folio's own index is spread.
+IDs of commands may sort by arrival: Shire's own index is spread.
 [OPERATIONS](OPERATIONS.md#conflicts-between-turns-that-share-nothing) says how
 the events show it.
 
@@ -286,7 +286,7 @@ ALTER TABLE ledger.accounts
   ADD CONSTRAINT accounts_within_limit CHECK (open_cents <= limit_cents);
 ```
 
-The trigger, its column and the constraint are yours, in your migration. Folio
+The trigger, its column and the constraint are yours, in your migration. Shire
 has no way to declare such a rule and needs none.
 
 A workflow that breaks the constraint ends with the fault
@@ -335,7 +335,7 @@ What to know before you write such a trigger:
 - **A deferred constraint cannot be named.** PostgreSQL checks it at COMMIT,
   after the receipt, so it stays a fault.
 - **Give constraints names of their own.** PostgreSQL allows one name on two
-  tables, and Folio is given only the name.
+  tables, and Shire is given only the name.
 - **A trigger that raises an error itself** must set `CONSTRAINT` and `DETAIL`.
   Without both the driver reports no constraint.
 - **It is not a lock on the table.** `TRUNCATE` runs no row trigger, and the
@@ -438,7 +438,7 @@ message in the turn's own transaction, and a worker delivers it.
 ### An outlet: a request to one context
 
 Declare an outlet, `publish` to it from `react`, and join it to the other
-context with `folio/link`. [`handoff.gleam`](examples/src/handoff.gleam) shows
+context with `shire/link`. [`handoff.gleam`](examples/src/handoff.gleam) shows
 `forward`, and [`bridge.gleam`](consumers/reservations/src/reservations/bridge.gleam)
 shows `request`.
 
@@ -458,7 +458,7 @@ shows `request`.
 
 ### Asking an outside service
 
-A payment is made by a service that is no Folio context. The workflow publishes
+A payment is made by a service that is no Shire context. The workflow publishes
 the order to an outlet, and a **receiver written by hand** calls the service. What
 the service said comes back as a command of its own. From
 [`asking.gleam`](examples/src/asking.gleam):
@@ -620,11 +620,11 @@ workflow.arm(
 ),
 ```
 
-It then has no end that Folio knows of, so `react` must have one. Other work gets
+It then has no end that Shire knows of, so `react` must have one. Other work gets
 its turn in between. If the steps do not need each other, send them all from one
 turn instead: that is a chain of one.
 
-A receiver written by hand that submits to a Folio context begins at 0 there, so a
+A receiver written by hand that submits to a Shire context begins at 0 there, so a
 circle through one is not found.
 
 ### An answer that comes later
@@ -648,12 +648,12 @@ instance owes; the others are those of `Accept`, for the command that ends it.
 `Put` is a write of this consumer: the other one deletes an order.
 
 - **An instance settles all that it owes, once.** The table
-  `folio_obligations` lets one turn do it. A `Settle` with nothing open ends as
+  `shire_obligations` lets one turn do it. A `Settle` with nothing open ends as
   `Invalid("settlement of <workflow>")` and changes nothing, so the state must say whether
   the instance still owes, and `decide` must look: of an approval, a
   cancellation and a deadline that meet, the first ends it and the others
   refuse.
-- **A deadline is yours.** Folio does not end what is owed for long. Arm one
+- **A deadline is yours.** Shire does not end what is owed for long. Arm one
   in the turn that owes, and settle with a refusal when it is due.
 - **The receipt stays as it was.** The command's ID answers `Owed` for ever;
   `runtime.settlement(store, id, address)` says what became of it.
@@ -703,7 +703,7 @@ event.subscribe(placed, "shipping", to: shipping.take, command: fn(placed) {
 | Who receives it | any number of contexts, or none | one, and the worker does not start without it |
 | An answer | none | `link.request` brings it back |
 | A listener more | a link | a request that is part of the sender's rules |
-| Another system, not in Folio | no | a receiver, with `runtime.connect` |
+| Another system, not in Shire | no | a receiver, with `runtime.connect` |
 
 **The key says which occurrence it is, for ever.** An event's ID follows from it,
 so what is announced and what is [imported](#the-past-of-a-new-listener) later is
@@ -733,7 +733,7 @@ begins after that commit reaches the listener. So:
 - **No order**, neither between two events nor between two listeners. If a later
   event changes what an earlier one said, send a version, and let the listener
   refuse an older one.
-- The listener knows of it later than the sender. Between two contexts of Folio
+- The listener knows of it later than the sender. Between two contexts of Shire
   each copy has its effect once; what a listener does outside its database can
   happen twice.
 - Nothing is kept to be read again. An event that nobody hears ends with a
@@ -897,14 +897,14 @@ If the listener is gone for good, connect a receiver that answers `Ok(Nil)` in t
 first release: its items are then done without it. Requests that have no answer by
 then get it from you, as OPERATIONS.md says.
 
-The row in `folio_links` stays, and with it the name: an outlet that is declared
+The row in `shire_links` stays, and with it the name: an outlet that is declared
 under it later goes to the old address, or is refused.
 
 ### Two deployments, one receiver
 
 Several deployments of one context may send to one receiver. An example is one
 database for each customer, and one billing context for all. The ID that the
-receiver gets is `folio:<schema>:<work item>`. The work item's ID comes from the
+receiver gets is `shire:<schema>:<work item>`. The work item's ID comes from the
 message ID that queued it, from the effect's position, and from an identity
 that the first `open` gave the database. So two deployments that both use the
 message ID `order-1` send two IDs, and the receiver takes both commands.
@@ -920,7 +920,7 @@ gives it the same one.
 ## A new release
 
 `context.revision(n)` names the release of the tables that the code is written
-for. In the database a view, `folio_revision_<n>`, has the same number. The
+for. In the database a view, `shire_revision_<n>`, has the same number. The
 release's migration renames that view, and from its commit every node of the
 old release is refused.
 
@@ -963,7 +963,7 @@ not reported. After a new revision the number may start at 0 again.
 ### Writing the migration
 
 ```sh
-gleam run -m folio/migration -- loans 2    # writes the release from 1 to 2
+gleam run -m shire/migration -- loans 2    # writes the release from 1 to 2
 ```
 
 Add your changes under the marked lines, and undo them in the `down` part.
@@ -984,11 +984,11 @@ Add your changes under the marked lines, and undo them in the `down` part.
 ### A file beside running code
 
 ```sh
-gleam run -m folio/migration -- loans beside notes
+gleam run -m shire/migration -- loans beside notes
 ```
 
 This writes a file that moves no revision. Its first line is
-`-- folio:beside <why the code that runs now may go on beside this file>`.
+`-- shire:beside <why the code that runs now may go on beside this file>`.
 Replace what is in the brackets with your reason, such as "the old code does
 not name the table". A column that old code would leave at its default has no
 such reason: write a release.
@@ -999,13 +999,13 @@ the first statement of the up part.
 ### Checking every file
 
 ```sh
-gleam run -m folio/migration -- check
+gleam run -m shire/migration -- check
 ```
 
 Run it in CI. It needs no database, and fails unless every file in
 `priv/migrations` is one of these:
 
-- **Folio's own file for a schema**, `folio_<schema>_1`, exactly as written.
+- **Shire's own file for a schema**, `shire_<schema>_1`, exactly as written.
 - **A release**, named `release_<schema>_<revision>`. Each schema's numbers go
   up by one in the order of the stamps. Both parts start with the lines that
   the command wrote, so the down turns the revision back. Only whole lines that
@@ -1142,7 +1142,7 @@ works at any revision and without an open store, so ask the new code
 ### One list of commands, both stores
 
 A memory port is only worth its tests if it does what the PostgreSQL port does.
-`folio/conformance` sends the same commands to both and reports the first
+`shire/conformance` sends the same commands to both and reports the first
 difference. Write the commands once, with what each must come to:
 
 ```gleam
@@ -1226,7 +1226,7 @@ this.
 
 ### A simulation
 
-`folio/simulation` runs one or several contexts in memory, joined by their
+`shire/simulation` runs one or several contexts in memory, joined by their
 links. A seed chooses which call or delivery commits next, which one is
 repeated or stops between two commits, and when a clock moves. `handoff.gleam`
 declares two contexts, with the balances of both people as the rule:

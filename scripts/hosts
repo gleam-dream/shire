@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Folio on several hosts: nodes that are killed, cut off or replaced while they
+# Shire on several hosts: nodes that are killed, cut off or replaced while they
 # serve one database. `hosts/src/hosts.gleam` has the scenarios and judges them.
 # Usage: scripts/hosts [--processes] [scenario ...]
 #
@@ -60,7 +60,7 @@ export HOSTS_SHIPMENT="$root/hosts/build/erlang-shipment"
 export HOSTS_FIRST_HOST=127.0.0.1 HOSTS_SECOND_HOST=127.0.0.1
 
 source "$HOSTS_KIND"
-HOSTS_FOLDER=$(mktemp -d /tmp/folio.XXXXXXXX)
+HOSTS_FOLDER=$(mktemp -d /tmp/shire.XXXXXXXX)
 export HOSTS_FOLDER
 judge=
 # A second signal must not end this before everything is removed.

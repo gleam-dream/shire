@@ -5,15 +5,15 @@
 //// The office counts how often a case was opened, and the clerk writes a line
 //// for each time it is told. So a step that is done twice is seen.
 
-import folio/codec
-import folio/context
-import folio/link.{type Link}
-import folio/port.{type Postgres}
-import folio/workflow.{type Address, type Outlet}
 import gleam/dynamic/decode
 import gleam/option
 import gleam/result
 import pog
+import shire/codec
+import shire/context
+import shire/link.{type Link}
+import shire/port.{type Postgres}
+import shire/workflow.{type Address, type Outlet}
 
 pub type Clerk {
   Clerk(

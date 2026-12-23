@@ -2,10 +2,6 @@
 //// fixed schedule with a lost reply and a deadline delivered twice, and
 //// replays explored schedules on fresh stores.
 
-import folio/port.{type Memory}
-import folio/runtime
-import folio/schedule.{Advance, Deliver, Submit}
-import folio/simulation.{type Simulation}
 import gleam/dict
 import gleam/int
 import gleam/io
@@ -24,6 +20,10 @@ import ledger/wire.{
   Cancel, Collect, Issue, IssuedWithin, MarkOverdue, OpenAccount, Pay, Released,
   Reopen, SetLimit,
 }
+import shire/port.{type Memory}
+import shire/runtime
+import shire/schedule.{Advance, Deliver, Submit}
+import shire/simulation.{type Simulation}
 
 type Store =
   runtime.Store(Memory(Books))

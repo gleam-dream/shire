@@ -72,7 +72,7 @@ fn on(hosts: List(host.Host), line: String) -> Nil {
 const many = 400
 
 fn shared() -> Nil {
-  let #(at, one, other) = both("shared", "folio")
+  let #(at, one, other) = both("shared", "shire")
   holds(
     "two nodes were given the same "
       <> int.to_string(many)
@@ -129,7 +129,7 @@ fn both(name: String, how: String) {
 // --- A node is killed -------------------------------------------------------
 
 fn killed() -> Nil {
-  let #(at, answer) = in_a_turn("turn", "folio")
+  let #(at, answer) = in_a_turn("turn", "shire")
   holds(
     "a node was killed after its turn had saved: the other settled the ID, and it was credited once. Its answer, "
       <> answer,
@@ -164,14 +164,14 @@ fn in_a_turn(name: String, how: String) {
 }
 
 /// The receiver had taken the call, and its sender was killed before it heard
-/// so. Folio promises that it is called again, under the same ID.
+/// so. Shire promises that it is called again, under the same ID.
 fn in_a_call() -> Nil {
   let at = install.desk("call")
   let first = host.ready("call-a", "call", "first")
   let second = host.ready("call-b", "call", "first")
   host.tell(first, "hold call")
   host.tell(first, "work")
-  host.tell(second, "load c 1 1 1 folio")
+  host.tell(second, "load c 1 1 1 shire")
   let _ = host.until(first, "held call", 10_000)
   host.kill(first)
   host.tell(second, "work")
@@ -198,7 +198,7 @@ fn under_load() -> Nil {
   let first = host.ready("load-a", "load", "first")
   let second = host.ready("load-b", "load", "first")
   on([first, second], "work")
-  on([first, second], "load n " <> int.to_string(many) <> " 5 8 folio")
+  on([first, second], "load n " <> int.to_string(many) <> " 5 8 shire")
   let before = host.heard(first, "settled n100 ", 60_000)
   host.kill(first)
   let after = host.heard(second, "loaded", 120_000)
@@ -278,7 +278,7 @@ fn rolled(name: String, to: String, migrate: fn(pog.Connection) -> Nil) {
     list.map(["-a", "-b"], fn(n) { host.ready(name <> n, name, "first") })
   let assert [first, second] = old
   let new = host.start(name <> "-c", name, to)
-  let load = "load n " <> int.to_string(many) <> " 5 8 folio"
+  let load = "load n " <> int.to_string(many) <> " 5 8 shire"
   on(old, "work")
   on(old, load)
   let early = host.heard(first, "settled n100 ", 60_000)
@@ -308,11 +308,11 @@ fn adding() -> Nil {
   install.execute(at.db, desk.thanks_table)
   let new = host.ready("beside-b", "beside", "beside")
   on([old], "work")
-  on([old], "load n 200 5 8 folio")
-  on([new], "load m 200 5 8 folio")
+  on([old], "load n 200 5 8 shire")
+  on([new], "load m 200 5 8 shire")
   list.each([old, new], host.until(_, "loaded", 120_000))
   let waiting = fn(condition) {
-    "SELECT count(*) FROM desk.folio_pending WHERE machine " <> condition
+    "SELECT count(*) FROM desk.shire_pending WHERE machine " <> condition
   }
   verdict.waits(at.db, waiting("<> 'thank'"), 0, 30_000)
   let left = verdict.number(at.db, waiting("= 'thank'"))
@@ -518,7 +518,7 @@ fn settle(on: host.Host, id, account, by: Int) {
 
 /// A host that loses its power or its network in a turn closes nothing.
 /// PostgreSQL would keep its session, and the locks of its turn, until TCP ends
-/// it: Folio has it end the session. The control takes that limit out.
+/// it: Shire has it end the session. The control takes that limit out.
 fn vanished() -> Nil {
   let #(answer, violations) = lost("vanished", "turn")
   holds(
@@ -529,7 +529,7 @@ fn vanished() -> Nil {
   )
   let #(answer, violations) = lost("vanished_bare", "bare")
   control(
-    "the same without Folio's limit for the session, given up with " <> answer,
+    "the same without Shire's limit for the session, given up with " <> answer,
     violations,
   )
 }
@@ -654,7 +654,7 @@ fn linked_contexts() -> Nil {
   // An answer that is owed, and is settled while the clerk is cut off.
   let _ = submitted_as(clerk, "ask", "owed", 2000)
   verdict.waits(at.other, opened("owed"), 1, 10_000)
-  verdict.waits(at.db, "SELECT count(*) FROM clerk.folio_pending", 0, 10_000)
+  verdict.waits(at.db, "SELECT count(*) FROM clerk.shire_pending", 0, 10_000)
   host.cut(clerk, Second)
   let closed = submitted_as(office, "close", "owed", 5000)
   process.sleep(call)
@@ -673,7 +673,7 @@ fn linked_contexts() -> Nil {
   // The clerk has taken an owed answer, and cannot tell the office so.
   let _ = submitted_as(clerk, "ask", "owed-ack", 2000)
   verdict.waits(at.other, opened("owed-ack"), 1, 10_000)
-  verdict.waits(at.db, "SELECT count(*) FROM clerk.folio_pending", 0, 10_000)
+  verdict.waits(at.db, "SELECT count(*) FROM clerk.shire_pending", 0, 10_000)
   host.tell(clerk, "hold told")
   let _ = submitted_as(office, "close", "owed-ack", 5000)
   let _ = host.until(clerk, "held told", 10_000)
@@ -682,7 +682,7 @@ fn linked_contexts() -> Nil {
   verdict.waits(at.db, told("owed-ack"), 1, 10_000)
   process.sleep(call)
   let again =
-    verdict.number(at.other, "SELECT count(*) FROM office.folio_pending")
+    verdict.number(at.other, "SELECT count(*) FROM office.shire_pending")
   host.heal(clerk, Second)
   quiet_offices(at)
   holds(
@@ -752,7 +752,7 @@ const call = 6000
 /// Wait until the clerk's worker gave a delivery up and put it off.
 fn given_up(at: Place, id: String) -> Nil {
   let put_off =
-    "SELECT count(*) FROM clerk.folio_pending WHERE machine = 'questions' AND available > 0"
+    "SELECT count(*) FROM clerk.shire_pending WHERE machine = 'questions' AND available > 0"
   verdict.waits(at.db, put_off, 1, 20_000)
   let assert 1 = verdict.number(at.db, put_off) as id
   Nil
@@ -775,10 +775,10 @@ fn told(id: String) -> String {
 
 /// Nothing waits on either side.
 fn quiet_offices(at: Place) -> Nil {
-  verdict.waits(at.db, "SELECT count(*) FROM clerk.folio_pending", 0, 60_000)
+  verdict.waits(at.db, "SELECT count(*) FROM clerk.shire_pending", 0, 60_000)
   verdict.waits(
     at.other,
-    "SELECT count(*) FROM office.folio_pending",
+    "SELECT count(*) FROM office.shire_pending",
     0,
     60_000,
   )
@@ -852,12 +852,12 @@ fn synchronous() -> Nil {
     list.map(["-a", "-b"], fn(n) { host.ready("sync" <> n, "sync", "first") })
   let assert [a, b] = hosts
   on(hosts, "work")
-  on(hosts, "load n " <> int.to_string(many) <> " 5 8 folio")
+  on(hosts, "load n " <> int.to_string(many) <> " 5 8 shire")
   let early = host.heard(a, "settled n100 ", 60_000)
   let before =
     verdict.number(
       at.db,
-      "SELECT count(*) FROM desk.folio_journal WHERE machine = 'add'",
+      "SELECT count(*) FROM desk.shire_journal WHERE machine = 'add'",
     )
   let from = host.millis()
   host.failover()
@@ -893,7 +893,7 @@ fn asynchronous() -> Nil {
   host.standby()
   let a = host.ready("async-a", "async", "first")
   host.tell(a, "work")
-  host.tell(a, "load n 100 5 8 folio")
+  host.tell(a, "load n 100 5 8 shire")
   let _ = host.until(a, "loaded", 60_000)
   verdict.idle(at, 30_000)
   let caught_up =
@@ -901,7 +901,7 @@ fn asynchronous() -> Nil {
   verdict.waits(at.db, caught_up, 1, 10_000)
   let assert 1 = verdict.number(at.db, caught_up)
   host.lag()
-  host.tell(a, "load m 20 5 8 folio")
+  host.tell(a, "load m 20 5 8 shire")
   let _ = host.until(a, "loaded", 60_000)
   verdict.idle(at, 30_000)
   let assert [] = verdict.settled(at, 120, 1)
@@ -911,7 +911,7 @@ fn asynchronous() -> Nil {
     "an asynchronous standby that lagged behind, after 120 IDs were answered",
     verdict.credited(at, 120, 1),
   )
-  host.tell(a, "load m 20 5 8 folio")
+  host.tell(a, "load m 20 5 8 shire")
   let _ = host.until(a, "loaded", 60_000)
   verdict.idle(at, 60_000)
   over([a])
@@ -972,7 +972,7 @@ fn apart(name: String, release: String) {
       host
     })
   on(hosts, "work")
-  on(hosts, "load n " <> int.to_string(many) <> " 5 8 folio")
+  on(hosts, "load n " <> int.to_string(many) <> " 5 8 shire")
   let assert [one, other] = list.map(hosts, host.heard(_, "loaded", 120_000))
   verdict.idle(at, 10_000)
   over(hosts)

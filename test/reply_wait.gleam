@@ -1,8 +1,6 @@
 //// What waits while the other context of a request does not answer. It
 //// measures, so `scripts/check` runs it beside nothing.
 
-import folio/runtime.{Accepted}
-import folio/telemetry.{Called, Deliver}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -16,6 +14,8 @@ import pog
 import reply_check.{
   again, allowed, database, owed, quiet, quiet_desk, refused, told, until_idle,
 }
+import shire/runtime.{Accepted}
+import shire/telemetry.{Called, Deliver}
 
 type Pool =
   process.Name(pog.Message)
@@ -42,7 +42,7 @@ pub fn main() -> Nil {
   let release =
     holding(
       "hub",
-      "INSERT INTO office.folio_instances (owner, turn) VALUES ('cases:held', 'none')",
+      "INSERT INTO office.shire_instances (owner, turn) VALUES ('cases:held', 'none')",
     )
   let took = late(w, north, "request ")
   report("a request held at the office", took)
@@ -56,7 +56,7 @@ pub fn main() -> Nil {
   let release =
     holding(
       "north",
-      "INSERT INTO desk.folio_instances (owner, turn) VALUES ('told:held', 'none')",
+      "INSERT INTO desk.shire_instances (owner, turn) VALUES ('told:held', 'none')",
     )
   // Its delivery has a worker's limit too, five attempts at a lock, and the
   // reply is offered again.
@@ -115,7 +115,7 @@ pub fn main() -> Nil {
 /// How each delivery of a reply ended, and how long it took in ms.
 fn fetched(events, seen) {
   case process.receive(events, 0) {
-    Ok(Called(call: Deliver("folio_reply", ..), ending:, spent: s, ..)) -> {
+    Ok(Called(call: Deliver("shire_reply", ..), ending:, spent: s, ..)) -> {
       let us =
         s.instance
         + s.place
@@ -191,7 +191,7 @@ fn late(w: World, north: Pool, prefix: String) -> Int {
     })
     process.sleep(50)
   })
-  let done = " FROM desk.folio_journal r JOIN desk.folio_journal a
+  let done = " FROM desk.shire_journal r JOIN desk.shire_journal a
     ON a.owner = r.owner AND a.id LIKE 'input:%' AND r.id NOT LIKE 'input:%'
     WHERE starts_with(r.owner, 'later:" <> prefix <> "')"
   until("the desk's own work", 3000, fn() {

@@ -2,19 +2,19 @@
 //// shop names neither of them. In memory; on PostgreSQL the same links go to
 //// `runtime.link`.
 
-import folio/codec.{type Codec}
-import folio/context.{type Definition}
-import folio/event.{type Event}
-import folio/link.{type Link}
-import folio/port.{type Memory}
-import folio/runtime
-import folio/schedule
-import folio/simulation
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/int
 import gleam/io
 import gleam/list
+import shire/codec.{type Codec}
+import shire/context.{type Definition}
+import shire/event.{type Event}
+import shire/link.{type Link}
+import shire/port.{type Memory}
+import shire/runtime
+import shire/schedule
+import shire/simulation
+import shire/workflow.{type Address, Accept, Refuse}
 
 pub type Order {
   Order(id: String, lines: List(Line))

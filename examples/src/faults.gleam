@@ -6,9 +6,6 @@ import bank/sql as bank_sql
 import billing
 import booking
 import check
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -22,6 +19,9 @@ import installed
 import pog
 import roster
 import roster/sql as roster_sql
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime
 import timing
 
 fn sql(pool: pog.Connection, statement: String) -> Nil {
@@ -207,7 +207,7 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
     "CREATE FUNCTION faulty.fail() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('faulty.tries'); RAISE EXCEPTION 'conflict' USING ERRCODE='40001'; END $$",
   )
   let trigger =
-    "CREATE CONSTRAINT TRIGGER abort AFTER INSERT ON booking.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION faulty.fail()"
+    "CREATE CONSTRAINT TRIGGER abort AFTER INSERT ON booking.shire_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION faulty.fail()"
   sql(pool, trigger)
   // A conflict is tried again until the limit.
   let limited = runtime.within(s, duration.milliseconds(1000))
@@ -223,7 +223,7 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   // Neither the notice nor the expiry a minute out survived a failed commit.
   let assert Ok(runtime.Backlog(pending: 0, ..)) = runtime.backlog(s)
   let assert Ok(None) = runtime.audit(s, "go")
-  sql(pool, "DROP TRIGGER abort ON booking.folio_journal")
+  sql(pool, "DROP TRIGGER abort ON booking.shire_journal")
   let assert Ok(#(_, runtime.Owed)) =
     runtime.submit(s, "go", app.booking, booking.Hold("r", "b"))
   let assert Ok([work]) = runtime.ready(s, 10)
@@ -235,7 +235,7 @@ fn deferred(name: process.Name(pog.Message)) -> Nil {
   let assert True = same == work
   let assert Ok(runtime.Backlog(pending: 2, due: 1, ..)) = runtime.backlog(s)
   let assert True = dict.is_empty(booking.stored(name).notices)
-  sql(pool, "DROP TRIGGER abort ON booking.folio_journal")
+  sql(pool, "DROP TRIGGER abort ON booking.shire_journal")
   let assert Ok(_) = runtime.deliver(s, work)
   let assert Ok(runtime.Backlog(pending: 1, due: 0, ..)) = runtime.backlog(s)
   io.println(
@@ -458,13 +458,13 @@ pub fn cut_commit(
   )
   sql(
     admin,
-    "CREATE CONSTRAINT TRIGGER pause AFTER INSERT ON bank.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cut_commit.pause()",
+    "CREATE CONSTRAINT TRIGGER pause AFTER INSERT ON bank.shire_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION cut_commit.pause()",
   )
   let job =
     start(fn() { runtime.submit(store, "original", app.credit, #("x", 3)) })
   committing(admin, 200)
   let assert Error(error.Uncertain) = wait(job)
-  sql(admin, "DROP TRIGGER pause ON bank.folio_journal")
+  sql(admin, "DROP TRIGGER pause ON bank.shire_journal")
   let assert Ok(#(_, runtime.Accepted(3))) =
     runtime.submit(store, "original", app.credit, #("x", 3))
   let assert Ok([bank_sql.AccountsRow("x", 3)]) = balances(store)

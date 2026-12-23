@@ -6,16 +6,16 @@
 ////
 //// Three releases of it exist, and a node is told which one it is.
 
-import folio/codec
-import folio/context
-import folio/port.{type Postgres}
-import folio/workflow.{type Address, type Outlet}
 import gleam/dynamic/decode
 import gleam/option
 import gleam/result
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import shire/codec
+import shire/context
+import shire/port.{type Postgres}
+import shire/workflow.{type Address, type Outlet}
 
 @external(erlang, "hosts_ffi", "host_clock")
 pub fn host_clock() -> Int
@@ -40,7 +40,7 @@ pub type Release {
     /// Whether an `add` also sends thanks, to a workflow and a table that the
     /// first release does not know.
     thanks: Bool,
-    /// Whether a reminder counts from the clock of the database, as Folio
+    /// Whether a reminder counts from the clock of the database, as Shire
     /// gives it, or from that of its own host.
     stamped: Bool,
   )
@@ -63,7 +63,7 @@ pub fn release(name: String) -> Release {
 }
 
 /// `saved` runs in the turn of an `add`, after it wrote its row and before
-/// COMMIT. A `bare` one first takes out the limit that Folio gave the session,
+/// COMMIT. A `bare` one first takes out the limit that Shire gave the session,
 /// for a control.
 pub fn new(
   release: Release,
@@ -316,7 +316,7 @@ fn unlimited(db: pog.Connection) {
   |> pog.execute(db)
 }
 
-/// WRONG ON PURPOSE, for the controls: the same work without Folio. It looks
+/// WRONG ON PURPOSE, for the controls: the same work without Shire. It looks
 /// its ID up, adds, and notes the ID, each as a statement of its own.
 pub fn plain(
   db: pog.Connection,

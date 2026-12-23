@@ -1,4 +1,4 @@
-//// One company's receivables as a Folio context rooted on the account id.
+//// One company's receivables as a Shire context rooted on the account id.
 ////
 //// Five workflows write overlapping rows of three tables of the
 //// application's own (`priv/migrations`):
@@ -25,10 +25,6 @@
 //// The rules are here, once. `ledger/memory` and `ledger/postgres` hold the
 //// ports.
 
-import folio/codec
-import folio/context
-import folio/port.{type Port}
-import folio/workflow.{type Address}
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/time/timestamp.{type Timestamp}
@@ -46,6 +42,10 @@ import ledger/wire.{
   Issue, IssuedWithin, MarkOverdue, OpenAccount, Receipt, Released, Remind,
   SetLimit,
 }
+import shire/codec
+import shire/context
+import shire/port.{type Port}
+import shire/workflow.{type Address}
 
 /// Ticks between the reminder and the overdue escalation.
 pub const grace = 1000

@@ -6,13 +6,6 @@
 //// file in `bank/sql/`, from which Squirrel generates `bank/sql.gleam`.
 
 import bank/sql
-import folio/codec
-import folio/context
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
-}
-import folio/runtime
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/list
@@ -21,6 +14,13 @@ import gleam/order
 import gleam/result
 import gleam/string
 import pog
+import shire/codec
+import shire/context
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Writing,
+}
+import shire/runtime
+import shire/workflow.{type Address, Accept, Refuse}
 
 /// An account and an amount to add.
 pub type Credit =

@@ -2,9 +2,6 @@
 //// at the queue and ends each delivery, so nothing depends on how fast the
 //// machine is. `test/lanes_check.gleam` has the same on PostgreSQL.
 
-import folio/internal/page.{
-  type Failure, type Next, Continue, Died, Endless, Fault, Rules, Stop,
-}
 import gleam/bool
 import gleam/dict
 import gleam/erlang/process.{type Pid, type Subject}
@@ -14,6 +11,9 @@ import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
 import gleam/string
+import shire/internal/page.{
+  type Failure, type Next, Continue, Died, Endless, Fault, Rules, Stop,
+}
 
 /// An instance, and a number in due order.
 type Item =
@@ -59,10 +59,10 @@ pub fn main() -> Nil {
   one("page_test")
 }
 
-@external(erlang, "folio_test_ffi", "one")
+@external(erlang, "shire_test_ffi", "one")
 fn one(module: String) -> Nil
 
-@external(erlang, "folio_test_ffi", "wake")
+@external(erlang, "shire_test_ffi", "wake")
 fn wake(page: Pid) -> Nil
 
 /// A page that has found these.
@@ -91,7 +91,7 @@ fn worker(limit: Int) -> Loop {
   Loop(..loop, pid: started.pid)
 }
 
-@external(erlang, "folio_poller", "start")
+@external(erlang, "shire_poller", "start")
 fn start(
   errors: Int,
   lost: fn() -> Nil,
@@ -99,11 +99,11 @@ fn start(
   others: List(fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)),
 ) -> actor.StartResult(Nil)
 
-@external(erlang, "folio_poller", "stop")
+@external(erlang, "shire_poller", "stop")
 fn stop(worker: Pid) -> Result(Nil, Nil)
 
 /// A receiver's call, as a delivery makes it.
-@external(erlang, "folio_poller", "call_within")
+@external(erlang, "shire_poller", "call_within")
 fn call_within(
   receiver: fn() -> Result(Nil, Broken),
   ms: Int,
@@ -560,10 +560,10 @@ pub fn a_receiver_does_not_outlive_its_delivery_test() {
   Nil
 }
 
-@external(erlang, "folio_test_ffi", "linked")
+@external(erlang, "shire_test_ffi", "linked")
 fn linked(pid: Pid) -> List(Pid)
 
-@external(erlang, "folio_ffi", "clock")
+@external(erlang, "shire_ffi", "clock")
 fn clock() -> Int
 
 pub fn nor_one_that_names_a_lane_test() {

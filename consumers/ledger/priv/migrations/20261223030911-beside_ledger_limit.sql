@@ -1,5 +1,5 @@
 --- migration:up
--- folio:beside the code that runs now writes the same tables and does not name the new column, and the trigger counts for it
+-- shire:beside the code that runs now writes the same tables and does not name the new column, and the trigger counts for it
 SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';

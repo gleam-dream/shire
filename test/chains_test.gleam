@@ -1,17 +1,17 @@
 //// Messages that keep their order and chains without an end, in memory and in
 //// the simulator.
 
-import folio/error.{LongChain, TooEarly}
-import folio/internal/engine
-import folio/internal/protocol as p
-import folio/port.{type Memory}
-import folio/runtime.{Accepted}
-import folio/schedule.{Broken, Faulted, Settle, Submit}
-import folio/simulation
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
+import shire/error.{LongChain, TooEarly}
+import shire/internal/engine
+import shire/internal/protocol as p
+import shire/port.{type Memory}
+import shire/runtime.{Accepted}
+import shire/schedule.{Broken, Faulted, Settle, Submit}
+import shire/simulation
 import shop.{Order}
 import steps
 

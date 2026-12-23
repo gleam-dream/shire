@@ -4,12 +4,6 @@
 //// change a format.
 
 import check
-import folio/codec.{type Codec, Current, Previous}
-import folio/context
-import folio/error.{type Fault}
-import folio/port.{type Postgres}
-import folio/runtime.{type Outcome, Accepted, Refused}
-import folio/workflow.{type Address}
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -18,6 +12,12 @@ import gleam/result
 import gleam/time/duration
 import pog
 import releases
+import shire/codec.{type Codec, Current, Previous}
+import shire/context
+import shire/error.{type Fault}
+import shire/port.{type Postgres}
+import shire/runtime.{type Outcome, Accepted, Refused}
+import shire/workflow.{type Address}
 import timing
 
 pub fn main() -> Nil {
@@ -244,7 +244,7 @@ fn recorded(pool: process.Name(pog.Message)) -> Nil {
   let assert 2 =
     releases.number(
       db,
-      "SELECT revision::bigint FROM formats_recorded.folio_formats",
+      "SELECT revision::bigint FROM formats_recorded.shire_formats",
     )
   // After the down the old code opens again.
   releases.release(db, schema, 2, 1, [])
@@ -512,9 +512,9 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
   // A thousand timers the old code reads, then one it does not.
   releases.execute(
     db,
-    "INSERT INTO formats_down.folio_pending (id,due,machine,command,depth)
+    "INSERT INTO formats_down.shire_pending (id,due,machine,command,depth)
       SELECT 'work:'||lpad(i::text,5,'0'),due,machine,command,depth
-      FROM formats_down.folio_pending CROSS JOIN generate_series(1,1200) AS i",
+      FROM formats_down.shire_pending CROSS JOIN generate_series(1,1200) AS i",
   )
   let assert Ok(_) = runtime.submit(s, "new form", new.pay, Current(#(5, "z")))
   let assert Error(error.SchemaChanged) = runtime.open(old.definition, pool)
@@ -523,7 +523,7 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
   let assert True =
     releases.number(
       db,
-      "SELECT count(*) FROM formats_down.folio_pending WHERE slot IS NOT NULL AND id='"
+      "SELECT count(*) FROM formats_down.shire_pending WHERE slot IS NOT NULL AND id='"
         <> item
         <> "'",
     )
@@ -531,13 +531,13 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
   let assert [] = compared(new.definition, pool)
   releases.execute(
     db,
-    "INSERT INTO formats_down.folio_pending (id,due,machine,command,depth) VALUES ('work:zz',1,'later','x',0)",
+    "INSERT INTO formats_down.shire_pending (id,due,machine,command,depth) VALUES ('work:zz',1,'later','x',0)",
   )
   let assert [runtime.Unread("work:zz", "later")] =
     compared(new.definition, pool)
   releases.execute(
     db,
-    "DELETE FROM formats_down.folio_pending WHERE id<>'work:zz' AND slot IS NULL",
+    "DELETE FROM formats_down.shire_pending WHERE id<>'work:zz' AND slot IS NULL",
   )
   let raising =
     codec.custom(
@@ -550,9 +550,9 @@ fn unread(pool: process.Name(pog.Message)) -> Nil {
   let assert [_, _, _] = unread
   // An altered table is told apart, and the work is still listed. Without the
   // table there is none.
-  releases.execute(db, "DROP INDEX formats_down.folio_ready")
+  releases.execute(db, "DROP INDEX formats_down.shire_ready")
   let assert True = compared(raises, pool) == [runtime.Tables, ..unread]
-  releases.execute(db, "DROP TABLE formats_down.folio_pending CASCADE")
+  releases.execute(db, "DROP TABLE formats_down.shire_pending CASCADE")
   let assert [runtime.Tables] = compared(raises, pool)
   io.println(
     "Unread: old and new code listed exactly the pending items they cannot take, at a revision neither could open",

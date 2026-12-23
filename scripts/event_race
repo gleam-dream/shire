@@ -20,7 +20,7 @@ if [[ "$RACE" == control ]]; then
   mkdir -p "$tmp/tree/build"
   cp -R gleam.toml manifest.toml src test "$tmp/tree/"
   cp -R build/packages build/dev "$tmp/tree/build/"
-  engine=src/folio/internal/engine.gleam
+  engine=src/shire/internal/engine.gleam
   text=$(cat "$engine")
   guard='attempt(store, member, dispatch, _)'
   if [[ "$text" != *"$guard"* ]]; then
@@ -39,7 +39,7 @@ start_cluster
 
 run() { # run <function>: in this process
   exec erl -noshell -pa build/dev/erlang/*/ebin \
-    -eval "{ok, _} = application:ensure_all_started(folio), event_race:$1(), halt()."
+    -eval "{ok, _} = application:ensure_all_started(shire), event_race:$1(), halt()."
 }
 once() { (run "$1") > "$tmp/$1.log" 2>&1 || { tail -n 40 "$tmp/$1.log"; return 1; }; }
 # Start a process of a release, and again whenever it ends.

@@ -4,11 +4,6 @@
 //// caller saw, and from another connection. Turns one after the other,
 //// checked, cannot tell the three apart. Two turns at the same time do.
 
-import folio/codec
-import folio/context
-import folio/port.{type Db, type Port, type Postgres, type Reading}
-import folio/runtime.{type Outcome, Accepted, Refused}
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/io
@@ -18,8 +13,13 @@ import gleam/string
 import installed
 import pog
 import race
+import shire/codec
+import shire/context
+import shire/port.{type Db, type Port, type Postgres, type Reading}
+import shire/runtime.{type Outcome, Accepted, Refused}
+import shire/workflow.{type Address, Accept, Refuse}
 
-@external(erlang, "folio_test_ffi", "count")
+@external(erlang, "shire_test_ffi", "count")
 fn count(key: String) -> Int
 
 /// A guest, their room, and how many guests the caller saw in it.
@@ -159,10 +159,10 @@ pub fn run(pool: process.Name(pog.Message)) -> Nil {
   list.each(
     [
       "INSERT INTO rooms.guests SELECT 'b' || i, 'filler' FROM generate_series(1, 5000) i",
-      "INSERT INTO rooms.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+      "INSERT INTO rooms.shire_journal (id, owner, machine, command, moment, result, detail, trace)
         SELECT 'input:b' || i, 'enter:b' || i, 'enter', '', 0, 'ok', '', 'null' FROM generate_series(1, 5000) i",
-      "INSERT INTO rooms.folio_instances (owner, turn) SELECT 'enter:b' || i, 'input:b' || i FROM generate_series(1, 5000) i",
-      "ANALYZE rooms.guests, rooms.folio_journal, rooms.folio_instances",
+      "INSERT INTO rooms.shire_instances (owner, turn) SELECT 'enter:b' || i, 'input:b' || i FROM generate_series(1, 5000) i",
+      "ANALYZE rooms.guests, rooms.shire_journal, rooms.shire_instances",
     ],
     installed.execute(pool, _),
   )

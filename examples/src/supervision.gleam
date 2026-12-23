@@ -1,15 +1,15 @@
-//// The admission manager runs under the folio application's supervisor:
+//// The admission manager runs under the shire application's supervisor:
 //// it exists before the first transaction and comes back after a crash.
 
 import check
-import folio/error
-import folio/runtime
 import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/string
 import installed
 import reminders
+import shire/error
+import shire/runtime
 
 @external(erlang, "supervision_ffi", "admission")
 fn admission() -> Result(process.Pid, Nil)

@@ -19,12 +19,6 @@ import adversity_capacity/sql
 import adversity_support as s
 import bank
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Db, type Failure, type Port, type Postgres, type Reading}
-import folio/runtime
-import folio/workflow
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -35,6 +29,12 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Db, type Failure, type Port, type Postgres, type Reading}
+import shire/runtime
+import shire/workflow
 
 /// The table's `CHECK` names it too.
 pub const capacity = 7
@@ -180,7 +180,7 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM seats.folio_journal WHERE machine='seat'",
+      "SELECT count(*) FROM seats.shire_journal WHERE machine='seat'",
     )
       == events * guests,
     "one receipt per request",
@@ -188,7 +188,7 @@ fn shared_invariant(pool, admin: pog.Connection) -> Nil {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM seats.folio_journal WHERE result='no' AND detail='full'",
+      "SELECT count(*) FROM seats.shire_journal WHERE result='no' AND detail='full'",
     )
       == events * { guests - capacity },
     "refusals are durable and only for capacity",
@@ -338,7 +338,7 @@ fn hot_key(pool, admin: pog.Connection) -> Int {
   let assert [#("hot", total)] = dict.to_list(bank.stored(pool).balances)
   s.check(total == distinct, "balance equals distinct IDs")
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM bank.folio_journal") == distinct,
+    s.scalar(admin, "SELECT count(*) FROM bank.shire_journal") == distinct,
     "one receipt per distinct ID",
   )
   let assert Error(error.ReusedId) =

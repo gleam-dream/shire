@@ -1,19 +1,19 @@
 //// Obligations in memory: the reply to a request that was owed, under every
 //// order of deliveries, losses and clocks that the seeds find.
 
-import folio/error
-import folio/internal/moment
-import folio/internal/protocol as p
-import folio/port.{type Memory}
-import folio/runtime.{type Store, Accepted, Owed, Refused, Reproduced, Settled}
-import folio/schedule.{Advance, Cut, Deliver, Settle, Submit}
-import folio/simulation
 import gleam/dict
 import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/result
 import owing.{type Rows, type Rule, Approve, Cancel, Expire, Open}
+import shire/error
+import shire/internal/moment
+import shire/internal/protocol as p
+import shire/port.{type Memory}
+import shire/runtime.{type Store, Accepted, Owed, Refused, Reproduced, Settled}
+import shire/schedule.{Advance, Cut, Deliver, Settle, Submit}
+import shire/simulation
 
 type World {
   World(cases: Rows, told: Rows)
@@ -222,7 +222,7 @@ pub fn repeated_request_test() {
 /// The office owes an answer and does not know to whom: here the first request
 /// came from a caller. The same one over the link says who asks.
 pub fn unknown_asker_test() {
-  let id = "folio:desk:" <> p.child_id("", "input:ask", 0)
+  let id = "shire:desk:" <> p.child_id("", "input:ask", 0)
   let sim =
     simulated_with(owing.case_memory(), owing.rule, fn(office) {
       [simulation.call(id, office.cases, Open("a", 100))]

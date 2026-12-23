@@ -1,12 +1,12 @@
 //// Runnable reproductions for FRICTION.md: `gleam run -m reservations_probes`.
 
-import folio/error
-import folio/runtime
 import gleam/dict
 import gleam/io
 import reservations/contract.{Confirm, Place, SetStock}
 import reservations/inventory
 import reservations/moment
+import shire/error
+import shire/runtime
 
 /// Turn time belongs to the store (P6). A PostgreSQL store takes no time
 /// at all: its turns are stamped with the database clock, and passing one,

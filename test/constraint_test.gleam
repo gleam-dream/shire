@@ -1,17 +1,17 @@
 //// A refusal by a broken constraint, in memory. `constraint_check` runs the
 //// same scenario on PostgreSQL, and compares the two.
 
-import folio/error
-import folio/link
-import folio/port.{type Memory}
-import folio/runtime.{Accepted, Refused}
-import folio/schedule
-import folio/simulation
 import gleam/list
 import gleam/option.{Some}
 import gleam/string
 import pair
 import rooms.{type House, type Rooms, both, use_named}
+import shire/error
+import shire/link
+import shire/port.{type Memory}
+import shire/runtime.{Accepted, Refused}
+import shire/schedule
+import shire/simulation
 
 fn started(
   port: rooms.TakePort(Memory(House)),
@@ -161,7 +161,7 @@ pub fn the_receipt_names_the_constraint_test() {
   assert trace("again") == "{\"v\":1,\"revision\":1,\"broken\":\"seat_free\"}"
 }
 
-@external(erlang, "folio_test_ffi", "granted_after")
+@external(erlang, "shire_test_ffi", "granted_after")
 fn granted_after(first: String) -> Int
 
 /// Six lost attempts in a row take a place from a context. A broken constraint

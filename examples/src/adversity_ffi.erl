@@ -12,21 +12,21 @@ millis() -> erlang:monotonic_time(millisecond).
 
 %% Brutally kill the local admission manager if it is running.
 kill_admission() ->
-    case whereis(folio_admission) of
+    case whereis(shire_admission) of
         undefined -> false;
         Pid -> exit(Pid, kill), true
     end.
 
 admission_alive() ->
-    case whereis(folio_admission) of
+    case whereis(shire_admission) of
         undefined -> false;
         Pid -> is_process_alive(Pid)
     end.
 
 %% Turns in line for a place of their context, beyond those that have one. The
-%% record is `lane` in `folio_admission`.
+%% record is `lane` in `shire_admission`.
 waiting() ->
-    {Lanes, _} = sys:get_state(folio_admission),
+    {Lanes, _} = sys:get_state(shire_admission),
     lists:sum([length(Queue) - Running
                || {{schema, _}, {lane, _, _, Running, Queue, _}} <- maps:to_list(Lanes)]).
 
@@ -71,7 +71,7 @@ retries() -> counters:get(retry_counter(), 1).
 %% program is killed at the end, also if it was stopped or Work raised.
 beside(Module, Variables, Work) ->
     Code = [P || P <- code:get_path(), not lists:prefix(code:lib_dir(), P)],
-    Run = "logger:set_primary_config(level, none), {ok, _} = application:ensure_all_started(folio_examples), "
+    Run = "logger:set_primary_config(level, none), {ok, _} = application:ensure_all_started(shire_examples), "
         ++ binary_to_list(Module) ++ ":main(), halt().",
     Port = open_port({spawn_executable, os:find_executable("erl")},
                      [{args, ["-noshell", "-pa" | Code] ++ ["-eval", Run]},

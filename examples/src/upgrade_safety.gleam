@@ -8,12 +8,6 @@
 //// serve together throughout.
 
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Db, type Port, type Postgres, type Writing}
-import folio/runtime
-import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -24,6 +18,12 @@ import gleam/result
 import gleam/time/duration
 import pog
 import releases
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Db, type Port, type Postgres, type Writing}
+import shire/runtime
+import shire/workflow.{type Address}
 import timing
 
 pub fn main() -> Nil {
@@ -667,10 +667,10 @@ fn taken(db: pog.Connection, by: Int) -> Int {
 /// Items pending, and those with a failure counted.
 fn waiting(db: pog.Connection) -> #(Int, Int) {
   #(
-    releases.number(db, "SELECT count(*) FROM safety_queue.folio_pending"),
+    releases.number(db, "SELECT count(*) FROM safety_queue.shire_pending"),
     releases.number(
       db,
-      "SELECT count(*) FROM safety_queue.folio_pending WHERE failures>0 OR paused",
+      "SELECT count(*) FROM safety_queue.shire_pending WHERE failures>0 OR paused",
     ),
   )
 }
@@ -750,7 +750,7 @@ pub fn in_flight(old: Name, new: Name) -> Nil {
   let copy = "CREATE TABLE $s.copied AS SELECT * FROM $s.totals"
   let released =
     releases.spawn(fn() { releases.apply(db, schema, 0, 1, [copy]) })
-  releases.blocked(db, schema, "folio_revision_0")
+  releases.blocked(db, schema, "shire_revision_0")
   process.send(go, Nil)
   let assert Ok(#(_, runtime.Accepted(Nil))) = releases.answer(turn)
   let assert Ok(Nil) = releases.answer(released)
@@ -784,7 +784,7 @@ pub fn undone(old: Name, new: Name) -> Nil {
         releases.blocked(
           pog.named_connection(old),
           schema,
-          "folio_revision_" <> int.to_string(from),
+          "shire_revision_" <> int.to_string(from),
         )
         process.send(turn, reply)
         end(reply)

@@ -1,5 +1,5 @@
 //// This application keeps its times as whole milliseconds since 1970, in
-//// `bigint` columns. Folio's are a `Timestamp`.
+//// `bigint` columns. Shire's are a `Timestamp`.
 
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}

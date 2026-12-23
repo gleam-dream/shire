@@ -1,7 +1,7 @@
 -module(reservations_ffi).
 -export([socket/0, counters/0, bump/1, count/1, remember/2]).
 
-socket() -> list_to_binary(os:getenv("FOLIO_SOCKET", "")).
+socket() -> list_to_binary(os:getenv("SHIRE_SOCKET", "")).
 
 %% A public named table for counting receiver calls across poller processes.
 counters() ->

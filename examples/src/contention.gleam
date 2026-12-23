@@ -11,10 +11,6 @@
 
 import bank
 import check
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -24,6 +20,10 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime
+import shire/telemetry
 
 type Source
 
@@ -156,16 +156,16 @@ fn fill(w: World, rows: Int) -> Nil {
     [#("bank", "credit", "move"), #("reminders", "start", "reminder")],
     fn(of) {
       let #(schema, workflow, other) = of
-      sql(w.look, "INSERT INTO " <> schema <> ".folio_journal
+      sql(w.look, "INSERT INTO " <> schema <> ".shire_journal
           (id, owner, machine, command, moment, result, detail, trace)
         SELECT kind || md5(n::text), owner, machine, command, moment, result,
           detail, trace
-        FROM " <> schema <> ".folio_journal, " <> series <> ",
+        FROM " <> schema <> ".shire_journal, " <> series <> ",
           unnest(ARRAY['input:', 'work:']) AS kind")
       // An owner begins with the workflow's name, so each has its own pages.
-      sql(w.look, "INSERT INTO " <> schema <> ".folio_instances (owner, turn)
+      sql(w.look, "INSERT INTO " <> schema <> ".shire_instances (owner, turn)
         SELECT replace(replace(owner, '" <> sample <> "', md5(n::text)), '" <> workflow <> "', name), turn
-        FROM " <> schema <> ".folio_instances, " <> series <> ",
+        FROM " <> schema <> ".shire_instances, " <> series <> ",
           unnest(ARRAY['" <> workflow <> "', '" <> other <> "']) AS name")
     },
   )
@@ -334,7 +334,7 @@ fn due(
 ) -> String {
   "INSERT INTO "
   <> schema
-  <> ".folio_pending (id, due, machine, command, slot, depth)
+  <> ".shire_pending (id, due, machine, command, slot, depth)
   SELECT 'work:' || md5('"
   <> run
   <> "' || n),
@@ -345,7 +345,7 @@ fn due(
   <> ", NULL, 0
   FROM (SELECT command FROM "
   <> schema
-  <> ".folio_journal
+  <> ".shire_journal
       WHERE id = 'input:sample') s,
     generate_series(1, "
   <> int.to_string(items)

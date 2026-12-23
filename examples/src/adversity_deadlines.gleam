@@ -10,12 +10,6 @@
 import adversity_deadlines/sql
 import adversity_support as s
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Port}
-import folio/runtime
-import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
@@ -24,6 +18,12 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Port}
+import shire/runtime
+import shire/workflow
 
 /// The lease, and the version of its deadline. Version zero cancels.
 type Change =
@@ -132,7 +132,7 @@ fn times() -> Port(port.Postgres, Change, Int, Nil, Int) {
   )
 }
 
-@external(erlang, "folio_ffi", "child_id")
+@external(erlang, "shire_ffi", "child_id")
 fn child_id(origin: String, parent: String, index: Int) -> String
 
 fn work_of(id: String) -> String {
@@ -166,7 +166,7 @@ fn lease(store, app: Lease, id: String, key: String, version: Int) {
 fn pending(admin: pog.Connection, ids: List(String)) -> Int {
   s.scalar(
     admin,
-    "SELECT count(*) FROM adversity_deadlines.folio_pending WHERE id IN ('"
+    "SELECT count(*) FROM adversity_deadlines.shire_pending WHERE id IN ('"
       <> string.join(list.map(ids, work_of), "','")
       <> "')",
   )

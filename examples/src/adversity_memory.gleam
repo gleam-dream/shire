@@ -13,12 +13,6 @@
 import adversity_memory/sql
 import adversity_support as s
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Db, type Port, type Postgres, type Reading}
-import folio/runtime
-import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -29,6 +23,12 @@ import gleam/time/duration
 import gleam/time/timestamp
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Db, type Port, type Postgres, type Reading}
+import shire/runtime
+import shire/workflow
 
 @external(erlang, "adversity_ffi", "settled_memory")
 fn settled_memory() -> Int
@@ -196,7 +196,7 @@ fn chain(admin: pog.Connection, app: App, db) -> String {
     list.map(s.repeat(10, fn(i) { i }), fn(_) {
       process.sleep(150)
       #(
-        s.scalar(admin, "SELECT count(*) FROM adv_memory.folio_pending"),
+        s.scalar(admin, "SELECT count(*) FROM adv_memory.shire_pending"),
         process_memory(worker),
       )
     })
@@ -215,7 +215,7 @@ fn chain(admin: pog.Connection, app: App, db) -> String {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(DISTINCT length(id)) FROM adv_memory.folio_journal WHERE machine='hop' AND id LIKE 'work:%'",
+      "SELECT count(DISTINCT length(id)) FROM adv_memory.shire_journal WHERE machine='hop' AND id LIKE 'work:%'",
     )
       == 1,
     "child IDs are constant-size",
@@ -223,7 +223,7 @@ fn chain(admin: pog.Connection, app: App, db) -> String {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM adv_memory.folio_journal WHERE machine='hop'",
+      "SELECT count(*) FROM adv_memory.shire_journal WHERE machine='hop'",
     )
       == hops,
     "each hop has one receipt",
@@ -254,7 +254,7 @@ fn big_read(admin: pog.Connection, app: App, db) -> String {
   let trace =
     s.scalar(
       admin,
-      "SELECT length(trace::text) FROM adv_memory.folio_journal WHERE id='input:sum'",
+      "SELECT length(trace::text) FROM adv_memory.shire_journal WHERE id='input:sum'",
     )
   s.check(after - before < 64 * 1024 * 1024, "no retained memory after read")
   // A bounded read refuses before decoding, leaving no receipt.

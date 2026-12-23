@@ -3,8 +3,6 @@
 //// on the copy, and `prune_traces` removes it with the rest of the trace.
 
 import capped.{Rules, first}
-import folio/error
-import folio/runtime.{Diverged, Refused, Reproduced}
 import gleam/erlang/process
 import gleam/io
 import gleam/option.{Some}
@@ -12,6 +10,8 @@ import gleam/time/duration
 import installed
 import pog
 import replay_check.{reopen}
+import shire/error
+import shire/runtime.{Diverged, Refused, Reproduced}
 
 pub fn main() -> Nil {
   let pool = installed.connect("replays_restored", pog.pool_size(_, 4))

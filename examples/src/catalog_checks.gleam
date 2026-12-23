@@ -1,20 +1,20 @@
-//// `open` refuses a database whose Folio tables were changed by hand, while
+//// `open` refuses a database whose Shire tables were changed by hand, while
 //// extra indexes, other tables and any change to the application's own stay
-//// accepted. Every case is a schema of its own, installed from Folio's file.
+//// accepted. Every case is a schema of its own, installed from Shire's file.
 
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime
-import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/list
 import gleam/string
 import pog
 import releases
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime
+import shire/workflow
 import timing
 
 /// `count` sends itself one less, down to zero, and keeps nothing.
@@ -68,7 +68,7 @@ fn changed(
 fn accepted(pool: process.Name(pog.Message)) -> Nil {
   let #(definition, count) =
     changed(pool, "accepted", [
-      "CREATE INDEX pending_by_machine ON $s.folio_pending (machine,due)",
+      "CREATE INDEX pending_by_machine ON $s.shire_pending (machine,due)",
       "CREATE TABLE $s.operator_notes (id bigint PRIMARY KEY, note text UNIQUE)",
       // The application's own table: its type, a constraint and persistence.
       "ALTER TABLE $s.own ADD COLUMN n bigint NOT NULL DEFAULT 0 UNIQUE",
@@ -89,102 +89,102 @@ fn accepted(pool: process.Name(pog.Message)) -> Nil {
 const refused = [
   // Columns
   #("renamed_column", [
-    "ALTER TABLE $s.folio_pending RENAME COLUMN reason TO drift",
+    "ALTER TABLE $s.shire_pending RENAME COLUMN reason TO drift",
   ]),
   #("key_collation", [
-    "ALTER TABLE $s.folio_pending ALTER COLUMN id TYPE text COLLATE \"POSIX\"",
+    "ALTER TABLE $s.shire_pending ALTER COLUMN id TYPE text COLLATE \"POSIX\"",
   ]),
   #("identity", [
-    "ALTER TABLE $s.folio_pending ALTER COLUMN due ADD GENERATED ALWAYS AS IDENTITY",
+    "ALTER TABLE $s.shire_pending ALTER COLUMN due ADD GENERATED ALWAYS AS IDENTITY",
   ]),
   #("extra_default", [
-    "ALTER TABLE $s.folio_formats ALTER COLUMN shape SET DEFAULT '0'",
+    "ALTER TABLE $s.shire_formats ALTER COLUMN shape SET DEFAULT '0'",
   ]),
   #("missing_default", [
-    "ALTER TABLE $s.folio_pending ALTER COLUMN failures DROP DEFAULT",
+    "ALTER TABLE $s.shire_pending ALTER COLUMN failures DROP DEFAULT",
   ]),
   #("changed_default", [
-    "ALTER TABLE $s.folio_pending ALTER COLUMN available SET DEFAULT 5",
+    "ALTER TABLE $s.shire_pending ALTER COLUMN available SET DEFAULT 5",
   ]),
   #("nullable", [
-    "ALTER TABLE $s.folio_formats ALTER COLUMN shape DROP NOT NULL",
+    "ALTER TABLE $s.shire_formats ALTER COLUMN shape DROP NOT NULL",
   ]),
   // The fence's names
-  #("missing_engine", ["DROP VIEW $s.folio_engine_1"]),
-  #("missing_revision", ["DROP VIEW $s.folio_revision_0"]),
+  #("missing_engine", ["DROP VIEW $s.shire_engine_1"]),
+  #("missing_revision", ["DROP VIEW $s.shire_revision_0"]),
   // Uniqueness
-  #("extra_unique", ["CREATE UNIQUE INDEX ON $s.folio_pending (command)"]),
+  #("extra_unique", ["CREATE UNIQUE INDEX ON $s.shire_pending (command)"]),
   #("dropped_unique", [
-    "ALTER TABLE $s.folio_pending DROP CONSTRAINT folio_pending_slot_key",
+    "ALTER TABLE $s.shire_pending DROP CONSTRAINT shire_pending_slot_key",
   ]),
   #("nulls_not_distinct", [
-    "ALTER TABLE $s.folio_pending DROP CONSTRAINT folio_pending_slot_key",
-    "ALTER TABLE $s.folio_pending ADD CONSTRAINT folio_pending_slot_key UNIQUE NULLS NOT DISTINCT (slot)",
+    "ALTER TABLE $s.shire_pending DROP CONSTRAINT shire_pending_slot_key",
+    "ALTER TABLE $s.shire_pending ADD CONSTRAINT shire_pending_slot_key UNIQUE NULLS NOT DISTINCT (slot)",
   ]),
   #("deferrable_unique", [
-    "ALTER TABLE $s.folio_pending DROP CONSTRAINT folio_pending_slot_key",
-    "ALTER TABLE $s.folio_pending ADD CONSTRAINT folio_pending_slot_key UNIQUE (slot) DEFERRABLE",
+    "ALTER TABLE $s.shire_pending DROP CONSTRAINT shire_pending_slot_key",
+    "ALTER TABLE $s.shire_pending ADD CONSTRAINT shire_pending_slot_key UNIQUE (slot) DEFERRABLE",
   ]),
   #("exclusion", [
-    "ALTER TABLE $s.folio_pending ADD EXCLUDE USING btree (command WITH =)",
+    "ALTER TABLE $s.shire_pending ADD EXCLUDE USING btree (command WITH =)",
   ]),
   // Indexes the engine needs
-  #("missing_ready", ["DROP INDEX $s.folio_ready"]),
-  #("missing_trace_age", ["DROP INDEX $s.folio_trace_age"]),
-  #("missing_erased", ["DROP TABLE $s.folio_erased"]),
+  #("missing_ready", ["DROP INDEX $s.shire_ready"]),
+  #("missing_trace_age", ["DROP INDEX $s.shire_trace_age"]),
+  #("missing_erased", ["DROP TABLE $s.shire_erased"]),
   #("ready_opclass", [
-    "DROP INDEX $s.folio_ready",
-    "CREATE INDEX folio_ready ON $s.folio_pending (due,id text_pattern_ops)",
+    "DROP INDEX $s.shire_ready",
+    "CREATE INDEX shire_ready ON $s.shire_pending (due,id text_pattern_ops)",
   ]),
   // The number in front of the journal's key. A receipt under another number is
   // not found, and its message would wait for one that is there.
   #("other_number", [
-    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey, DROP COLUMN shard",
-    "ALTER TABLE $s.folio_journal ADD COLUMN shard smallint NOT NULL GENERATED ALWAYS AS (get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 1)) STORED",
-    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (shard, id)",
+    "ALTER TABLE $s.shire_journal DROP CONSTRAINT shire_journal_pkey, DROP COLUMN shard",
+    "ALTER TABLE $s.shire_journal ADD COLUMN shard smallint NOT NULL GENERATED ALWAYS AS (get_byte(sha256(decode(replace(id, '\\'::text, '\\\\'::text), 'escape'::text)), 1)) STORED",
+    "ALTER TABLE $s.shire_journal ADD PRIMARY KEY (shard, id)",
   ]),
   #("written_number", [
-    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey, DROP COLUMN shard",
-    "ALTER TABLE $s.folio_journal ADD COLUMN shard smallint NOT NULL DEFAULT 0",
-    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (shard, id)",
+    "ALTER TABLE $s.shire_journal DROP CONSTRAINT shire_journal_pkey, DROP COLUMN shard",
+    "ALTER TABLE $s.shire_journal ADD COLUMN shard smallint NOT NULL DEFAULT 0",
+    "ALTER TABLE $s.shire_journal ADD PRIMARY KEY (shard, id)",
   ]),
   #("no_number", [
-    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey, DROP COLUMN shard",
-    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (id)",
+    "ALTER TABLE $s.shire_journal DROP CONSTRAINT shire_journal_pkey, DROP COLUMN shard",
+    "ALTER TABLE $s.shire_journal ADD PRIMARY KEY (id)",
   ]),
   #("key_without_number", [
-    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey",
-    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (id)",
+    "ALTER TABLE $s.shire_journal DROP CONSTRAINT shire_journal_pkey",
+    "ALTER TABLE $s.shire_journal ADD PRIMARY KEY (id)",
   ]),
   #("key_turned", [
-    "ALTER TABLE $s.folio_journal DROP CONSTRAINT folio_journal_pkey",
-    "ALTER TABLE $s.folio_journal ADD PRIMARY KEY (id, shard)",
+    "ALTER TABLE $s.shire_journal DROP CONSTRAINT shire_journal_pkey",
+    "ALTER TABLE $s.shire_journal ADD PRIMARY KEY (id, shard)",
   ]),
   // Durability and visibility
-  #("unlogged", ["ALTER TABLE $s.folio_pending SET UNLOGGED"]),
+  #("unlogged", ["ALTER TABLE $s.shire_pending SET UNLOGGED"]),
   #("row_security", [
-    "ALTER TABLE $s.folio_pending ENABLE ROW LEVEL SECURITY",
+    "ALTER TABLE $s.shire_pending ENABLE ROW LEVEL SECURITY",
   ]),
   // The check of the claim's receipt at COMMIT
   #("missing_check", [
-    "DROP TRIGGER folio_turn_recorded ON $s.folio_instances",
+    "DROP TRIGGER shire_turn_recorded ON $s.shire_instances",
   ]),
   #("disabled_check", [
-    "ALTER TABLE $s.folio_instances DISABLE TRIGGER folio_turn_recorded",
+    "ALTER TABLE $s.shire_instances DISABLE TRIGGER shire_turn_recorded",
   ]),
   #("immediate_check", [
-    "DROP TRIGGER folio_turn_recorded ON $s.folio_instances",
-    "CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT OR UPDATE ON $s.folio_instances DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION $s.folio_recorded()",
+    "DROP TRIGGER shire_turn_recorded ON $s.shire_instances",
+    "CREATE CONSTRAINT TRIGGER shire_turn_recorded AFTER INSERT OR UPDATE ON $s.shire_instances DEFERRABLE INITIALLY IMMEDIATE FOR EACH ROW EXECUTE FUNCTION $s.shire_recorded()",
   ]),
   #("check_on_insert", [
-    "DROP TRIGGER folio_turn_recorded ON $s.folio_instances",
-    "CREATE CONSTRAINT TRIGGER folio_turn_recorded AFTER INSERT ON $s.folio_instances DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION $s.folio_recorded()",
+    "DROP TRIGGER shire_turn_recorded ON $s.shire_instances",
+    "CREATE CONSTRAINT TRIGGER shire_turn_recorded AFTER INSERT ON $s.shire_instances DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION $s.shire_recorded()",
   ]),
   #("idle_check", [
-    "CREATE OR REPLACE FUNCTION $s.folio_recorded() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
+    "CREATE OR REPLACE FUNCTION $s.shire_recorded() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN RETURN NULL; END'",
   ]),
   #("fk_extra", [
-    "ALTER TABLE $s.folio_pending ADD FOREIGN KEY (id) REFERENCES $s.folio_formats (workflow) DEFERRABLE INITIALLY DEFERRED",
+    "ALTER TABLE $s.shire_pending ADD FOREIGN KEY (id) REFERENCES $s.shire_formats (workflow) DEFERRABLE INITIALLY DEFERRED",
   ]),
 ]
 
@@ -197,6 +197,6 @@ pub fn main() -> Nil {
     let assert Error(error.SchemaChanged) = answer as change.0
   })
   io.println(
-    "Startup refused collation, default, identity, uniqueness, index, link and durability drift in Folio's tables, and accepted extra indexes and any change to the application's own",
+    "Startup refused collation, default, identity, uniqueness, index, link and durability drift in Shire's tables, and accepted extra indexes and any change to the application's own",
   )
 }

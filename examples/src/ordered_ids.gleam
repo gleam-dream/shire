@@ -9,9 +9,6 @@
 
 import bank
 import check
-import folio/port.{type Postgres}
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -19,6 +16,9 @@ import gleam/list
 import gleam/string
 import installed
 import pog
+import shire/port.{type Postgres}
+import shire/runtime
+import shire/telemetry
 
 const workers = 16
 
@@ -65,7 +65,7 @@ fn filled(app: bank.Bank(Postgres), pool: process.Name(pog.Message)) -> Nil {
     Nil
   }
   sql(
-    "INSERT INTO bank.folio_journal
+    "INSERT INTO bank.shire_journal
       (id, owner, machine, command, moment, result, detail, trace)
     SELECT 'input:' || md5(n::text), '', '', '', 0, 'ok', '', 'null'
     FROM generate_series(1, 300000) AS n",

@@ -2,10 +2,6 @@
 //// after its code has changed, after a restore, and when the other context is
 //// gone. `scripts/check` runs it.
 
-import folio/error.{type Fault, Invalid, Rejected, Unacknowledged}
-import folio/link.{type Link}
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted}
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -17,6 +13,10 @@ import owing_check.{type World, World, insist, now, rows, until, working}
 import pair
 import pog
 import reply_check.{cloned, database, few, owed, quiet, told, until_idle}
+import shire/error.{type Fault, Invalid, Rejected, Unacknowledged}
+import shire/link.{type Link}
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted}
 
 type Pool =
   process.Name(pog.Message)
@@ -40,10 +40,10 @@ pub fn main() -> Nil {
 }
 
 /// Each scenario has pools of its own, and the server only so many places.
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 type Linking =
@@ -135,7 +135,7 @@ fn changed(admin: Pool) -> Nil {
   let assert Ok(Nil) =
     runtime.send_again(linked(fn(text) { "other " <> text }), item)
   let assert 1 =
-    installed.number(pools.1, "SELECT count(*) FROM helper.folio_journal")
+    installed.number(pools.1, "SELECT count(*) FROM helper.shire_journal")
   io.println(
     "postgres: a release changed what a link makes of a message and of its answer; what had been taken before was a repeat, sent again or taken from the queue",
   )
@@ -156,7 +156,7 @@ fn another(admin: Pool) -> Nil {
   let assert #(first, Ok(_)) = deliver_one(w.asking)
   installed.execute(
     pools.0,
-    "TRUNCATE desk.folio_journal, desk.folio_instances, desk.told",
+    "TRUNCATE desk.shire_journal, desk.shire_instances, desk.told",
   )
   ask("7", #("a", due + 1))
   let assert #(second, Error(fault)) = deliver_one(w.asking)
@@ -183,11 +183,11 @@ fn another(admin: Pool) -> Nil {
   // What OPERATIONS.md says: both go, and the request comes under another ID.
   installed.execute(
     pools.0,
-    "DELETE FROM desk.folio_pending WHERE id = '" <> second <> "'",
+    "DELETE FROM desk.shire_pending WHERE id = '" <> second <> "'",
   )
   installed.execute(
     pools.1,
-    "DELETE FROM office.folio_pending WHERE id = '" <> reply <> "'",
+    "DELETE FROM office.shire_pending WHERE id = '" <> reply <> "'",
   )
   ask("8", #("a", due + 1))
   until_idle(w, pools.0)
@@ -232,7 +232,7 @@ fn refused(link: Result(Store(Postgres), Fault), words: List(String)) -> Nil {
 fn held_links(asker: Pool) -> List(#(String, String)) {
   rows(
     asker,
-    "SELECT event || name, addresses::text || ' ' || asks FROM asker.folio_links ORDER BY 1",
+    "SELECT event || name, addresses::text || ' ' || asks FROM asker.shire_links ORDER BY 1",
   )
 }
 
@@ -283,8 +283,8 @@ fn fixed(admin: Pool) -> Nil {
   installed.execute(admin, "CREATE ROLE linker LOGIN")
   run("GRANT USAGE ON SCHEMA asker TO linker")
   run("GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA asker TO linker")
-  run("DELETE FROM asker.folio_links WHERE name = 'news'")
-  run("REVOKE INSERT ON asker.folio_links FROM linker")
+  run("DELETE FROM asker.shire_links WHERE name = 'news'")
+  run("REVOKE INSERT ON asker.shire_links FROM linker")
   let pool = installed.connect("fixed_asker", pog.user(_, "linker"))
   let theirs = #(pool, pools.1)
   let denied = error.Storage("42501")
@@ -292,7 +292,7 @@ fn fixed(admin: Pool) -> Nil {
   let assert True =
     linked(asker, theirs, "helper", news) |> result.replace(Nil)
     == Error(denied)
-  run("REVOKE SELECT ON asker.folio_links FROM linker")
+  run("REVOKE SELECT ON asker.shire_links FROM linker")
   let assert True =
     linked(asker, theirs, "helper", questions) |> result.replace(Nil)
     == Error(denied)
@@ -327,7 +327,7 @@ fn raced(admin: Pool) -> Nil {
     })
   }
   list.each(list.repeat(Nil, 20), fn(_) {
-    installed.execute(pools.0, "DELETE FROM asker.folio_links")
+    installed.execute(pools.0, "DELETE FROM asker.shire_links")
     starts("helper")
     starts("other")
     let assert Ok(one) = process.receive(done, 10_000)

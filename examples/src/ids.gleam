@@ -1,12 +1,12 @@
 //// A type for each kind of ID, so that a key made from the wrong field does
 //// not compile. The README quotes it.
 
-import folio/codec.{type Codec}
-import folio/context
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/dict
+import shire/codec.{type Codec}
+import shire/context
+import shire/port
+import shire/runtime
+import shire/workflow
 
 pub type BookId {
   BookId(String)

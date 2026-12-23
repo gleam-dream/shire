@@ -1,18 +1,18 @@
 //// Two things about what follows a turn: messages that keep their order, and a
 //// chain of many turns that waits a moment at each. STORAGE.md quotes it.
 
-import folio/codec
-import folio/context.{type Definition}
-import folio/port.{type Memory}
-import folio/runtime
-import folio/schedule
-import folio/simulation
-import folio/workflow.{type Address, Accept}
 import gleam/int
 import gleam/io
 import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
+import shire/codec
+import shire/context.{type Definition}
+import shire/port.{type Memory}
+import shire/runtime
+import shire/schedule
+import shire/simulation
+import shire/workflow.{type Address, Accept}
 
 /// The pages that are done, and the lines of each statement as the printer got
 /// them, newest first.

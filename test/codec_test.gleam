@@ -1,6 +1,6 @@
-import folio/codec.{type Codec}
 import gleam/list
 import gleam/option.{type Option, None, Some}
+import shire/codec.{type Codec}
 
 fn round_trips(c: Codec(a), value: a) -> Nil {
   let assert Ok(text) = codec.encode(c, value)

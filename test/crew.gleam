@@ -3,13 +3,6 @@
 //// turn decides from one row, and a `CHECK` stands behind the rule. In memory
 //// the port counts them.
 
-import folio/codec
-import folio/context
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
-  type Writing,
-}
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/option.{type Option, None, Some}
@@ -18,6 +11,13 @@ import gleam/result
 import gleam/set.{type Set}
 import gleam/string
 import pog
+import shire/codec
+import shire/context
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+  type Writing,
+}
+import shire/workflow.{type Address, Accept, Refuse}
 
 /// A shift and a capacity.
 pub type Open =

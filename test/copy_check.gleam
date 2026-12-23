@@ -2,18 +2,18 @@
 //// database that was copied, and one that was restored, each sending to one
 //// receiver.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/internal/protocol as p
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted, Reproduced}
-import folio/workflow.{type Address, type Outlet}
 import gleam/erlang/process
 import gleam/io
 import gleam/list
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/internal/protocol as p
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted, Reproduced}
+import shire/workflow.{type Address, type Outlet}
 
 type Pool =
   process.Name(pog.Message)
@@ -54,7 +54,7 @@ pub fn run(pool: Pool) -> Nil {
   let note =
     installed.number(
       north,
-      "SELECT count(*) FROM copies.folio_journal WHERE machine = 'note' AND id = '"
+      "SELECT count(*) FROM copies.shire_journal WHERE machine = 'note' AND id = '"
         <> p.child_id("", "input:one", 1)
         <> "'",
     )
@@ -64,11 +64,11 @@ pub fn run(pool: Pool) -> Nil {
   submitted(north, "old")
   installed.execute(
     north,
-    "UPDATE copies.folio_pending SET id = '"
+    "UPDATE copies.shire_pending SET id = '"
       <> old
       <> "' WHERE machine = 'said'",
   )
-  let assert ["folio:copies:" <> kept] = delivered(north)
+  let assert ["shire:copies:" <> kept] = delivered(north)
   let assert True = kept == old
   io.println(
     "postgres: two deployments gave equal submissions work IDs of their own; work inside the context and an item that waited from before kept theirs",
@@ -226,7 +226,7 @@ fn copied(admin: Pool) -> Nil {
   let identity = fn() {
     installed.number(
       pool,
-      "SELECT hashtextextended(id, 0) FROM copies.folio_deployment",
+      "SELECT hashtextextended(id, 0) FROM copies.shire_deployment",
     )
   }
   let held = fn() {
@@ -243,11 +243,11 @@ fn copied(admin: Pool) -> Nil {
   )
   installed.execute(
     pool,
-    "CREATE TRIGGER stop BEFORE UPDATE ON copies.folio_pending FOR EACH ROW EXECUTE FUNCTION public.stop()",
+    "CREATE TRIGGER stop BEFORE UPDATE ON copies.shire_pending FOR EACH ROW EXECUTE FUNCTION public.stop()",
   )
   let assert Error(error.Storage("P0001")) = runtime.detach(store, "staging")
   let assert True = identity() == before && held() == []
-  installed.execute(pool, "DROP TRIGGER stop ON copies.folio_pending")
+  installed.execute(pool, "DROP TRIGGER stop ON copies.shire_pending")
 
   let assert Ok(Nil) = runtime.detach(store, "staging")
   let new = identity()

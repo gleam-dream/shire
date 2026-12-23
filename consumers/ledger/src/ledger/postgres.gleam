@@ -1,10 +1,6 @@
 //// The ledger's PostgreSQL ports, over the tables of `priv/migrations`, and
 //// the queries that the application runs outside a turn.
 
-import folio/port.{
-  type Db, type Failure, type Port, type Postgres, type Reading, type Step,
-  type Writing,
-}
 import gleam/dict
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -20,6 +16,10 @@ import ledger/wire.{
   type Reopen, Cancel, Issue,
 }
 import pog
+import shire/port.{
+  type Db, type Failure, type Port, type Postgres, type Reading, type Step,
+  type Writing,
+}
 
 pub fn ports() -> Ports(Postgres) {
   Ports(

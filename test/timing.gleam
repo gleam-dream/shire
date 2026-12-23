@@ -2,17 +2,17 @@
 //// own clock, so work armed after a turn becomes due in
 //// real time: poll for it briefly, bounded by a deadline, never a long sleep.
 
-import folio/error.{type Fault}
-import folio/internal/moment
-import folio/runtime
 import gleam/erlang/process
 import gleam/int
 import gleam/list
 import gleam/option.{type Option}
 import gleam/result
 import gleam/string
+import shire/error.{type Fault}
+import shire/internal/moment
+import shire/runtime
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 /// Poll until at least `count` tickets are ready, at most for five seconds.

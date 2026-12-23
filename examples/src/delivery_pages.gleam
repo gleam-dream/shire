@@ -11,13 +11,6 @@
 
 import adversity_support as s
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port
-import folio/runtime
-import folio/telemetry
-import folio/workflow
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -30,6 +23,13 @@ import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port
+import shire/runtime
+import shire/telemetry
+import shire/workflow
 
 @external(erlang, "delivery_isolation_ffi", "setup")
 fn setup() -> Nil
@@ -113,13 +113,13 @@ fn connect(
 }
 
 fn pending(admin: pog.Connection) -> Int {
-  s.scalar(admin, "SELECT count(*) FROM pages.folio_pending")
+  s.scalar(admin, "SELECT count(*) FROM pages.shire_pending")
 }
 
 fn receipts(admin: pog.Connection, machine: String) -> Int {
   s.scalar(
     admin,
-    "SELECT count(*) FROM pages.folio_journal WHERE machine='" <> machine <> "'",
+    "SELECT count(*) FROM pages.shire_journal WHERE machine='" <> machine <> "'",
   )
 }
 
@@ -132,7 +132,7 @@ fn split_page(pool, admin: pog.Connection, scenario: String) {
   publish(source, "fast", "a")
   s.sql(
     admin,
-    "UPDATE pages.folio_pending SET due=due-1000 WHERE machine='fast'",
+    "UPDATE pages.shire_pending SET due=due-1000 WHERE machine='fast'",
   )
   publish(source, "slow", "b")
   let slow_entered = process.new_subject()
@@ -533,11 +533,11 @@ fn twin_failure(pool, admin: pog.Connection) -> Nil {
   s.until(fn() { count("twin:returned") >= 2 }, 10_000, "both workers called")
   // A third call, if any, is held by the test, so the count is settled.
   process.sleep(300)
-  let failures = s.scalar(admin, "SELECT failures FROM pages.folio_pending")
+  let failures = s.scalar(admin, "SELECT failures FROM pages.shire_pending")
   let _ = bump("twin:open")
   s.until(
     fn() {
-      s.scalar(admin, "SELECT count(*) FROM pages.folio_pending WHERE paused")
+      s.scalar(admin, "SELECT count(*) FROM pages.shire_pending WHERE paused")
       == 1
     },
     10_000,
@@ -566,7 +566,7 @@ fn twin_failure(pool, admin: pog.Connection) -> Nil {
 fn renewed_while_blocked(pool, admin: pog.Connection) -> Nil {
   let source = source(pool, ["out"])
   publish(source, "out", "x")
-  let assert [old] = s.texts(admin, "SELECT id FROM pages.folio_pending")
+  let assert [old] = s.texts(admin, "SELECT id FROM pages.shire_pending")
   let entered = process.new_subject()
   let ids = process.new_subject()
   let db =
@@ -586,7 +586,7 @@ fn renewed_while_blocked(pool, admin: pog.Connection) -> Nil {
   let assert Ok(gate) = process.receive(entered, 10_000)
   s.sql(
     admin,
-    "UPDATE pages.folio_pending SET id='work:renewed' WHERE id='" <> old <> "'",
+    "UPDATE pages.shire_pending SET id='work:renewed' WHERE id='" <> old <> "'",
   )
   process.send(gate, Nil)
   s.until(fn() { pending(admin) == 0 }, 10_000, "the replacement was delivered")
@@ -595,8 +595,8 @@ fn renewed_while_blocked(pool, admin: pog.Connection) -> Nil {
   let assert Ok(option.Some(_)) =
     runtime.audit_delivery(source.db, "work:renewed")
   let assert [first, second] = collect(ids)
-  s.check(first == "folio:pages:" <> old, "first call, old ID")
-  s.check(second == "folio:pages:work:renewed", "replacement, its ID")
+  s.check(first == "shire:pages:" <> old, "first call, old ID")
+  s.check(second == "shire:pages:work:renewed", "replacement, its ID")
   io.println(
     "Pages: a receiver's answer for replaced work acknowledged nothing; the replacement was offered under its own ID and recorded once",
   )

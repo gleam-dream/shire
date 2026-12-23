@@ -1,6 +1,6 @@
-# Operating Folio on PostgreSQL
+# Operating Shire on PostgreSQL
 
-For the person who deploys and runs a Folio application.
+For the person who deploys and runs a Shire application.
 [DESIGN.md](DESIGN.md) states the guarantees behind these steps, and
 [STORAGE.md](STORAGE.md#a-new-release) says how a developer writes a release.
 None of this has run in a real deployment yet; see [RELEASE.md](RELEASE.md).
@@ -17,11 +17,11 @@ owner applies them, for example with Cigogne:
 gleam run -m cigogne all
 ```
 
-The first file, `folio_loans_1`, creates the schema, Folio's eight tables and two
+The first file, `shire_loans_1`, creates the schema, Shire's eight tables and two
 views. The next, `release_loans_1`, creates the application's tables. Then
 [grant the application role](#database-roles) its rights and start the
-application. `runtime.open` changes no table: it checks that Folio's tables
-are as this version of Folio made them and that the database is at the
+application. `runtime.open` changes no table: it checks that Shire's tables
+are as this version of Shire made them and that the database is at the
 release the code is written for.
 
 Cigogne records what it applied in `public._migrations`, one table for all
@@ -32,7 +32,7 @@ files through Cigogne's library, without a Gleam project around it.
 
 A release either only **adds** (a workflow, an index, a table that old code
 does not need), or **raises the revision**, because old code must not write
-beside the new. In CI, `gleam run -m folio/migration -- check` fails for a
+beside the new. In CI, `gleam run -m shire/migration -- check` fails for a
 migration file that does neither
 ([STORAGE.md](STORAGE.md#checking-every-file)).
 
@@ -54,7 +54,7 @@ go back, deploy the older release; it opens as before. Before you remove a
 workflow or an outlet, let its pending work run out, because nothing takes it
 afterwards. `runtime.queues` shows what is left as `Unserved(name)`. A new
 subscriber needs only its link. The first event or linked outlet of a context needs
-the grants on `folio_links`.
+the grants on `shire_links`.
 `examples/src/deployment.gleam` runs these cases.
 
 ### A release that raises the revision
@@ -84,7 +84,7 @@ given up.
 **To go back**, compare the old code with the database, run
 `gleam run -m cigogne down`, and deploy the old release. Run the down from the
 newer release's folder or package: the older one lacks the file, and Cigogne
-refuses. The down undoes the file with the newest stamp. Folio's first file
+refuses. The down undoes the file with the newest stamp. Shire's first file
 refuses its own down while there are receipts, pending work or subscriptions.
 
 Deploying only the old code changes nothing: it is refused until the down ran.
@@ -108,7 +108,7 @@ at any revision, and needs no right that the application's role lacks.
 
 | Difference | Meaning | Action |
 | --- | --- | --- |
-| `Tables` | Folio's tables are missing, of another Folio, or altered | [On SchemaChanged](#on-schemachanged) |
+| `Tables` | Shire's tables are missing, of another Shire, or altered | [On SchemaChanged](#on-schemachanged) |
 | `Revision(database:)` | The database is at another revision. Expected before a release and before its down | Any other time, apply the release or deploy the matching code |
 | `Formats(workflow:)` | A message format changed under the same number | Raise the revision, or restore the format |
 | `Unread(id:, workflow:)` | Pending work that this code cannot take | Restore the format or the workflow, or let the work run out first |
@@ -135,7 +135,7 @@ and the application's own settings on a disposable database:
 git worktree add ../last v1.4.0                     # the release that serves now
 (cd ../last && gleam run -m cigogne all)
 (cd ../last && gleam run -m rehearsal first)        # served
-gleam run -m folio/migration -- check
+gleam run -m shire/migration -- check
 gleam run -m cigogne all                            # the new files
 gleam run -- compare                                # no difference
 (cd ../last && gleam run -m rehearsal second)       # served, or refused
@@ -150,7 +150,7 @@ What fails, and where, with the pilot (`scripts/rehearsal`):
 
 | Change | Stops at |
 | --- | --- |
-| A new column, in a file that says nothing about old code | `folio/migration -- check`: `it moves no revision` |
+| A new column, in a file that says nothing about old code | `shire/migration -- check`: `it moves no revision` |
 | A message format, without a new revision | `compare`: `Formats("manage")` |
 | A rule, without a number | `compare`: `Turn(…, "manage", Diverged)` |
 | A renamed column, in a file with a false reason | the old code: `Storage("42703")` |
@@ -186,10 +186,10 @@ A copy beside running nodes misses what they write after it.
 `scripts/migrations` copies four million rows this way, and shows that a release
 with the same copy in it goes past its limit and changes nothing.
 
-### Another version of Folio
+### Another version of Shire
 
-The name of the view `folio_engine_1` holds the number of Folio's own tables, and
-every transaction names it. A version of Folio with other tables has another
+The name of the view `shire_engine_1` holds the number of Shire's own tables, and
+every transaction names it. A version of Shire with other tables has another
 number, so it does not open this schema, and this version does not open its.
 
 There is no such version yet, and no command that writes an upgrade. One will
@@ -208,27 +208,27 @@ For a context `casedesk` with one table, `cases`:
 
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_1, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
-GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_links TO desk_app;
-GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
+GRANT SELECT ON casedesk.shire_engine_1, casedesk.shire_revision_1, casedesk.shire_erased TO desk_app;
+GRANT SELECT, INSERT ON casedesk.shire_journal, casedesk.shire_deployment, casedesk.shire_links TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.shire_instances, casedesk.shire_formats, casedesk.shire_obligations TO desk_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.shire_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 ```
 
 - The first five lines are the same for every context. Each is needed:
   `examples/src/deployment.gleam` takes them away one by one. Only those on
-  `folio_obligations` are for contexts that return `Owe` or `Settle`.
+  `shire_obligations` are for contexts that return `Owe` or `Settle`.
 - On your own tables grant what the ports do. A `SELECT … FOR SHARE` needs
   `UPDATE` too.
-- `folio_formats` is written by the first `open` at each revision, and
-  `folio_deployment` by the first `open` of all.
+- `shire_formats` is written by the first `open` at each revision, and
+  `shire_deployment` by the first `open` of all.
 - The grant on a view stays when a release renames the view.
-- `runtime.prune_traces` needs `UPDATE` on `folio_journal`, and
-  `runtime.detach` on `folio_deployment`. `runtime.erase` needs `DELETE` on
-  `folio_journal`, `folio_instances` and `folio_obligations`, and `INSERT` on
-  `folio_erased`, and reads `folio_links`. `runtime.forget` needs `UPDATE` and `DELETE` on `folio_erased`.
+- `runtime.prune_traces` needs `UPDATE` on `shire_journal`, and
+  `runtime.detach` on `shire_deployment`. `runtime.erase` needs `DELETE` on
+  `shire_journal`, `shire_instances` and `shire_obligations`, and `INSERT` on
+  `shire_erased`, and reads `shire_links`. `runtime.forget` needs `UPDATE` and `DELETE` on `shire_erased`.
   Run them as the owner or a maintenance role.
-- `folio_links` belongs to contexts that declare [events](#subscribers), or have an
+- `shire_links` belongs to contexts that declare [events](#subscribers), or have an
   outlet that a [link](#links) serves. With `SELECT` the application's role copies
   events and starts with its links, and with `INSERT` it makes a new one and
   imports. It cannot end a subscription. `event.unsubscribe`,
@@ -237,11 +237,11 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 
 Only the application's workflows should write the tables that a decision reads.
 Another program must do it in a serializable transaction. A trigger can change
-rows behind a decision; Folio does not look for one.
+rows behind a decision; Shire does not look for one.
 
 ## Starting the application
 
-`folio` is an OTP application that Gleam starts before your `main`. In your own
+`shire` is an OTP application that Gleam starts before your `main`. In your own
 tree, start the `pog` pool first and the delivery worker after it, under a
 rest-for-one supervisor, so that a new pool also gets a new worker. Open the
 store inside the worker's start function, so that every restart checks the
@@ -304,9 +304,9 @@ pub fn pool(settings: Settings, name: process.Name(pog.Message)) -> pog.Config {
 - [The observer](#monitoring) comes first, so that it hears of the worker's
   start. It takes events of any number of stores.
 
-A pool that another application of the node starts may come before `folio`.
+A pool that another application of the node starts may come before `shire`.
 `runtime.open` refuses it with a fault that says so, because its
-[integers are not checked](STORAGE.md#integers): start it after `folio`.
+[integers are not checked](STORAGE.md#integers): start it after `shire`.
 
 ### A pool that only turns can write through
 
@@ -315,7 +315,7 @@ connection. One that commits there and writes again leaves a row without a turn.
 A pool whose sessions are read-only by default closes that gap. Start it with
 `pog.connection_parameter(config, "default_transaction_read_only", "on")`.
 
-Folio's own transactions say `READ WRITE`, so `open`, turns, the worker, `resume`
+Shire's own transactions say `READ WRITE`, so `open`, turns, the worker, `resume`
 and `prune_traces` work as before. Every other write on that pool fails with
 SQLSTATE 25006.
 
@@ -324,13 +324,13 @@ that pool's connections, and every query must go to the right one. A query
 function can still say `BEGIN READ WRITE`: the pool guards against a
 mistake, not against intent.
 
-**A read-only default does not stop Folio's turns.** Whoever sets
+**A read-only default does not stop Shire's turns.** Whoever sets
 `default_transaction_read_only` on a role or database to freeze writes must stop
 the application, or revoke its rights.
 
 ## Pool size and `Busy`
 
-On one VM Folio runs at most 16 transactions at a time per context and pool.
+On one VM Shire runs at most 16 transactions at a time per context and pool.
 It starts at eight, and gets fewer only while more than a third of the attempts
 are lost to conflicts. A pool larger than 16 helps if several contexts share it,
 or if the application asks its own queries on it.
@@ -421,10 +421,10 @@ While that instance is busy, this costs a query for every 16 of its items in eac
 Keep turns short, or give slow workflows a context of their own.
 
 After a restart of PostgreSQL expect several seconds of `Busy`, until the driver
-has connected again. The driver keeps the closed connections in its pool. Folio
+has connected again. The driver keeps the closed connections in its pool. Shire
 throws them away as its calls meet them, and so clears the pool for your own
-queries too. **A pool that Folio does not use keeps them while it is busy**, and
-each query that gets one fails, with pgo 0.20: use the pool that you gave Folio,
+queries too. **A pool that Shire does not use keeps them while it is busy**, and
+each query that gets one fails, with pgo 0.20: use the pool that you gave Shire,
 or start your own again after a restart.
 
 ### When a host vanishes
@@ -435,7 +435,7 @@ on the names that a release changes. Until they are free, calls for the same
 instance wait or answer `Busy`, and a release fails on its `lock_timeout` and has
 to be applied again. Calls that touch none of those rows go on.
 
-Folio limits this in each of its own transactions, and needs no setting for it:
+Shire limits this in each of its own transactions, and needs no setting for it:
 
 | Lost | The locks are free |
 | --- | --- |
@@ -444,7 +444,7 @@ Folio limits this in each of its own transactions, and needs no setting for it:
 | during COMMIT | when COMMIT has gone through or was refused. It asks nothing of the host |
 | while PostgreSQL sends a large answer | **only when TCP gives the host up** |
 
-COMMIT has no limit of its own, with or without a host. Folio's part of it, the
+COMMIT has no limit of its own, with or without a host. Shire's part of it, the
 check that a claim has its receipt, is one lookup and waits for nobody. What
 takes longer is yours: a deferred trigger, or a synchronous standby that does
 not answer.
@@ -463,8 +463,8 @@ network has and gets over, for example 30 s.
 Three settings of the server are still worth having:
 
 - `idle_in_transaction_session_timeout`, for the application's own transactions.
-  Folio does not see them, and they can hold the same rows. Inside its own
-  transactions Folio's value counts, also where yours is shorter.
+  Shire does not see them, and they can hold the same rows. Inside its own
+  transactions Shire's value counts, also where yours is shorter.
 - `tcp_keepalives_idle`, `tcp_keepalives_interval` and `tcp_keepalives_count`. A
   lost host's sessions stay open after their locks are gone, and count towards
   `max_connections`. By default Linux looks for a silent host only after two
@@ -472,7 +472,7 @@ Three settings of the server are still worth having:
 - `tcp_user_timeout`, as above.
 
 A host that vanishes while it applies a migration holds the name that every
-turn reads. The files of `folio/migration` have PostgreSQL end such a session
+turn reads. The files of `shire/migration` have PostgreSQL end such a session
 after 4 s of silence, and nothing of the file is applied.
 
 `examples/src/adversity_vanished.gleam` holds the first three rows of the table
@@ -481,7 +481,7 @@ in the gate, and the migration, with a host that was stopped.
 ### The driver's queue, locks and slow turns
 
 Keep the pool's `queue_target` and `queue_interval` at the driver's defaults.
-They decide when the pool turns a caller away, and Folio asks again until its
+They decide when the pool turns a caller away, and Shire asks again until its
 limit.
 
 A turn may wait 750 ms for a lock before it starts again, and one attempt may
@@ -527,8 +527,8 @@ What it costs:
 A second pool does not make the flood itself faster, and does not help when
 PostgreSQL or the machine has no capacity left. Nor does it keep a call from
 conflicts of its own: in the last row the caller read the page that the flood
-wrote to, so 17% of its attempts were lost and ran again. Folio's journal has
-[a key](DESIGN.md#folios-tables) that spreads the rows. A table of the application
+wrote to, so 17% of its attempts were lost and ran again. Shire's journal has
+[a key](DESIGN.md#shires-tables) that spreads the rows. A table of the application
 can still have such a page.
 
 ### Conflicts between turns that share nothing
@@ -552,7 +552,7 @@ many commands create rows whose
 [keys sort by arrival](STORAGE.md#keys-of-rows-that-many-commands-create).
 A new database has such conflicts until its tables outgrow a few pages. Message
 IDs may sort as they like: the journal's key
-[scatters them](DESIGN.md#folios-tables).
+[scatters them](DESIGN.md#shires-tables).
 
 ## Monitoring
 
@@ -577,7 +577,7 @@ one event at a time. An exception in the handler is ignored, and a slow one
 loses events, never turns or deliveries: over 1,000 waiting events the next ones
 are dropped and counted.
 
-Folio brings no metrics library. The handler hands an event to yours. From
+Shire brings no metrics library. The handler hands an event to yours. From
 [`examples/src/measures.gleam`](examples/src/measures.gleam), where `execute`
 stands for a function such as Erlang's `telemetry:execute/3`:
 
@@ -590,7 +590,7 @@ telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
     telemetry.Upkeep -> #("upkeep", "")
   }
   execute(
-    "folio.call",
+    "shire.call",
     [
       #("attempts", attempts),
       #("queued_us", spent.instance + spent.place + spent.connection),
@@ -615,7 +615,7 @@ telemetry.Called(context:, call:, ending:, attempts:, spent:, ..) -> {
   only that much. A caller has the whole `Fault`; for a worker's item the
   [reason](#quarantine-and-repair) is in `runtime.quarantined` once it was
   counted. While an item waits, its
-  latest reason is in the column `reason` of `folio_pending`, and `queues` gives
+  latest reason is in the column `reason` of `shire_pending`, and `queues` gives
   that of the oldest.
 - **`RefusedBy(constraint)` asks for a look at the code.** The caller was refused,
   and correctly. But the constraint saw what the port had not loaded, so the
@@ -655,7 +655,7 @@ order](STORAGE.md#messages-that-keep-their-order) cannot.
 Every other failure is counted. The item is tried again after 100 ms and after
 200 ms, and the third failure pauses it with a reason. The reason begins with
 the word that the item's [events](#events) have in `Failed`, and goes on with
-what Folio knows:
+what Shire knows:
 
 | Reason | Cause |
 | --- | --- |
@@ -670,9 +670,9 @@ what Folio knows:
 | `duplicate deadline <name>` | One turn armed or disarmed this deadline twice. |
 | `mismatch <what>` | The work names something this definition does not have: `mismatch deadline approval of order`. |
 | `unbound <name>` | An outlet with no receiver. |
-| `internal <what>` | Folio could not complete the delivery for a reason of its own, which the text says. |
+| `internal <what>` | Shire could not complete the delivery for a reason of its own, which the text says. |
 | `reused id` | Another message has a receipt under this ID. This can happen when the turn that queued the item was [forgotten](#retention-and-erasure) and ran again. Delete the item's row as the owner and send the message under a new ID. Or erase and forget the item's own receipt too and `resume` it: the receiver is then called a second time under the same ID, and may take that for a repeat. Over a [link](#links) only the new ID helps: the other context knows a message by its text here, and answers `rejected reused id` for as long as it has a receipt with the ID. |
-| `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`. Or the other context of a [link](#links) met a lasting fault, whose reason from this table follows: `rejected storage 42501`. `rejected erased`: see [below](#what-waits-and-what-was-not-read). On `folio_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
+| `rejected <text>` | An outlet's receiver answered `Rejected`, with the first 200 characters of its reason, a NUL written as `\0`. Or the other context of a [link](#links) met a lasting fault, whose reason from this table follows: `rejected storage 42501`. `rejected erased`: see [below](#what-waits-and-what-was-not-read). On `shire_reply:…`: the context that asked could not take [the reply](#replies-that-were-owed). |
 | `erased` | The item's turn was decided before and [erased](#retention-and-erasure). It was queued a second time, after `runtime.forget` had let the turn that queues it run again. |
 | `chain of more than 100 turns` | So many turns led to the item, one after the other, without a wait. It was paused before its first try: see [below](#a-chain-without-an-end). |
 | `copied` | The item waited in an outlet, or for a workflow that the definition in use did not have, when this database was [detached](#a-copy-beside-the-original) from its original, which sends it. |
@@ -687,7 +687,7 @@ it](#an-item-that-waits-for-another). To repair it:
 
 1. List the items: `runtime.quarantined(store, 100)`.
 2. Find the cause. The command is in the column `command` of
-   `folio_pending`; it can be sensitive.
+   `shire_pending`; it can be sensitive.
 3. Repair the data, deploy a corrected release, or connect the outlet.
 4. `runtime.resume(store, id)`. The item is due at once, with its failures
    cleared. It returns `Obsolete` if the item is not paused any more.
@@ -700,7 +700,7 @@ it](#an-item-that-waits-for-another). To repair it:
 
 A turn that arms the same deadline again replaces a paused item, and
 `disarm` deletes it. There is no call to discard an item that can never be
-read; delete its row from `folio_pending` as the owner. What followed it then goes
+read; delete its row from `shire_pending` as the owner. What followed it then goes
 at once.
 
 A repair with SQL leaves no receipt. Prefer a workflow for corrections that
@@ -721,7 +721,7 @@ postponed, and its own queue says why. This lists what waits, and for what:
 ```sql
 SELECT p.machine, p.id, b.machine AS before_machine, b.id AS before_id,
   b.paused, b.failures, b.reason
-FROM folio_pending p CROSS JOIN LATERAL (SELECT * FROM folio_pending b
+FROM shire_pending p CROSS JOIN LATERAL (SELECT * FROM shire_pending b
   WHERE b.line = p.line AND b.place < p.place ORDER BY b.place LIMIT 1) b
 ORDER BY p.due, p.line, p.place;
 ```
@@ -737,7 +737,7 @@ is paused, with the reason `chain of more than 100 turns`, and with the event
 `Quarantined`, whose fault is `long chain`. Nothing is lost.
 
 1. Look at what led there: `runtime.audit_delivery` of the items in the journal
-   with the latest times, or their `machine` in `folio_journal`. The same few names
+   with the latest times, or their `machine` in `shire_journal`. The same few names
    come again and again.
 2. If the chain has no end, release a rule that has one, and delete the item. A
    resumed item meets the new rule too.
@@ -758,7 +758,7 @@ so**, for a message of the same context, over a link, and for the copy of an eve
 This counts them, by workflow, outlet and subscriber:
 
 ```sql
-SELECT machine, count(*), max(moment) FROM folio_journal
+SELECT machine, count(*), max(moment) FROM shire_journal
 WHERE result = 'no' AND id LIKE 'work:%' GROUP BY machine ORDER BY machine;
 ```
 
@@ -768,7 +768,7 @@ the ending `Refused`, or `RefusedBy` for a constraint that the decision named.
 - **For a message of the same context** the receipt is the receiver's own, with the
   refusal: `runtime.audit_delivery(store, id)`.
 - **Over a link** it says only that it was refused. The refusal is in the journal of
-  the other context, under `input:folio:<schema>:<work item>`. The answer to a
+  the other context, under `input:shire:<schema>:<work item>`. The answer to a
   `request` has a receipt of its own here, under the same ID with `:reply`.
 - **A receiver written by hand** cannot say it. Its `Ok(Nil)` is a delivery.
 
@@ -779,7 +779,7 @@ An outlet is how a context reaches another system. The worker calls
 delivery. The receiver:
 
 - **deduplicates by `id`**, durably and together with its own effect. The ID is
-  `folio:<schema>:<work item>` and the same on every call. Expect a second call
+  `shire:<schema>:<work item>` and the same on every call. Expect a second call
   after a crash or a lost answer, and two calls at the same time;
 - returns `Ok(Nil)` only after it has durably accepted the command;
 - returns `Error(RetryLater(reason))` when it is busy, unsure or not reachable;
@@ -809,22 +809,22 @@ comes. So if two calls for one account at once do harm, the other system has to
 refuse the second. An exception in the function counts as a failure of
 the item, as one in a link's mapping does, and the receiver is not called.
 
-If the receiver is another Folio context, do not write one: use a link. For
+If the receiver is another Shire context, do not write one: use a link. For
 an outside service, [STORAGE.md](STORAGE.md#asking-an-outside-service) has a
 receiver that also records what the service said.
 
 To reconcile with the other system, compare the IDs it accepted with those that
-Folio still lists as pending: an ID it accepted twice was acted on once if it
+Shire still lists as pending: an ID it accepted twice was acted on once if it
 deduplicated.
 
 ### Links
 
-`runtime.link(store, link, to: other)` serves an outlet from another Folio
+`runtime.link(store, link, to: other)` serves an outlet from another Shire
 context. The node that runs the sender's worker needs a pool on the other
 context's database, and there the [rights](#database-roles) of an application role.
 
 **An outlet keeps its first link.** The first `runtime.link` of an outlet writes to
-the sender's `folio_links` where it goes and whether it wants an answer. A release
+the sender's `shire_links` where it goes and whether it wants an answer. A release
 that links it to another address, or as the other of `forward` and `request`, does
 not start: `Invalid` names both. The nodes of the release before go on. Give the new
 address [an outlet of its own](STORAGE.md#an-outlet-to-another-address).
@@ -857,13 +857,13 @@ that number for it. If the other context has been released, replace the node.
 #### Replies that were owed
 
 The reply to a `link.request` whose answer was owed waits in the queue of the
-context that owed it, as `folio_reply:<context>:<deployment>:<outlet>`. The
+context that owed it, as `shire_reply:<context>:<deployment>:<outlet>`. The
 worker of the context that asked fetches it, and polls that queue as often as
 its own.
 
 - **It waits there while the asker has no worker**, or no longer has the link. It
   counts in the `backlog` of the context that owed. In events its workflow is
-  `folio_reply`, and they are events of the store given as `to:`.
+  `shire_reply`, and they are events of the store given as `to:`.
 - **`rejected internal nothing here asked for this reply`**: the asker's
   database does not have the request, as after the restore of an older backup.
   Let it submit the command that asked again, under the same ID. That brings the answer, and
@@ -908,7 +908,7 @@ Each of them has an end:
 
 **To give a request its answer**, submit to the workflow that takes the answers, the
 one that the link names as `reply:`. The message ID is
-`folio:<this context>:<ID>:reply`, and the command is what the link would have made
+`shire:<this context>:<ID>:reply`, and the command is what the link would have made
 of the answer that you decide on. The rule may refuse it: that is an answer too, and
 the request is off the list. If the other context answers after all, the same
 command is a repeat, and another one is paused there as `rejected reused id`.
@@ -919,7 +919,7 @@ database is the exception until you [detach it](#a-copy-beside-the-original).
 
 ### Subscribers
 
-A subscription is a row of `folio_links` in the sender's database. The
+A subscription is a row of `shire_links` in the sender's database. The
 first `runtime.link` that names a subscriber writes it, and no later start writes
 there. **It ends only by hand.** STORAGE.md says how to
 [add](STORAGE.md#a-listener-more) and [remove](STORAGE.md#a-listener-less) one.
@@ -928,7 +928,7 @@ there. **It ends only by hand.** STORAGE.md says how to
 listener's address and the former ones, `since`, `ended`, whether this process has
 the link, and what waits.
 
-**A subscriber that no process serves** keeps its copies, and they add up. Folio
+**A subscriber that no process serves** keeps its copies, and they add up. Shire
 does not guess when that is too long. `queued.untaken` is since when the next copy has
 been there to take. A worker takes it within a few polls, so warn when `now - untaken` passes a time
 of your choice. An old value means one of two things:
@@ -950,17 +950,17 @@ While nothing waits there is nothing to see from the queue. Then only
 
 `import_past` does not help a listener that was restored to an older backup: for
 the sender these copies are delivered. Send them again by their receipts, in the
-sender's `folio_journal` under the `machine` `<event>/<name>`.
+sender's `shire_journal` under the `machine` `<event>/<name>`.
 
 A copy waits as an outlet's item does, and is paused and resumed like one. An
 event that waits to be copied stands in the context's own work. If its copying is
 paused, no listener has it. A cause is the missing `SELECT` on
-`folio_links` (`storage 42501`): grant it, then `resume_all`.
+`shire_links` (`storage 42501`): grant it, then `resume_all`.
 
 ## Time
 
 Every turn is stamped with the clock of the database server, in whole
-milliseconds. Folio trusts that clock. If it steps back, a later turn can record
+milliseconds. Shire trusts that clock. If it steps back, a later turn can record
 an earlier time and deadlines come late; if it steps forward, deadlines come
 early. A failover or a restore to a host with another clock does the same. Keep
 the hosts' clocks synchronised, by slewing and not by stepping, and treat a
@@ -968,7 +968,7 @@ jump in `runtime.now` as an incident.
 
 ## Retention and erasure
 
-A receipt in `folio_journal` keeps the command and the outcome. For a port that
+A receipt in `shire_journal` keeps the command and the outcome. For a port that
 is `recorded` its trace also keeps the state and the facts the turn loaded. All
 of it can be sensitive.
 
@@ -977,19 +977,19 @@ of it can be sensitive.
 until it returns 0. A pruned turn cannot be replayed (`TraceExpired`); its ID
 still answers with the recorded outcome.
 
-Pruning removes nothing else. Folio deletes no receipt and no instance by
+Pruning removes nothing else. Shire deletes no receipt and no instance by
 itself, and both tables grow. Never delete a receipt by hand: a retried ID is
 then decided again.
 
 ### One receipt, by hand
 
 The journal's key begins with a [number that follows from the
-ID](DESIGN.md#folios-tables). With `id` alone PostgreSQL reads the whole table,
+ID](DESIGN.md#shires-tables). With `id` alone PostgreSQL reads the whole table,
 so name both:
 
 ```sql
 SELECT id, machine, result, detail, recorded_at
-FROM (VALUES ('input:order-7')) AS wanted (id) JOIN loans.folio_journal USING (id)
+FROM (VALUES ('input:order-7')) AS wanted (id) JOIN loans.shire_journal USING (id)
 WHERE shard = get_byte(sha256(convert_to(id, 'UTF8')), 0);
 ```
 
@@ -998,7 +998,7 @@ WHERE shard = get_byte(sha256(convert_to(id, 'UTF8')), 0);
 
 ### Erasing a person
 
-`runtime.erase(store, about)` removes what Folio keeps of the turns and messages
+`runtime.erase(store, about)` removes what Shire keeps of the turns and messages
 that `about` picks. `about` gets the name of a workflow, outlet or event, a command as
 text, and a time; it decodes the command with the address's codec and answers
 whether it concerns the person, or `Error(Nil)` if it cannot tell.
@@ -1026,7 +1026,7 @@ until the open page has been queued, and then finds it; a page that is read late
 does not have the rows that you deleted. That holds only if `page` reads with the
 `Db` that it is given.
 
-Two cases Folio cannot close:
+Two cases Shire cannot close:
 
 - If the application's rows are deleted after the erasure, an import knows only
   what was announced or copied before, by its digest. For a listener that never had
@@ -1035,7 +1035,7 @@ Two cases Folio cannot close:
   list of erasures, keep an import from bringing the person back.
 
 Of a receipt are left the SHA-256 digest of its ID and the time it was written,
-in `folio_erased`. The command, outcome, trace and instance key are gone. So are
+in `shire_erased`. The command, outcome, trace and instance key are gone. So are
 the instance's row if its latest turn is erased, and what the turn owed, with
 the answer. Whoever sends the message again hears `Erased`, whatever the
 command, and nothing runs.
@@ -1087,15 +1087,15 @@ entry. A million went in 2 seconds, 1,000 at a time.
 
 ### What waits, and what was not read
 
-`waiting` lists by ID what concerns the person and is not over. Folio erases none
+`waiting` lists by ID what concerns the person and is not over. Shire erases none
 of it.
 
 | It is | What to do |
 | --- | --- |
 | A deadline or a queued command | Let it be delivered, then erase again. |
-| An item in the [quarantine](#quarantine-and-repair) | Repair and `resume` it, or delete its row from `folio_pending` as the owner. |
+| An item in the [quarantine](#quarantine-and-repair) | Repair and `resume` it, or delete its row from `shire_pending` as the owner. |
 | A request whose answer is still owed | Settle it with a turn of its instance. |
-| A `folio_reply:…` item: a reply that the asker has not taken | Let the asker's worker take it. If it belongs to the original of a [detached copy](#a-copy-beside-the-original), delete its row. |
+| A `shire_reply:…` item: a reply that the asker has not taken | Let the asker's worker take it. If it belongs to the original of a [detached copy](#a-copy-beside-the-original), delete its row. |
 | A request of this context that has no answer yet, `work:…` as `runtime.unanswered` lists it | Bring it [to its end](#requests-without-an-answer), then erase again. |
 
 A request that was owed its answer keeps its receipt until the reply was taken. So
@@ -1135,7 +1135,7 @@ person after the erasure. After `VACUUM (FULL, ANALYZE)` it was one data file, t
 statistics of a table that had become empty, and two WAL files.
 
 If that is not enough, encrypt personal data in the codecs with a key for each
-person, and destroy the key: that covers backups and the WAL too. Folio has
+person, and destroy the key: that covers backups and the WAL too. Shire has
 nothing for it, and does not test it.
 
 ### After a restore, and in a copy
@@ -1173,7 +1173,7 @@ After a restore:
   on by themselves as soon as one process has linked it again.
 - **Restore the history too.** Without it `cigogne all` starts from the first
   file, fails because the tables exist, and changes nothing. The name of the
-  view `folio_revision_<n>` says which release the schema is at.
+  view `shire_revision_<n>` says which release the schema is at.
 - If the history names contexts that you did not restore, Cigogne believes they
   are installed. Delete their rows by name, and `cigogne all` creates them.
 - Restore the roles and grants. Deploy the release that the schema is at, or
@@ -1191,7 +1191,7 @@ After a restore:
 The gate restores a schema with pending work and continues it
 (`examples/src/recovery.gleam`).
 
-A database that takes its original's place needs no command from Folio, also
+A database that takes its original's place needs no command from Shire, also
 after a failover or an upgrade in place. What it **sends** again has the IDs that
 the receivers know, and a request that they had answered brings the answer
 again, also one that was owed and settled meanwhile.
@@ -1199,7 +1199,7 @@ again, also one that was owed and settled meanwhile.
 **What it had received is lost.** Another context that delivered a message after
 the backup holds it for done and does not send it again. So is the late reply to
 a request that the backup holds for delivered. A failover to an asynchronous
-standby loses the last commits in the same way. Folio does not notice it, and
+standby loses the last commits in the same way. Shire does not notice it, and
 this is a step for an operator:
 `runtime.send_again(store, id)` offers a delivered message once more, under the
 ID that it had. Whoever still has it takes it for a repeat, so send again too
@@ -1211,7 +1211,7 @@ many rather than too few.
    `send_again` **there** for each ID, with a store that has the link:
 
    ```sql
-   SELECT id FROM desk.folio_journal
+   SELECT id FROM desk.shire_journal
    WHERE machine = 'questions' AND recorded_at > '2026-12-22 09:55+00'
    ORDER BY recorded_at;
    ```
@@ -1272,15 +1272,15 @@ link of the present release is refused. Run
 [`event.retarget`](STORAGE.md#a-listener-at-another-address) again. Copies that the new
 address has had are repeats for it. But a copy that waited in the backup, and that the
 old address took before the move, goes to the new address too. In two contexts it then
-has its effect twice, and Folio cannot tell. The receipts of the old address name those
-copies, as `input:folio:<sender's context>:<ID of the copy>`.
+has its effect twice, and Shire cannot tell. The receipts of the old address name those
+copies, as `input:shire:<sender's context>:<ID of the copy>`.
 
 ### A copy beside the original
 
 A copy is a database that runs while its original does too: a dump restored for
 staging, a clone, a database made from a template that was in use.
 
-**Folio cannot notice a copy by itself.** Both hold the same identity and the
+**Shire cannot notice a copy by itself.** Both hold the same identity and the
 same waiting messages, so a worker on the copy sends what the original sends
 too. The receiver then takes one of the two for a repeat, and what the copy
 sends later can be lost, or make the original's message a repeat.
@@ -1326,15 +1326,15 @@ The fault has no detail. Ask
 [`runtime.compare`](#comparing-code-with-a-database), or look at the views and
 formats:
 `SELECT viewname FROM pg_views WHERE schemaname = 'loans'` and
-`SELECT * FROM loans.folio_formats`.
+`SELECT * FROM loans.shire_formats`.
 
 | What you find | Cause | Action |
 | --- | --- | --- |
 | No schema, or no views | Not installed, or another database | Apply the migrations. |
-| `folio_revision_<n>` with another number than the code's | The release was not applied, or the node is of another release | Apply the release, or deploy the code that matches the database. |
-| The same number, but another format in `folio_formats` | A message format changed and nobody raised the revision | Restore the format, or raise the revision and release it. |
-| Another `folio_engine_<n>` | Another version of Folio made these tables | Deploy the matching Folio. |
-| All of these match | One of Folio's own tables was changed by hand: a column, key, index or constraint, row-level security, or an unlogged table | Compare with the migration file `folio_<schema>_1` and undo the change. An extra index that is not unique does no harm. |
+| `shire_revision_<n>` with another number than the code's | The release was not applied, or the node is of another release | Apply the release, or deploy the code that matches the database. |
+| The same number, but another format in `shire_formats` | A message format changed and nobody raised the revision | Restore the format, or raise the revision and release it. |
+| Another `shire_engine_<n>` | Another version of Shire made these tables | Deploy the matching Shire. |
+| All of these match | One of Shire's own tables was changed by hand: a column, key, index or constraint, row-level security, or an unlogged table | Compare with the migration file `shire_<schema>_1` and undo the change. An extra index that is not unique does no harm. |
 
 On a node that was already running, `SchemaChanged` means that a release was
 applied or undone. Replace the node.

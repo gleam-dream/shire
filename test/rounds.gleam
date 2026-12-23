@@ -1,4 +1,4 @@
-//// Checks that a busy machine can spoil without a mistake in Folio.
+//// Checks that a busy machine can spoil without a mistake in Shire.
 
 import gleam/int
 import gleam/io

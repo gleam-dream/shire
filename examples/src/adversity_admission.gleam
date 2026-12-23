@@ -9,8 +9,6 @@
 import adversity_support as s
 import bank
 import check
-import folio/error
-import folio/runtime
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -19,6 +17,8 @@ import gleam/list
 import gleam/string
 import installed
 import pog
+import shire/error
+import shire/runtime
 
 @external(erlang, "adversity_ffi", "kill_admission")
 fn kill_admission() -> Bool
@@ -94,7 +94,7 @@ pub fn main() -> Nil {
   })
   // Every acknowledged answer is what the journal recorded.
   let recorded =
-    s.pairs(admin, "SELECT substr(id,7),detail FROM bank.folio_journal")
+    s.pairs(admin, "SELECT substr(id,7),detail FROM bank.shire_journal")
   list.each(first, fn(pair) {
     case pair.1 {
       Ok(#(_, runtime.Accepted(n))) ->
@@ -151,7 +151,7 @@ pub fn main() -> Nil {
     )
   })
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM bank.folio_journal")
+    s.scalar(admin, "SELECT count(*) FROM bank.shire_journal")
       == workers * per_worker,
     "one receipt per request",
   )

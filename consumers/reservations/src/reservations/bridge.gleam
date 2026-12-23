@@ -2,12 +2,12 @@
 //// came of each command, an answer or a refusal, goes back over it. A hold
 //// that lapsed needs no message of its own: its confirmation is refused.
 
-import folio/link.{type Link}
 import reservations/contract.{
   type HoldCommand, Cancel, Confirm, Expire, Place, Remove,
 }
 import reservations/inventory.{type Inventory}
 import reservations/orders.{type Orders}
+import shire/link.{type Link}
 
 /// Orders' commands go to inventory, and what came of each comes back.
 pub fn commands(ord: Orders(m), inv: Inventory(n)) -> Link {

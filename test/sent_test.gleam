@@ -2,20 +2,20 @@
 //// after the code of the link has changed, and another text under the same ID.
 //// `sent_check` has the same on PostgreSQL.
 
-import folio/error
-import folio/link.{type Link}
-import folio/port.{type Memory}
-import folio/runtime.{type Store}
-import folio/schedule.{
-  type Action, Cut, Deliver, Failure, Faulted, Settle, Submit,
-}
-import folio/simulation
 import gleam/dict
 import gleam/list
 import gleam/result
 import gleam/string
 import owing.{type Desk, type Office, type Rows, Approve}
 import pair
+import shire/error
+import shire/link.{type Link}
+import shire/port.{type Memory}
+import shire/runtime.{type Store}
+import shire/schedule.{
+  type Action, Cut, Deliver, Failure, Faulted, Settle, Submit,
+}
+import shire/simulation
 
 type World {
   World(

@@ -1,9 +1,8 @@
 //// The README's first example at work, over the context in `loans`. `main`
 //// runs the memory part, then the PostgreSQL part against the disposable
-//// cluster that `scripts/check` starts (FOLIO_SOCKET).
+//// cluster that `scripts/check` starts (SHIRE_SOCKET).
 
 import check
-import folio/runtime
 import gleam/dict
 import gleam/erlang/process
 import gleam/set
@@ -12,6 +11,7 @@ import gleam/time/timestamp
 import loans.{Lend, Loan, Return, Shelves}
 import loans/sql
 import pog
+import shire/runtime
 
 pub fn memory() -> Nil {
   let assert Ok(app) = loans.new(loans.memory())
@@ -46,7 +46,7 @@ pub fn memory() -> Nil {
 
 pub fn postgres(pool: process.Name(pog.Message)) -> Nil {
   let assert Ok(app) = loans.new(loans.postgres())
-  // Checks Folio's tables and the revision, and runs no DDL.
+  // Checks Shire's tables and the revision, and runs no DDL.
   let assert Ok(store) = runtime.open(app.definition, pool)
   let db = pog.named_connection(pool)
   let assert Ok(_) = sql.add_member(db, "ana")

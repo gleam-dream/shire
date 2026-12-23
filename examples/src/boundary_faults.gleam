@@ -13,7 +13,7 @@
 ////   injected by `boundary_faults_ffi`, which wraps `pog_ffi` in this VM.
 //// - The driver raising once COMMIT is sent is `Uncertain`, not raised.
 //// - Before COMMIT the failing statement is once the application's, in the
-////   port that `step` saves with, and once Folio's: the receipt that `bare`
+////   port that `step` saves with, and once Shire's: the receipt that `bare`
 ////   goes on to, because its port runs no statement.
 //// - Inside an automatic delivery the raise is retried and not counted.
 //// - Every connection dying while COMMIT is outstanding is `Uncertain`, and
@@ -24,13 +24,6 @@
 import adversity_support as s
 import boundary_faults/sql
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Port, type Postgres}
-import folio/runtime
-import folio/telemetry
-import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -41,6 +34,13 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Port, type Postgres}
+import shire/runtime
+import shire/telemetry
+import shire/workflow
 
 @external(erlang, "delivery_isolation_ffi", "setup")
 fn setup() -> Nil
@@ -185,7 +185,7 @@ fn steps(admin: pog.Connection) -> Int {
   s.scalar_eventually(
     admin,
     "SELECT CASE WHEN receipts = progress THEN receipts ELSE -1 END FROM
-      (SELECT count(*) AS receipts FROM boundary.folio_journal WHERE machine='step') a,
+      (SELECT count(*) AS receipts FROM boundary.shire_journal WHERE machine='step') a,
       (SELECT coalesce(sum(steps), 0)::bigint AS progress FROM boundary.progress) b",
     20_000,
   )
@@ -194,7 +194,7 @@ fn steps(admin: pog.Connection) -> Int {
 fn bares(admin: pog.Connection) -> Int {
   s.scalar(
     admin,
-    "SELECT count(*) FROM boundary.folio_journal WHERE machine='bare'",
+    "SELECT count(*) FROM boundary.shire_journal WHERE machine='bare'",
   )
 }
 
@@ -358,7 +358,7 @@ fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
       }
   }
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM boundary.folio_pending") == 0,
+    s.scalar(admin, "SELECT count(*) FROM boundary.shire_pending") == 0,
     "nothing pending",
   )
   io.println(
@@ -409,7 +409,7 @@ fn lost_at_commit(pool, admin: pog.Connection) -> Nil {
   )
   s.sql(
     admin,
-    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON boundary.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION boundary_commit_hooks.slow()",
+    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON boundary.shire_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION boundary_commit_hooks.slow()",
   )
   case first_try(app, app.step, "x") {
     Ok(Error(error.Uncertain)) -> Nil
@@ -422,7 +422,7 @@ fn lost_at_commit(pool, admin: pog.Connection) -> Nil {
   // The answer to a DROP that went through can be lost as well.
   s.sql_eventually(
     admin,
-    "DROP TRIGGER IF EXISTS slow ON boundary.folio_journal",
+    "DROP TRIGGER IF EXISTS slow ON boundary.shire_journal",
     20_000,
   )
   settle(app, "x")

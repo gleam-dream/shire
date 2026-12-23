@@ -1,13 +1,13 @@
 import alarm
-import folio/context
-import folio/internal/moment
-import folio/port
-import folio/runtime
-import folio/schedule.{Advance, Deliver, Frame, Submit}
-import folio/simulation
 import gleam/dict
 import gleam/option.{None, Some}
 import gleam/set
+import shire/context
+import shire/internal/moment
+import shire/port
+import shire/runtime
+import shire/schedule.{Advance, Deliver, Frame, Submit}
+import shire/simulation
 
 fn checked(
   definition: context.Definition(port.Memory(alarm.Clock)),

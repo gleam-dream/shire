@@ -81,17 +81,17 @@ pub type Child
 /// Another program: `child` of this module, with the database in its
 /// environment. Its sessions are named `child`.
 pub fn begin(module: String, database: String) -> Child {
-  child(module, "FOLIO_DATABASE", database)
+  child(module, "SHIRE_DATABASE", database)
 }
 
-@external(erlang, "folio_test_ffi", "child")
+@external(erlang, "shire_test_ffi", "child")
 fn child(module: String, name: String, value: String) -> Child
 
-@external(erlang, "folio_test_ffi", "kill")
+@external(erlang, "shire_test_ffi", "kill")
 pub fn kill(child: Child) -> Nil
 
 /// Whether it has not ended by itself, as one does whose store cannot be opened.
-@external(erlang, "folio_test_ffi", "running")
+@external(erlang, "shire_test_ffi", "running")
 pub fn running(child: Child) -> Bool
 
 /// Run a program until it is about to write each of these rows, by table and

@@ -9,13 +9,6 @@
 import adversity_support as s
 import check
 import delivery_isolation/sql
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Port, type Postgres}
-import folio/runtime
-import folio/telemetry
-import folio/workflow
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -27,6 +20,13 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Port, type Postgres}
+import shire/runtime
+import shire/telemetry
+import shire/workflow
 
 // More than one page of 16, so healthy work sits inside and beyond the
 // page that holds the poison.
@@ -121,7 +121,7 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
   })
   s.sql(
     admin,
-    "UPDATE iso_raise.folio_pending SET due=due-1000 WHERE machine='bump'",
+    "UPDATE iso_raise.shire_pending SET due=due-1000 WHERE machine='bump'",
   )
   let fine = keys("h")
   list.each(fine, fn(k) {
@@ -131,11 +131,11 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
   // on, one its key function raises on.
   s.sql(
     admin,
-    "UPDATE iso_raise.folio_pending SET command='decoder-raises' WHERE command='poison-a'",
+    "UPDATE iso_raise.shire_pending SET command='decoder-raises' WHERE command='poison-a'",
   )
   s.sql(
     admin,
-    "UPDATE iso_raise.folio_pending SET command='key-raises' WHERE command='poison-b'",
+    "UPDATE iso_raise.shire_pending SET command='key-raises' WHERE command='poison-b'",
   )
   let bumped = fn(k) {
     case sql.bumps(admin, k) {
@@ -174,11 +174,11 @@ fn raising_callbacks(pool, admin: pog.Connection) -> Nil {
   // once, under its original work ID.
   s.sql(
     admin,
-    "UPDATE iso_raise.folio_pending SET command='poison-a' WHERE command='decoder-raises'",
+    "UPDATE iso_raise.shire_pending SET command='poison-a' WHERE command='decoder-raises'",
   )
   s.sql(
     admin,
-    "UPDATE iso_raise.folio_pending SET command='poison-b' WHERE command='key-raises'",
+    "UPDATE iso_raise.shire_pending SET command='poison-b' WHERE command='key-raises'",
   )
   list.each(quarantined, fn(q) {
     let assert Ok(Nil) = runtime.resume(db, q.id)
@@ -291,7 +291,7 @@ fn source(pool, admin: pog.Connection) {
     runtime.submit(db, "fail", kick, "fail")
   s.sql(
     admin,
-    "UPDATE iso_source.folio_pending SET due=due-1000 WHERE machine='out'",
+    "UPDATE iso_source.shire_pending SET due=due-1000 WHERE machine='out'",
   )
   list.each(keys("h"), fn(k) {
     let assert Ok(#(_, runtime.Accepted(Nil))) = runtime.submit(db, k, kick, k)
@@ -476,7 +476,7 @@ fn receiver_failures(pool, admin: pog.Connection) -> Nil {
   let calls = collect(ids, [])
   s.check(list.length(calls) == 4, "three counted calls and one after resume")
   let assert [id] = list.unique(calls)
-  s.check(id == "folio:iso_source:" <> work, "one stable ID")
+  s.check(id == "shire:iso_source:" <> work, "one stable ID")
   let assert Ok(Some(_)) = runtime.audit(dest_gone, id)
   io.println(
     "Receivers: a receiver asking to retry was called "

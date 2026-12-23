@@ -1,9 +1,9 @@
 //// Turns at the same time, for the PostgreSQL checks.
 
-import folio/error.{type Fault}
 import gleam/erlang/process
 import gleam/int
 import gleam/list
+import shire/error.{type Fault}
 
 /// Run every task in a process of its own, all from one signal, and return
 /// what each gave, in order.

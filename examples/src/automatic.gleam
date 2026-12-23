@@ -1,5 +1,4 @@
 import check
-import folio/runtime
 import gleam/erlang/process
 import gleam/io
 import gleam/option.{None, Some}
@@ -7,6 +6,7 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/runtime
 
 fn until(probe: fn() -> Bool, attempts: Int) {
   case probe(), attempts {

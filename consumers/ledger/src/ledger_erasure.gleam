@@ -1,11 +1,7 @@
-//// One person erased from the ledger's tables and Folio's, and every table of
+//// One person erased from the ledger's tables and Shire's, and every table of
 //// the database looked through for what is left. `run.sh` runs the steps
 //// `seed`, `erase` and `restored`, and takes a backup before the second.
 
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime.{Erasure}
-import folio/workflow
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -22,6 +18,10 @@ import ledger/policy
 import ledger/postgres
 import ledger/wire
 import pog
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime.{Erasure}
+import shire/workflow
 
 @external(erlang, "ledger_ffi", "env")
 fn env(name: String) -> String
@@ -39,9 +39,9 @@ pub fn main() -> Nil {
   let name = process.new_name("erasure_pool")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.database(env("LEDGER_DATABASE"))
-    |> pog.host(env("FOLIO_SOCKET"))
+    |> pog.host(env("SHIRE_SOCKET"))
     |> pog.port(5432)
     |> pog.pool_size(4)
     |> pog.start
@@ -93,17 +93,17 @@ fn seed(store: Store, app: App, db: pog.Connection) -> Nil {
   // The search finds the person in every table that a row of theirs is in.
   let assert [
     "ledger.accounts",
-    "ledger.folio_instances",
-    "ledger.folio_journal",
-    "ledger.folio_pending",
     "ledger.invoices",
     "ledger.payments",
+    "ledger.shire_instances",
+    "ledger.shire_journal",
+    "ledger.shire_pending",
   ] = named(db)
   io.println("seeded: six tables name the person")
 }
 
 /// What the application runs for a person: its own rows in a turn, then what
-/// Folio keeps. It is repeated until nothing waits.
+/// Shire keeps. It is repeated until nothing waits.
 fn forget_person(store: Store, app: App) -> runtime.Erasure {
   // Its ID is the entry in the list of erasures, not the person.
   let closed =
@@ -128,7 +128,7 @@ fn erase(store: Store, app: App, db: pog.Connection) -> Nil {
   // Two deadlines are not delivered yet, and the erasure says so.
   let assert Erasure(erased, [_, _], []) = forget_person(store, app)
   let assert True = erased > 8
-  let assert ["ledger.folio_pending"] = named(db)
+  let assert ["ledger.shire_pending"] = named(db)
   io.println(
     "first pass: " <> int.to_string(erased) <> " erased, two deadlines wait",
   )
@@ -157,7 +157,7 @@ fn erase(store: Store, app: App, db: pog.Connection) -> Nil {
   // its receipt names them: the next run of the list finds it.
   let assert Ok(#(_, runtime.Refused(policy.UnknownAccount))) =
     runtime.submit(store, "late", app.payment, wire.Pay(person, "now", "x", 1))
-  let assert ["ledger.folio_instances", "ledger.folio_journal"] = named(db)
+  let assert ["ledger.shire_instances", "ledger.shire_journal"] = named(db)
   let assert Erasure(1, [], []) = forget_person(store, app)
   clean(db)
 
@@ -239,7 +239,7 @@ fn clean(db: pog.Connection) -> Nil {
       db,
       "SELECT DISTINCT (SELECT string_agg(k, ' ' ORDER BY k) FROM jsonb_object_keys(to_jsonb(e)) k)
        || ' ' || (digest ~ '^[0-9a-f]{64}$')::text
-       FROM ledger.folio_erased e",
+       FROM ledger.shire_erased e",
     )
   Nil
 }

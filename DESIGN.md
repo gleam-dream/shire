@@ -1,6 +1,6 @@
-# What Folio guarantees, and how
+# What Shire guarantees, and how
 
-For the reader who must know exactly what Folio promises, where that stops, and
+For the reader who must know exactly what Shire promises, where that stops, and
 why. To write a context read [STORAGE.md](STORAGE.md); to run one read
 [OPERATIONS.md](OPERATIONS.md).
 
@@ -33,7 +33,7 @@ PostgreSQL:
   deadlines and the removal of the item it consumed commit in one transaction.
 - **A serial order.** The transaction is `SERIALIZABLE`. Everything the port
   loaded in it is covered, including absent rows and counts. If two turns have
-  no serial order, PostgreSQL aborts one and Folio runs it again on fresh
+  no serial order, PostgreSQL aborts one and Shire runs it again on fresh
   reads.
 - **One outcome for each message ID.** If the ID has a receipt with the same
   workflow, instance and command, the recorded outcome is returned. Nothing is
@@ -53,14 +53,14 @@ The memory store gives the same outcomes for turns one after another. It has no
 concurrency, no retries and no quarantine. Its outlets are served only in a
 [simulation](STORAGE.md#a-simulation).
 
-### What Folio cannot check
+### What Shire cannot check
 
-A workflow's functions and a port's queries are the application's, and Folio trusts
+A workflow's functions and a port's queries are the application's, and Shire trusts
 them. The types keep a `load` from `wrote` and `each`, and a turn on a
 [checked store](STORAGE.md#runtimechecked) finds a `load` that writes and a `save`
 that keeps another state. Neither proves that the SQL is right.
 
-- **Pure callbacks.** Folio runs `decide`, `evolve`, `react` and the codecs again
+- **Pure callbacks.** Shire runs `decide`, `evolve`, `react` and the codecs again
   on every retry and on replay. Do no I/O in them, read no clock and draw no
   random numbers. Use the command, the loaded facts and `now`. A checked store runs
   a rule twice and finds a difference between the two, and nothing else.
@@ -79,15 +79,15 @@ that keeps another state. Neither proves that the SQL is right.
 - **A copied database.** It has its original's identity until somebody
   [detaches it](OPERATIONS.md#a-copy-beside-the-original).
 
-The engine is in `folio/internal/*`. Gleam does not stop another package from
+The engine is in `shire/internal/*`. Gleam does not stop another package from
 importing it, but it is not part of the contract.
 
 ## A turn, step by step
 
-The code is in [`internal/postgres.gleam`](src/folio/internal/postgres.gleam)
-and [`internal/sql.gleam`](src/folio/internal/sql.gleam). Statements with a
+The code is in [`internal/postgres.gleam`](src/shire/internal/postgres.gleam)
+and [`internal/sql.gleam`](src/shire/internal/sql.gleam). Statements with a
 fixed text are files in
-[`internal/queries/sql`](src/folio/internal/queries/sql), from which Squirrel
+[`internal/queries/sql`](src/shire/internal/queries/sql), from which Squirrel
 generates the functions. The memory store runs the same rules over a value,
 without steps 1 and 2.
 
@@ -135,7 +135,7 @@ tables where it reads whole pages
 
 ## Where errors are caught
 
-The type is [`folio/error.Fault`](src/folio/error.gleam). Unless the last column
+The type is [`shire/error.Fault`](src/shire/error.gleam). Unless the last column
 says otherwise, nothing is recorded and the ID stays unused.
 
 | Where | What | Result |
@@ -143,8 +143,8 @@ says otherwise, nothing is recorded and the ID stays unused.
 | Compiler | A workflow with no port, or with a port of another backend, command, state, facts or change. A definition opened on the wrong store. A wrong command, key or answer type. A receiver that answers with a `Fault`. A `load` or `runtime.read` that uses `wrote` or `each`, and a transaction opened on a port's handle. | Does not compile. `scripts/rejections` checks invalid programs, each for its message. |
 | `context.build` | A bad or duplicate name, an address with no workflow, a workflow for an address of another builder, an empty context | A `Problem`, and no definition |
 | `runtime.open`, or the first call of a store from `runtime.unopened` | The schema is missing or does not match | `SchemaChanged`; without a connection, `Busy` |
-| `runtime.open` | The pool started before the application `folio`, or another module took its [integer types](STORAGE.md#integers) | `Internal(reason)`, which says what to do |
-| Every call of a store | A release or another Folio engine was applied | `SchemaChanged` |
+| `runtime.open` | The pool started before the application `shire`, or another module took its [integer types](STORAGE.md#integers) | `Internal(reason)`, which says what to do |
+| Every call of a store | A release or another Shire engine was applied | `SchemaChanged` |
 | Input | An empty ID; an ID or key over 512 bytes; a NUL character anywhere in a command; a due time outside 0 to 2^63−1; a value that does not survive its codec | `Invalid` |
 | Input | An address, or an effect's target, of another definition | `Mismatch` |
 | Input | One deadline armed or cancelled twice in a turn | `DuplicateDeadline` |
@@ -190,7 +190,7 @@ need no action.
 ## Admission and retries
 
 Admission is local to a VM and comes before a connection is taken
-([`folio_admission.erl`](src/folio_admission.erl)). An instance runs one turn at
+([`shire_admission.erl`](src/shire_admission.erl)). An instance runs one turn at
 a time. A context on one pool starts with eight places and has between one and
 sixteen. It gets fewer only while more than a third of its attempts are lost to
 conflicts, and more while fewer are: one step for each twelve clean attempts,
@@ -258,23 +258,23 @@ Two kinds of call have another rule:
   and the worker's attempts if a worker delivers. It ends a little before
   the delivery does, so that its answer still arrives.
 
-pog has no limit for the wait for a connection. Folio takes one from the pool of
-`pgo` itself ([`folio_ffi.erl`](src/folio_ffi.erl)), so `gleam.toml` holds both
+pog has no limit for the wait for a connection. Shire takes one from the pool of
+`pgo` itself ([`shire_ffi.erl`](src/shire_ffi.erl)), so `gleam.toml` holds both
 to the versions whose pool and connection it knows, and
 `test/driver_check.gleam` fails if they look different.
 
-## Folio's tables
+## Shire's tables
 
 | Table | Holds |
 | --- | --- |
-| `folio_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. Of a turn over a [link](#links) also the digest of the message at its sender. |
-| `folio_instances` | One row for each instance: the receipt of its latest turn. A turn writes it first, so two turns of one instance conflict. |
-| `folio_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also who asked, the digest of what they asked, and the item that carried the reply. |
-| `folio_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
-| `folio_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
-| `folio_links` | One row for each outlet that a [link](#links) has served: its address, and whether an answer comes back. One row for each subscriber of an event: its name, the addresses that its listener has had, since when, and when it ended. |
-| `folio_deployment` | One row: the identity in the IDs of work for an outlet and of events, and the name of a detached copy. |
-| `folio_formats` | The message formats of each workflow, and the revision they belong to. |
+| `shire_journal` | One receipt for each message ID or delivered item: instance, workflow, command, time, outcome and trace. Of a turn over a [link](#links) also the digest of the message at its sender. |
+| `shire_instances` | One row for each instance: the receipt of its latest turn. A turn writes it first, so two turns of one instance conflict. |
+| `shire_obligations` | One row for each turn that owed its answer, and the turn that settled it, with the answer or refusal. Also who asked, the digest of what they asked, and the item that carried the reply. |
+| `shire_pending` | Queued commands and deadlines, the worker's count of failures, the [line](#order) and place of a message that keeps an order, and how many turns [led to it](#chains). |
+| `shire_erased` | The digest of the ID of each [erased](#erasure) receipt, and when that was written. |
+| `shire_links` | One row for each outlet that a [link](#links) has served: its address, and whether an answer comes back. One row for each subscriber of an event: its name, the addresses that its listener has had, since when, and when it ended. |
+| `shire_deployment` | One row: the identity in the IDs of work for an outlet and of events, and the name of a detached copy. |
+| `shire_formats` | The message formats of each workflow, and the revision they belong to. |
 
 **The journal's key is a number and then the ID.** Every turn looks its ID up
 there and then adds a row. PostgreSQL tracks the lookup by index page, so with
@@ -285,38 +285,38 @@ and dearer.
 
 PostgreSQL generates the number (`shard`), so no row can stand under a wrong
 one, where a repeat of its message would not find it and would run again. A
-number from Folio would be cheaper, and nothing would check it. A lookup by ID
+number from Shire would be cheaper, and nothing would check it. A lookup by ID
 alone still answers right, but reads the whole table: [how to look one up by
 hand](OPERATIONS.md#one-receipt-by-hand).
 
 The check that a claim has its receipt is a trigger and not a foreign key. A key
 would also be checked for each receipt that an erasure deletes, which needs an
-index on `folio_instances (turn)`, and every turn would pay for it. On one
+index on `shire_instances (turn)`, and every turn would pay for it. On one
 machine a small turn took the same time either way, and with the key and its
 index wrote 795 bytes of WAL instead of 645. After 100,000 turns of one instance
 the table and its indexes held 4 to 5 MB instead of 25 kB.
 
 Two views hold no data. Their names say which engine and which release the
-schema is at: `folio_engine_1` and `folio_revision_<n>`.
-[`folio/migration`](src/folio/migration.gleam) writes the files that make them.
+schema is at: `shire_engine_1` and `shire_revision_<n>`.
+[`shire/migration`](src/shire/migration.gleam) writes the files that make them.
 
-`runtime.open` compares the catalog of Folio's own tables with what this version
+`runtime.open` compares the catalog of Shire's own tables with what this version
 expects: columns, types, defaults, collation, keys, indexes, the trigger,
 durability and row-level security. An extra index that is not unique is
 accepted. It does not see a `CHECK` constraint that somebody dropped, or a
 trigger that somebody added. It then compares each workflow's formats with
-`folio_formats`, and records them if the revision is new. It does not look at
+`shire_formats`, and records them if the revision is new. It does not look at
 the application's tables, or at pending work.
 `examples/src/catalog_checks.gleam` has a case for each difference.
 
 The schema may hold functions and operators of the application, such as a
-trigger's. Folio's own statements do not resolve to them.
+trigger's. Shire's own statements do not resolve to them.
 
 ## The release fence
 
 From the commit of a release that raises the revision, no turn of the old code
-may read or write. The release renames `folio_revision_<n>` in the transaction
-that changes the tables, and the first statement of every Folio transaction that
+may read or write. The release renames `shire_revision_<n>` in the transaction
+that changes the tables, and the first statement of every Shire transaction that
 touches a table selects from both views by the names its code was built for.
 Three properties of PostgreSQL do the work:
 
@@ -379,9 +379,9 @@ cancels it.
 
 ### The worker
 
-The worker ([`folio_poller.erl`](src/folio_poller.erl)) looks for up to 16 due
+The worker ([`shire_poller.erl`](src/shire_poller.erl)) looks for up to 16 due
 items at a time, oldest first, and delivers them side by side in a page
-([`page.gleam`](src/folio/internal/page.gleam)), one lane for each instance.
+([`page.gleam`](src/shire/internal/page.gleam)), one lane for each instance.
 Commands for an outlet have one lane for each instance that the other context of
 a [link](#links) would serve. For a receiver written by hand `runtime.connect` is
 given a function from the command to a name, and each name has a lane. A lane
@@ -470,7 +470,7 @@ and the place of a process that is gone are free again, and its instance has its
 next delivery only once it is gone. The event `Called` comes at the end of a call,
 so there is none for a delivery that was ended this way.
 
-**This holds for a worker's deliveries only.** Folio ends no process of a caller.
+**This holds for a worker's deliveries only.** Shire ends no process of a caller.
 In `submit` and `send_again` the application's code runs in the process that
 called, or is linked to it. If it dies, the caller dies, and its place and
 connection are free. If it does not return, the caller waits: its attempt has lost
@@ -554,7 +554,7 @@ at once.
 ### Telemetry
 
 Each call of a store that is `runtime.observed` sends one typed event
-(`folio/telemetry`) when it has given back its connection and its place. The
+(`shire/telemetry`) when it has given back its connection and its place. The
 call marks its stages on a stopwatch with one hand, so the parts of `Spent` are
 the whole call.
 
@@ -590,8 +590,8 @@ under way.
 
 ### Links
 
-A link (`folio/link`) takes the place of a receiver when the other side is a
-Folio context. In step 2 above it runs these turns, each in a transaction of
+A link (`shire/link`) takes the place of a receiver when the other side is a
+Shire context. In step 2 above it runs these turns, each in a transaction of
 its own:
 
 1. In the other context, submit the mapped command under the outlet's ID.
@@ -630,7 +630,7 @@ The receipt of a reply's turn keeps a digest too: of the request's digest and wh
 came of it. So a reply that is worded in another way today is still a repeat, and
 one that says something else is not. A reply that was owed carries the request's
 digest back, and the asker takes it only for the request that has it. The digest
-waits beside the asker's name in `folio_obligations`, so the turn that settles
+waits beside the asker's name in `shire_obligations`, so the turn that settles
 reads nothing more, and it goes with the request when that is erased. If one of
 two messages came without a link, both have only their commands, and those are
 compared.
@@ -704,7 +704,7 @@ one of the two is a repeat.
 
 **An erasure waits for the imports under way.** An import that had read a person and
 not yet queued the event would bring them back after the erasure looked. So an
-import takes a lock on `folio_links` before its snapshot, and an erasure
+import takes a lock on `shire_links` before its snapshot, and an erasure
 first takes one that waits for it. An import that begins later reads the
 application's tables after the person's rows went. A copying needs no such lock: it
 moves an item from one queue to others in one transaction, and `erase` finds
@@ -730,7 +730,7 @@ one writes the row and the other is held to it.
 ## Time
 
 No caller passes a time. An application sees each as a `Timestamp` of
-`gleam_time`, and each length as a `Duration`. Folio's tables and its traces
+`gleam_time`, and each length as a `Duration`. Shire's tables and its traces
 hold milliseconds since 1970.
 
 - **PostgreSQL** stamps a turn with the clock of the database server, in whole
@@ -771,15 +771,15 @@ Whatever replay answers, the ID still returns its recorded outcome, or
 ## Erasure
 
 `runtime.erase` deletes a receipt and writes the digest of its ID into
-`folio_erased`, in one statement. A turn, an audit and a link look in both tables
+`shire_erased`, in one statement. A turn, an audit and a link look in both tables
 in one statement, so a message is found whether its receipt was erased or not.
 
 The digests have a table of their own because every turn looks for one.
 PostgreSQL tracks that look by page, or by table while the table is small, so
 turns that have nothing to do with each other read the same place. In
-`folio_erased` no turn writes there. Among the receipts one would, and the others
+`shire_erased` no turn writes there. Among the receipts one would, and the others
 would run again. The erasure itself runs at `REPEATABLE READ`, where PostgreSQL
-does not track its reads: a serializable one reads all of `folio_obligations`,
+does not track its reads: a serializable one reads all of `shire_obligations`,
 and stopped both turns beside it.
 `test/erase_check.gleam` holds two turns still and reads `pg_locks`, with controls
 for both.
@@ -844,20 +844,20 @@ at `REPEATABLE READ`, and the message runs a second time.
 - A node that cannot reach a listener, or has old code for it, postpones items
   that another node could have delivered at once.
 - Every new revision interrupts service until the new nodes run.
-- `folio_journal` and `folio_instances` grow without bound, unless the
+- `shire_journal` and `shire_instances` grow without bound, unless the
   application erases by age and then forgets.
 - An erasure finds a person by the commands. It does not reach files, backups or
   other contexts ([OPERATIONS.md](OPERATIONS.md#retention-and-erasure)).
 - A wrong `save` is silent in production. `runtime.checked` is for tests.
 - Any caller can submit to an address that is meant for deadlines only, unless
   its command holds a value of an opaque type, as [README](README.md#the-rules)
-  shows. Folio does not say in a turn who sent the command.
+  shows. Shire does not say in a turn who sent the command.
 - An effect whose target belongs to another definition is found by the turn that
   produces it, not by `context.build`.
 - `codec.upgrade` expresses one step after `codec.initial`, and its new codec
   stays as it is. A new case in `codec.variants` or `codec.enum` has no such limit
   as long as the codec is not inside a `codec.upgrade`.
 - `SchemaChanged` does not say what differs. `runtime.compare` does, except
-  which of Folio's own tables was altered.
+  which of Shire's own tables was altered.
 - A simulation runs one turn at a time, so it finds no race and runs no SQL.
 - An event of a delivery does not say how often the item had failed before.

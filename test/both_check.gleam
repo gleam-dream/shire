@@ -6,20 +6,11 @@
 //// the ending, restart and discard of a subscription.
 ////
 //// `scripts/check` runs it: four rounds that are always the same, and four from a
-//// new seed. It prints the seeds, and `FOLIO_SEED=<seed>` runs that one again
+//// new seed. It prints the seeds, and `SHIRE_SEED=<seed>` runs that one again
 //// after the first four. The steps follow from the seed, and only whether a
 //// deadline is due yet depends on the clock.
 
 import feed.{type Feed, type Posts, Post}
-import folio/conformance.{type Side}
-import folio/error.{type Fault}
-import folio/event
-import folio/internal/engine.{type Ticket}
-import folio/internal/protocol as p
-import folio/internal/simulator.{draw, pick}
-import folio/link.{type Link}
-import folio/port.{type Memory, type Postgres}
-import folio/runtime.{type Store}
 import gleam/bool
 import gleam/dict
 import gleam/dynamic/decode as d
@@ -32,6 +23,15 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/conformance.{type Side}
+import shire/error.{type Fault}
+import shire/event
+import shire/internal/engine.{type Ticket}
+import shire/internal/protocol as p
+import shire/internal/simulator.{draw, pick}
+import shire/link.{type Link}
+import shire/port.{type Memory, type Postgres}
+import shire/runtime.{type Store}
 import steps
 
 /// These come to every outcome that `main` asks for.
@@ -39,7 +39,7 @@ const always = [1, 2, 3, 4]
 
 const length = 250
 
-@external(erlang, "folio_test_ffi", "env")
+@external(erlang, "shire_test_ffi", "env")
 fn env(name: String) -> String
 
 @external(erlang, "os", "system_time")
@@ -47,9 +47,9 @@ fn time() -> Int
 
 pub fn main() -> Nil {
   let seed =
-    int.parse(env("FOLIO_SEED"))
+    int.parse(env("SHIRE_SEED"))
     |> result.lazy_unwrap(fn() { time() % 1_000_000 })
-  io.println("postgres: both stores, FOLIO_SEED=" <> int.to_string(seed))
+  io.println("postgres: both stores, SHIRE_SEED=" <> int.to_string(seed))
   let pool = installed.connect("postgres", pog.pool_size(_, 4))
   installed.execute(pool, steps.numbers)
   installed.new(pool, "feed", 1, [feed.table])
@@ -128,7 +128,7 @@ fn run(pool: process.Name(pog.Message), seed: Int) -> List(String) {
         |> list.reverse
         |> list.map(fn(step) { "\n  " <> step.0 <> " -> " <> step.1 })
       panic as {
-        "FOLIO_SEED="
+        "SHIRE_SEED="
         <> int.to_string(seed)
         <> ": "
         <> why
@@ -142,11 +142,11 @@ fn run(pool: process.Name(pog.Message), seed: Int) -> List(String) {
 fn begin(pool: process.Name(pog.Message), random: Int) -> World {
   installed.execute(
     pool,
-    "TRUNCATE feed.posts, far.notes, feed.folio_links, "
+    "TRUNCATE feed.posts, far.notes, feed.shire_links, "
       <> string.join(
       list.flat_map(["feed", "far"], fn(context) {
         use table <- list.map(["pending", "journal", "instances", "obligations"])
-        context <> ".folio_" <> table
+        context <> ".shire_" <> table
       }),
       ", ",
     )
@@ -161,7 +161,7 @@ fn begin(pool: process.Name(pog.Message), random: Int) -> World {
   // The IDs of the events follow from it, and their order from the IDs.
   installed.execute(
     pool,
-    "UPDATE feed.folio_deployment SET id = '00000000-0000-4000-8000-000000000000'",
+    "UPDATE feed.shire_deployment SET id = '00000000-0000-4000-8000-000000000000'",
   )
   let store = {
     use store, link <- list.fold(links(our_feed, our_far), store)
@@ -427,7 +427,7 @@ fn pause(w: World) -> Stepped {
   let id = engine.work_id(ticket)
   installed.execute(
     w.pool,
-    "UPDATE feed.folio_pending SET paused = true, reason = 'by hand', failures = 3 WHERE id = '"
+    "UPDATE feed.shire_pending SET paused = true, reason = 'by hand', failures = 3 WHERE id = '"
       <> id
       <> "'",
   )

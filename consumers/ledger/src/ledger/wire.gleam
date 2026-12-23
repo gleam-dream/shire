@@ -3,7 +3,6 @@
 //// Each case is declared once; the encoders are exhaustive and the decoders
 //// are derived.
 
-import folio/codec.{type Codec}
 import ledger/policy.{
   type Account, type Invoice, type Refusal, type Stage, type Standing, Account,
   AccountExists, Cancelled, Current, DuplicatePayment, InvalidAmount,
@@ -11,6 +10,7 @@ import ledger/policy.{
   OverLimit, Overdue, Paid, PartiallyPaid, Reminded, Settled, Standing,
   UnknownAccount, UnknownInvoice,
 }
+import shire/codec.{type Codec}
 
 pub type CreditCommand {
   OpenAccount(account: String, limit: Int)

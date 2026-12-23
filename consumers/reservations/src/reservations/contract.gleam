@@ -6,7 +6,7 @@
 //// Every codec here is `codec.initial`: its text is kept in receipts and
 //// pending work, and only a wrapped codec can change without losing them.
 
-import folio/codec.{type Codec}
+import shire/codec.{type Codec}
 
 /// The largest number that a `bigint` column holds. Memory has no columns, so
 /// the rules of both contexts bound what they accept, and each refuses the same

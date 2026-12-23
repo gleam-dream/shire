@@ -4,10 +4,6 @@
 //// turn runs on a pool of one connection, so a fault that spoiled the
 //// connection would fail the next turn.
 
-import folio/codec
-import folio/error.{type Fault}
-import folio/port.{type Db, type Postgres, type Reading, type Writing}
-import folio/runtime.{Accepted, Refused}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -22,6 +18,10 @@ import pog
 import pog_lookalike
 import ported.{type AddPort, type Ported, Rules, plain}
 import read_check
+import shire/codec
+import shire/error.{type Fault}
+import shire/port.{type Db, type Postgres, type Reading, type Writing}
+import shire/runtime.{Accepted, Refused}
 import timing
 
 @external(erlang, "replay_test_ffi", "writer")
@@ -30,14 +30,14 @@ fn rules() -> ported.Rules
 @external(erlang, "replay_test_ffi", "use_writer")
 fn use_rules(rules: ported.Rules) -> Nil
 
-@external(erlang, "folio_test_ffi", "count")
+@external(erlang, "shire_test_ffi", "count")
 fn count(key: String) -> Int
 
 /// The driver reports each connection that ends to the log.
-@external(erlang, "folio_test_ffi", "quietly")
+@external(erlang, "shire_test_ffi", "quietly")
 fn quietly(work: fn() -> a) -> a
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 /// The pool the turns run on, and one to look with.
@@ -62,7 +62,7 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 pub fn run(
@@ -118,7 +118,7 @@ pub fn run(
   )
   let escaped = error.Port("the port ended the turn's transaction")
   ended(on, escaped, True)
-  // Where the session itself finds Folio's tables, only the guard on the
+  // Where the session itself finds Shire's tables, only the guard on the
   // receipt tells that the turn's transaction is over.
   let found =
     connect(fn(config) {
@@ -140,7 +140,7 @@ pub fn run(
   let assert Error(pog.PostgresqlError("25006", ..)) =
     ported.put("beside", 1)(pog.named_connection(reading.turn))
   // The first `open` of a revision records its formats.
-  execute(on.look, "TRUNCATE ported.folio_formats")
+  execute(on.look, "TRUNCATE ported.shire_formats")
   ended(reading, error.Storage("25006"), False)
   shared(reading)
   counted(reading)
@@ -189,9 +189,9 @@ fn under(
 fn release(on: Pools, from: Int, to: Int) -> Nil {
   execute(
     on.look,
-    "ALTER VIEW ported.folio_revision_"
+    "ALTER VIEW ported.shire_revision_"
       <> int.to_string(from)
-      <> " RENAME TO folio_revision_"
+      <> " RENAME TO shire_revision_"
       <> int.to_string(to),
   )
 }
@@ -199,7 +199,7 @@ fn release(on: Pools, from: Int, to: Int) -> Nil {
 fn clear(on: Pools) -> Nil {
   execute(
     on.look,
-    "TRUNCATE ported.tallies, ported.marks, ported.freezes, ported.notes, ported.folio_instances, ported.folio_pending, ported.folio_journal",
+    "TRUNCATE ported.tallies, ported.marks, ported.freezes, ported.notes, ported.shire_instances, ported.shire_pending, ported.shire_journal",
   )
 }
 
@@ -223,7 +223,7 @@ fn left(on: Pools) -> #(List(#(String, Int)), #(Int, Int, Int)) {
     |> pog.execute(on.look)
   let assert Ok(pog.Returned(_, [found])) =
     pog.query(
-      "SELECT (SELECT count(*) FROM ported.folio_journal),(SELECT count(*) FROM ported.folio_instances),(SELECT count(*) FROM ported.folio_pending)",
+      "SELECT (SELECT count(*) FROM ported.shire_journal),(SELECT count(*) FROM ported.shire_instances),(SELECT count(*) FROM ported.shire_pending)",
     )
     |> pog.returning(numbers)
     |> pog.execute(on.look)
@@ -1092,7 +1092,7 @@ fn own(error: Own) -> Nil {
 
 /// The error of the failed `let assert` that this raises, and the function that
 /// is on top of its stack.
-@external(erlang, "folio_test_ffi", "raised_in")
+@external(erlang, "shire_test_ffi", "raised_in")
 fn raised_in(work: fn() -> a) -> Result(#(String, String), Nil)
 
 /// The server ends the session under the port, which notices nothing. The query
@@ -1142,7 +1142,7 @@ fn crossed(
   let ordered = fn(db, order, write) {
     port.each(db, order, key: fn(id) { id }, query: write)
   }
-  // Folio's lock timeout is 750 ms, and the server looks after a second.
+  // Shire's lock timeout is 750 ms, and the server looks after a second.
   let usual = Pools(..on, turn: connect(pog.pool_size(_, 2)))
   let assert ["55P03", ..] = met(usual, "crossed", one_by_one, 4000)
   let sooner =
@@ -1311,7 +1311,7 @@ fn commands(on: Pools) -> Nil {
   let refused = error.Port("a statement that is not a query")
   let #(good, before) = open(on, ported.postgres())
   let untouched = session(on)
-  let assert #(_, ["idle", "0", "0", "folio_test", "0", ..]) = untouched
+  let assert #(_, ["idle", "0", "0", "shire_test", "0", ..]) = untouched
   use #(statement, fault) <- list.each([
     #("COMMIT", refused),
     #("ROLLBACK", refused),
@@ -1478,7 +1478,7 @@ fn spoiled(db: Db(access), commit: Bool) -> Nil {
 }
 
 /// On a session that writes by itself, what the port wrote after its
-/// transaction had ended stays, and Folio's receipt does not. On a read-only
+/// transaction had ended stays, and Shire's receipt does not. On a read-only
 /// one that write is refused too.
 fn ended(on: Pools, fault: Fault, escapes: Bool) -> Nil {
   use commit <- list.each([True, False])

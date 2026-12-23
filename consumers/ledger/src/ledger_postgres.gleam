@@ -1,4 +1,4 @@
-//// PostgreSQL entry point: `FOLIO_SOCKET=<dir> gleam run -m ledger_postgres`
+//// PostgreSQL entry point: `SHIRE_SOCKET=<dir> gleam run -m ledger_postgres`
 //// (see run.sh, which applies the migrations first). Opens, runs the scenario
 //// and compares its audits and its book with memory, then checks the credit
 //// limit under concurrency, and the duplicate-submission contract.
@@ -8,10 +8,6 @@
 //// hold the limit, and two ports that forget how break it. In `ledger` the
 //// same two do not.
 
-import folio/conformance
-import folio/error
-import folio/port.{type Db, type Postgres, type Reading}
-import folio/runtime
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -36,16 +32,20 @@ import ledger/wire.{
 }
 import ledger_postgres/sql as fixture
 import pog
+import shire/conformance
+import shire/error
+import shire/port.{type Db, type Postgres, type Reading}
+import shire/runtime
 
 @external(erlang, "ledger_ffi", "socket")
 fn socket() -> String
 
 fn connect(database: String) -> process.Name(pog.Message) {
-  let assert True = socket() != "" as "FOLIO_SOCKET is not set"
+  let assert True = socket() != "" as "SHIRE_SOCKET is not set"
   let name = process.new_name("ledger_pool")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.database(database)
     |> pog.host(socket())
     |> pog.port(5432)

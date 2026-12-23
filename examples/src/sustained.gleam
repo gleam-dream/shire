@@ -3,17 +3,14 @@
 //// poller, all at once. Between windows every load process has exited, so
 //// the reported VM memory and process count are what the library keeps.
 //// Run on a disposable cluster: `scripts/bench sustained`.
-//// FOLIO_WINDOWS sets the number of windows (default 6) and FOLIO_WINDOW_MS
+//// SHIRE_WINDOWS sets the number of windows (default 6) and SHIRE_WINDOW_MS
 //// their length (default 10 seconds). Submissions abandoned after twelve
-//// Busy answers are reported per caller; FOLIO_REQUIRE_SETTLED=1 requires
+//// Busy answers are reported per caller; SHIRE_REQUIRE_SETTLED=1 requires
 //// none. `scripts/check` runs one short window that way for its delivery
 //// evidence. Reconciliation runs after the windows, outside their timing.
 
 import bank
 import check
-import folio/error
-import folio/port
-import folio/runtime
 import gleam/dict
 import gleam/dynamic/decode
 import gleam/erlang/process
@@ -28,6 +25,9 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/error
+import shire/port
+import shire/runtime
 
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int
@@ -427,7 +427,7 @@ pub fn main() {
   let assert True =
     scalar(
       admin,
-      "SELECT count(*) FROM reminders.folio_journal WHERE machine='reminder'",
+      "SELECT count(*) FROM reminders.shire_journal WHERE machine='reminder'",
     )
     == distinct
   io.println(

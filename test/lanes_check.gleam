@@ -6,16 +6,6 @@
 //// It counts what is delivered and in which order, and never asks that
 //// something is quick enough.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/internal/meter
-import folio/internal/protocol
-import folio/internal/sql
-import folio/port.{type Postgres}
-import folio/runtime.{Accepted}
-import folio/telemetry
-import folio/workflow.{type Address}
 import gleam/bool
 import gleam/erlang/process.{type Name, type Pid, type Subject}
 import gleam/int
@@ -28,6 +18,16 @@ import gleam/time/timestamp
 import installed
 import owing_check.{insist, until}
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/internal/meter
+import shire/internal/protocol
+import shire/internal/sql
+import shire/port.{type Postgres}
+import shire/runtime.{Accepted}
+import shire/telemetry
+import shire/workflow.{type Address}
 
 type Pool =
   Name(pog.Message)
@@ -82,17 +82,17 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 /// How many turns of a context have a place, and how many wait for one.
-@external(erlang, "folio_test_ffi", "places")
+@external(erlang, "shire_test_ffi", "places")
 fn places(scope: #(pog.Connection, String)) -> #(Int, Int)
 
 fn world(database: String) -> World {
@@ -221,12 +221,12 @@ fn taken(w: World) -> Held {
 fn done(w: World) -> Int {
   installed.number(
     w.pool,
-    "SELECT count(*) FROM lanes.folio_journal WHERE machine = 'work'",
+    "SELECT count(*) FROM lanes.shire_journal WHERE machine = 'work'",
   )
 }
 
 fn waits(w: World) -> Int {
-  installed.number(w.pool, "SELECT count(*) FROM lanes.folio_pending")
+  installed.number(w.pool, "SELECT count(*) FROM lanes.shire_pending")
 }
 
 fn worker(store: Store, poll_ms: Int) -> runtime.Runner {
@@ -285,7 +285,7 @@ fn backlog(w: World) -> Nil {
   queued(w, "last", "x")
   installed.execute(
     w.pool,
-    "CREATE TABLE public.queued AS SELECT id, row_number() OVER (ORDER BY due, id) AS place FROM lanes.folio_pending",
+    "CREATE TABLE public.queued AS SELECT id, row_number() OVER (ORDER BY due, id) AS place FROM lanes.shire_pending",
   )
   let assert 221 = waits(w)
   let worker = worker(w.store, 60_000)
@@ -295,12 +295,12 @@ fn backlog(w: World) -> Nil {
   let assert 0 =
     installed.number(
       w.pool,
-      "SELECT count(*) FROM (SELECT place < lag(place) OVER (PARTITION BY owner ORDER BY recorded_at) AS early FROM lanes.folio_journal JOIN public.queued USING (id)) o WHERE early",
+      "SELECT count(*) FROM (SELECT place < lag(place) OVER (PARTITION BY owner ORDER BY recorded_at) AS early FROM lanes.shire_journal JOIN public.queued USING (id)) o WHERE early",
     )
   let assert 221 =
     installed.number(
       w.pool,
-      "SELECT count(*) FROM lanes.folio_journal JOIN public.queued USING (id)",
+      "SELECT count(*) FROM lanes.shire_journal JOIN public.queued USING (id)",
     )
   let assert Ok(Nil) = runtime.stop(worker)
   io.println(
@@ -411,7 +411,7 @@ fn put(w: World, instance: String, item: String, many: Int) -> Nil {
   }
   installed.execute(
     w.pool,
-    "INSERT INTO lanes.folio_pending (id, due, machine, command, depth)
+    "INSERT INTO lanes.shire_pending (id, due, machine, command, depth)
      SELECT 'work:' || gen_random_uuid(), (extract(epoch FROM clock_timestamp()) * 1000)::bigint, 'work', " <> text(
       instance,
     ) <> " || '.' || " <> text(item) <> ", 1 FROM generate_series(1, " <> int.to_string(
@@ -641,7 +641,7 @@ fn letters(w: World) -> Nil {
   let gone = fn() {
     installed.number(
       w.pool,
-      "SELECT count(*) FROM lanes.folio_journal WHERE machine = 'letters'",
+      "SELECT count(*) FROM lanes.shire_journal WHERE machine = 'letters'",
     )
   }
   queued(w, "held first", "alone")

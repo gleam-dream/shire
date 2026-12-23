@@ -4,9 +4,6 @@
 //// events say how each delivery ended.
 
 import alarm.{type Alarm}
-import folio/internal/moment
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -16,6 +13,9 @@ import gleam/otp/static_supervisor as supervisor
 import gleam/time/duration
 import installed
 import pog
+import shire/internal/moment
+import shire/runtime
+import shire/telemetry
 import timing
 
 // Submit both alarms, wait until their rings are due and deliver them, in

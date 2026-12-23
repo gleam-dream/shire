@@ -1,13 +1,6 @@
 //// A library lends books: the first example of the README. A member must
 //// exist, and a loan becomes late at its due time.
 
-import folio/codec
-import folio/context
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
-  type Step, type Writing,
-}
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/option.{type Option, None, Some}
 import gleam/order.{Eq, Gt, Lt}
@@ -15,6 +8,13 @@ import gleam/result
 import gleam/set.{type Set}
 import gleam/time/timestamp.{type Timestamp}
 import loans/sql
+import shire/codec
+import shire/context
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+  type Step, type Writing,
+}
+import shire/workflow.{type Address, Accept, Refuse}
 
 pub type Command {
   Lend(book: String, member: String, due: Timestamp)

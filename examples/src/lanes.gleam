@@ -5,12 +5,6 @@
 //// postponed, as every item is that finds the database busy.
 
 import check
-import folio/codec
-import folio/context
-import folio/port
-import folio/runtime
-import folio/telemetry
-import folio/workflow
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -25,6 +19,12 @@ import gleam/time/timestamp
 import installed
 import lanes/sql
 import pog
+import shire/codec
+import shire/context
+import shire/port
+import shire/runtime
+import shire/telemetry
+import shire/workflow
 
 const instances = 12
 

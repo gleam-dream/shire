@@ -3,13 +3,6 @@
 //// constraints, or what its `named` says, with a refusal for each, which says
 //// how many seats the turn had loaded.
 
-import folio/codec
-import folio/context
-import folio/port.{
-  type Db, type Memory, type Port, type Postgres, type Reading, type Writing,
-}
-import folio/runtime
-import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/int
@@ -18,6 +11,13 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import pog
+import shire/codec
+import shire/context
+import shire/port.{
+  type Db, type Memory, type Port, type Postgres, type Reading, type Writing,
+}
+import shire/runtime
+import shire/workflow.{type Address}
 
 /// A room and a seat. A seat whose name starts with "later" is owed, and one
 /// with "ghost" breaks a deferred constraint.
@@ -188,7 +188,7 @@ pub fn emptied() -> List(String) {
       "('" <> room.0 <> "'," <> int.to_string(room.1) <> ")"
     })
   [
-    "TRUNCATE hotel.house, hotel.rooms, hotel.seats, hotel.folio_instances, hotel.folio_pending, hotel.folio_journal",
+    "TRUNCATE hotel.house, hotel.rooms, hotel.seats, hotel.shire_instances, hotel.shire_pending, hotel.shire_journal",
     "INSERT INTO hotel.house VALUES (true)",
     "INSERT INTO hotel.rooms (id, places) VALUES " <> string.join(rooms, ","),
   ]

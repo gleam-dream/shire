@@ -9,8 +9,6 @@
 ////     close <id> <ms> close a case, which settles what was owed
 ////     hold <office | told | none>   stop where a turn there has saved
 
-import folio/error
-import folio/runtime
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -20,6 +18,8 @@ import gleam/time/duration
 import hosts/console.{held}
 import hosts/database.{env}
 import hosts/linked
+import shire/error
+import shire/runtime
 
 pub fn main() -> Nil {
   let lines = console.lines()

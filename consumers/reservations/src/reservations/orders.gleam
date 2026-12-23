@@ -10,15 +10,6 @@
 //// deletes an order in which nothing moves any more, and has inventory remove
 //// its holds.
 
-import folio/codec.{type Codec}
-import folio/context
-import folio/error.{type Fault}
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Step,
-  type Writing,
-}
-import folio/runtime.{type Store}
-import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/list
 import gleam/option.{type Option, None, Some}
@@ -27,6 +18,15 @@ import gleam/string
 import gleam/time/timestamp.{type Timestamp}
 import reservations/contract.{type HoldCommand, most}
 import reservations/orders/sql
+import shire/codec.{type Codec}
+import shire/context
+import shire/error.{type Fault}
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Step,
+  type Writing,
+}
+import shire/runtime.{type Store}
+import shire/workflow.{type Address}
 
 pub type OrderStatus {
   Pending

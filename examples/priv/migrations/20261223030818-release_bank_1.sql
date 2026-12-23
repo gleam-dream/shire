@@ -3,7 +3,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "bank".folio_revision_0 RENAME TO folio_revision_1;
+ALTER VIEW "bank".shire_revision_0 RENAME TO shire_revision_1;
 -- Add this release's changes below.
 CREATE TABLE bank.accounts (
   id text PRIMARY KEY,
@@ -18,7 +18,7 @@ SET TRANSACTION ISOLATION LEVEL READ COMMITTED;
 SET LOCAL lock_timeout = '2s';
 SET LOCAL statement_timeout = '4s';
 SET LOCAL idle_in_transaction_session_timeout = '4s';
-ALTER VIEW "bank".folio_revision_1 RENAME TO folio_revision_0;
+ALTER VIEW "bank".shire_revision_1 RENAME TO shire_revision_0;
 -- Undo them below.
 DROP TABLE bank.aliases, bank.accounts;
 --- migration:end

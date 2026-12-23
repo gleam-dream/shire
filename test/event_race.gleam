@@ -3,8 +3,6 @@
 //// and deliver, and are killed again and again. `judge` then reads what became
 //// of every order.
 
-import folio/event
-import folio/runtime
 import gleam/bool
 import gleam/erlang/process
 import gleam/int
@@ -15,15 +13,17 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import shire/event
+import shire/runtime
 import shop.{Order}
 
-@external(erlang, "folio_test_ffi", "env")
+@external(erlang, "shire_test_ffi", "env")
 fn env(name: String) -> String
 
-@external(erlang, "folio_test_ffi", "exists")
+@external(erlang, "shire_test_ffi", "exists")
 fn exists(path: String) -> Bool
 
-@external(erlang, "folio_test_ffi", "os_pid")
+@external(erlang, "shire_test_ffi", "os_pid")
 fn os_pid() -> String
 
 const all = ["billing", "shipping", "loyalty"]
@@ -34,7 +34,7 @@ fn connect(role: String) -> process.Name(pog.Message) {
   let name = process.new_name("race")
   let assert Ok(actor.Started(_, _)) =
     pog.default_config(name)
-    |> pog.host(env("FOLIO_SOCKET"))
+    |> pog.host(env("SHIRE_SOCKET"))
     |> pog.user("race_" <> role)
     |> pog.database("race")
     |> pog.port(5432)
@@ -61,7 +61,7 @@ pub fn setup() -> Nil {
       // Who copied which order, and for whom.
       "CREATE TABLE race.copied (id text PRIMARY KEY, by text, at timestamptz)",
       "CREATE FUNCTION race.note() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN INSERT INTO race.copied VALUES (NEW.id, current_user, clock_timestamp()); RETURN NULL; END $$",
-      "CREATE TRIGGER note AFTER INSERT ON shop.folio_journal FOR EACH ROW WHEN (NEW.machine = 'order_placed') EXECUTE FUNCTION race.note()",
+      "CREATE TRIGGER note AFTER INSERT ON shop.shire_journal FOR EACH ROW WHEN (NEW.machine = 'order_placed') EXECUTE FUNCTION race.note()",
     ],
     installed.execute(pool, _),
   )
@@ -103,7 +103,7 @@ pub fn node() -> Nil {
 }
 
 fn place(store, selling: shop.Shop(_), role, placer, n) -> Nil {
-  use <- bool.guard(exists(env("FOLIO_SOCKET") <> "/enough"), Nil)
+  use <- bool.guard(exists(env("SHIRE_SOCKET") <> "/enough"), Nil)
   let id =
     string.join([role, os_pid(), int.to_string(placer), int.to_string(n)], "-")
   let _ = runtime.submit(store, id, selling.place, Order(id, 1))
@@ -121,7 +121,7 @@ fn wait(pool, left: Int) -> Nil {
   let pending =
     installed.number(
       pool,
-      "SELECT count(*) FROM shop.folio_pending WHERE NOT paused",
+      "SELECT count(*) FROM shop.shire_pending WHERE NOT paused",
     )
   use <- bool.guard(pending == 0, Nil)
   use <- bool.lazy_guard(left == 0, fn() {
@@ -138,7 +138,7 @@ pub fn judge() -> Nil {
   let count = fn(sql) { installed.number(pool, "SELECT count(*) " <> sql) }
   // The ID of an order's event is not in its row, so the text joins them.
   let joined =
-    "FROM shop.orders o JOIN shop.folio_journal j ON j.machine = 'order_placed' AND j.command = "
+    "FROM shop.orders o JOIN shop.shire_journal j ON j.machine = 'order_placed' AND j.command = "
     <> encoded
     <> " JOIN race.copied c ON c.id = j.id LEFT JOIN loyalty.heard h ON h.id = o.id "
   let after = joined <> "WHERE c.at > (SELECT min(at) FROM race.marks)"
@@ -159,14 +159,14 @@ pub fn judge() -> Nil {
     )
   }
   let doubled = count("FROM loyalty.heard WHERE times <> 1")
-  let paused = count("FROM shop.folio_pending WHERE paused")
+  let paused = count("FROM shop.shire_pending WHERE paused")
   let lost =
     orders
     - count(joined)
     + wrong
     + doubled
     + paused
-    + count("FROM shop.folio_pending")
+    + count("FROM shop.shire_pending")
   let said =
     [
       #("orders", orders),

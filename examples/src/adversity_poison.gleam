@@ -14,12 +14,6 @@
 import adversity_poison/sql
 import adversity_support as s
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Port, type Postgres}
-import folio/runtime
-import folio/workflow
 import gleam/int
 import gleam/io
 import gleam/list
@@ -29,8 +23,14 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Port, type Postgres}
+import shire/runtime
+import shire/workflow
 
-@external(erlang, "folio_ffi", "child_id")
+@external(erlang, "shire_ffi", "child_id")
 fn child_id(origin: String, parent: String, index: Int) -> String
 
 const good = 200
@@ -172,7 +172,7 @@ pub fn main() -> Nil {
   s.sql(admin, "INSERT INTO adv_poison.accounts VALUES ('sick','closing',0)")
   s.sql(
     admin,
-    "INSERT INTO adv_poison.folio_pending(id,due,machine,command,depth) VALUES ('work:poison-garbage',0,'credit','garbage',0),('work:poison-canon',0,'credit','aw.KzU',0)",
+    "INSERT INTO adv_poison.shire_pending(id,due,machine,command,depth) VALUES ('work:poison-garbage',0,'credit','garbage',0),('work:poison-canon',0,'credit','aw.KzU',0)",
   )
   let assert Ok(#(_, runtime.Accepted(Nil))) =
     runtime.submit(db, "relay-sick", app.relay, #("sick", 3))
@@ -183,7 +183,7 @@ pub fn main() -> Nil {
   let assert Error(error.Invalid("command of credit")) =
     runtime.submit(db, "negative", app.relay, #("neg", -5))
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM adv_poison.folio_pending") == 3,
+    s.scalar(admin, "SELECT count(*) FROM adv_poison.shire_pending") == 3,
     "the failed effect queued nothing",
   )
   let assert Ok(runner) = runtime.start(db, duration.milliseconds(5))
@@ -244,7 +244,7 @@ pub fn main() -> Nil {
   s.check(
     s.scalar(
       admin,
-      "SELECT count(*) FROM adv_poison.folio_journal WHERE machine='credit'",
+      "SELECT count(*) FROM adv_poison.shire_journal WHERE machine='credit'",
     )
       == good,
     "one delivery receipt per healthy relay",
@@ -272,11 +272,11 @@ pub fn main() -> Nil {
   // stops only its replay, and the receipt still deduplicates.
   s.sql(
     admin,
-    "UPDATE adv_poison.folio_journal SET result='bogus' WHERE id='input:relay-0'",
+    "UPDATE adv_poison.shire_journal SET result='bogus' WHERE id='input:relay-0'",
   )
   s.sql(
     admin,
-    "UPDATE adv_poison.folio_journal SET trace='{\"v\":1}'::json WHERE id='input:relay-1'",
+    "UPDATE adv_poison.shire_journal SET trace='{\"v\":1}'::json WHERE id='input:relay-1'",
   )
   let assert Error(error.Corrupt(_)) =
     runtime.submit(db, "relay-0", app.relay, #("k0", 1))
@@ -288,7 +288,7 @@ pub fn main() -> Nil {
   let assert Ok(runtime.Reproduced) = runtime.replay(db, "relay-2")
   let assert Ok([]) = runtime.ready(db, 10)
   s.check(
-    s.scalar(admin, "SELECT count(*) FROM adv_poison.folio_pending") == 2,
+    s.scalar(admin, "SELECT count(*) FROM adv_poison.shire_pending") == 2,
     "nothing new was queued by the poisoned receipts",
   )
   io.println(

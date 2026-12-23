@@ -2,12 +2,6 @@
 //// to open a case. The office owes the answer until the case is approved,
 //// cancelled or past its time, whichever turn comes first.
 
-import folio/codec
-import folio/context
-import folio/internal/moment
-import folio/link.{type Link}
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/workflow.{type Address, type Decision, type Outlet}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/list
@@ -16,6 +10,12 @@ import gleam/result
 import gleam/time/duration
 import gleam/time/timestamp.{type Timestamp}
 import pog
+import shire/codec
+import shire/context
+import shire/internal/moment
+import shire/link.{type Link}
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/workflow.{type Address, type Decision, type Outlet}
 
 pub type Command {
   Open(id: String, due: Int)

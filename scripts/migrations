@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the files that `folio/migration` writes through the real Cigogne, and a
+# Run the files that `shire/migration` writes through the real Cigogne, and a
 # project's queries through the real Squirrel, on a disposable cluster.
 # Usage: scripts/migrations   (`scripts/check` runs it)
 set -euo pipefail
@@ -8,7 +8,7 @@ root=$PWD
 source scripts/cluster
 disposable
 start_cluster
-export PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test PGDATABASE=postgres
+export PGHOST="$tmp" PGPORT=5432 PGUSER=shire_test PGDATABASE=postgres
 
 # An application with the packages the examples fetched, and no code.
 app="$tmp/loans"
@@ -23,7 +23,7 @@ fail() {
   echo "migrations: $*" >&2
   exit 1
 }
-step() { (cd "$app" && gleam run -m folio/migration -- "$@") > "$tmp/out" 2>&1; }
+step() { (cd "$app" && gleam run -m shire/migration -- "$@") > "$tmp/out" 2>&1; }
 cigogne() { (cd "$app" && gleam run -m cigogne "$@") > "$tmp/out" 2>&1; }
 does() { # does <command>: it succeeds
   "$@" || { cat "$tmp/out" >&2; fail "failed: $*"; }
@@ -60,11 +60,11 @@ waits_until() { # waits_until <condition>
 # the background. It reads the two names, claims, records, and commits only once
 # a migration waits for it.
 turn_in_flight() {
-  PGAPPNAME=turn sql -v name="folio_revision_$1" -v id="$2" > "$tmp/turn.log" 2>&1 <<'SQL' &
+  PGAPPNAME=turn sql -v name="shire_revision_$1" -v id="$2" > "$tmp/turn.log" 2>&1 <<'SQL' &
 BEGIN ISOLATION LEVEL SERIALIZABLE;
-SELECT engine, released FROM loans.folio_engine_1, loans.:name;
-INSERT INTO loans.folio_instances (owner, turn) VALUES ('o' || :'id', :'id');
-INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+SELECT engine, released FROM loans.shire_engine_1, loans.:name;
+INSERT INTO loans.shire_instances (owner, turn) VALUES ('o' || :'id', :'id');
+INSERT INTO loans.shire_journal (id, owner, machine, command, moment, result, detail, trace)
   VALUES (:'id', 'o', 'm', 'c', 0, 'ok', '', 'null');
 DO $$ BEGIN
   FOR i IN 1..400 LOOP
@@ -75,16 +75,16 @@ END $$;
 COMMIT;
 SQL
   turn=$!
-  waits_until "EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'turn' AND relation = 'loans.folio_revision_$1'::regclass)"
+  waits_until "EXISTS (SELECT FROM pg_locks JOIN pg_stat_activity USING (pid) WHERE application_name = 'turn' AND relation = 'loans.shire_revision_$1'::regclass)"
 }
 
-# Folio's tables and views in a schema, without the schema's name.
+# Shire's tables and views in a schema, without the schema's name.
 shape() {
   sql -v schema="$1" <<'SQL'
 WITH relation AS (
   SELECT c.oid, c.relname, c.relkind FROM pg_class c
   WHERE c.relnamespace = quote_ident(:'schema')::regnamespace
-    AND c.relname LIKE 'folio\_%' AND c.relkind IN ('r', 'v'))
+    AND c.relname LIKE 'shire\_%' AND c.relkind IN ('r', 'v'))
 SELECT replace(line, quote_ident(:'schema') || '.', '') FROM (
   SELECT concat_ws(' ', 'column', relname, row_number() OVER (PARTITION BY oid ORDER BY attnum),
     attname, format_type(atttypid, atttypmod), CASE WHEN attnotnull THEN 'not null' END,
@@ -108,7 +108,7 @@ snapshots() { sql -c "ALTER DATABASE $PGDATABASE SET default_transaction_isolati
 fresh first
 snapshots
 does step loans
-refuses "-folio_loans_1.sql already holds this step" step loans
+refuses "-shire_loans_1.sql already holds this step" step loans
 refuses "is not a context name" step Loans
 refuses "is not a revision" step loans 0
 [[ $(find "$files" -type f | wc -l) -eq 1 ]] || fail "a refused step left a file"
@@ -121,18 +121,18 @@ shape loans > "$tmp/again"
 same "the second installation" "$tmp/new" "$tmp/again"
 echo "First file: up, down and up on an empty database; a step is written once"
 
-kept="the schema holds Folio receipts, pending work or subscriptions"
-sql -c "INSERT INTO loans.folio_pending (id, due, machine, command, depth) VALUES ('p', 0, 'm', 'c', 0)"
+kept="the schema holds Shire receipts, pending work or subscriptions"
+sql -c "INSERT INTO loans.shire_pending (id, due, machine, command, depth) VALUES ('p', 0, 'm', 'c', 0)"
 refuses "$kept" cigogne down
-sql -c "DELETE FROM loans.folio_pending" -c "INSERT INTO loans.folio_links VALUES ('e', 's', '{c.a}', false, 0)"
+sql -c "DELETE FROM loans.shire_pending" -c "INSERT INTO loans.shire_links VALUES ('e', 's', '{c.a}', false, 0)"
 refuses "$kept" cigogne down
-sql -c "DELETE FROM loans.folio_links" -c "INSERT INTO loans.folio_erased VALUES ('d', now())"
+sql -c "DELETE FROM loans.shire_links" -c "INSERT INTO loans.shire_erased VALUES ('d', now())"
 refuses "$kept" cigogne down
-sql -c "DELETE FROM loans.folio_erased"
+sql -c "DELETE FROM loans.shire_erased"
 turn_in_flight 0 r
 refuses "$kept" cigogne down
 wait "$turn" || { cat "$tmp/turn.log" >&2; fail "the turn in flight failed"; }
-expect "1 1" "SELECT (SELECT count(*) FROM loans.folio_journal) || ' ' || (SELECT count(*) FROM loans.folio_instances)"
+expect "1 1" "SELECT (SELECT count(*) FROM loans.shire_journal) || ' ' || (SELECT count(*) FROM loans.shire_instances)"
 shape loans > "$tmp/again"
 same "the refused installation" "$tmp/new" "$tmp/again"
 echo "First file: its down refused pending work, a subscription, what is known of an erased receipt, and the receipt of a turn that was in flight"
@@ -145,7 +145,7 @@ touch "$files/20991231235959-notes.sql"
 does step loans
 does step loans 1
 found=$(cd "$files" && echo *)
-[[ "$found" == "20991231235959-notes.sql 21000101000000-folio_loans_1.sql 21000101000001-release_loans_1.sql" ]] ||
+[[ "$found" == "20991231235959-notes.sql 21000101000000-shire_loans_1.sql 21000101000001-release_loans_1.sql" ]] ||
   fail "a new file is not behind the others: $found"
 echo "Order: a new file is stamped later than every file in the folder"
 
@@ -160,7 +160,7 @@ refuses "SET TRANSACTION ISOLATION LEVEL must be called before any query" cigogn
 expect t "SELECT to_regclass('mine') IS NULL AND to_regnamespace('loans') IS NULL"
 does cigogne up
 does cigogne all
-expect t "SELECT to_regclass('mine') IS NOT NULL AND to_regclass('loans.folio_engine_1') IS NOT NULL"
+expect t "SELECT to_regclass('mine') IS NOT NULL AND to_regclass('loans.shire_engine_1') IS NOT NULL"
 echo "First file: refused whole behind a migration that fixed an unsafe snapshot, and applied after it"
 
 # --- Releases ---------------------------------------------------------------
@@ -169,7 +169,7 @@ snapshots
 does step loans
 does step loans 1
 does cigogne all
-expect "folio_engine_1,folio_revision_1" "SELECT string_agg(viewname, ',' ORDER BY viewname) FROM pg_views WHERE schemaname = 'loans'"
+expect "shire_engine_1,shire_revision_1" "SELECT string_agg(viewname, ',' ORDER BY viewname) FROM pg_views WHERE schemaname = 'loans'"
 does cigogne down
 shape loans > "$tmp/again"
 same "a release as written, and its down," "$tmp/new" "$tmp/again"
@@ -194,7 +194,7 @@ expect "id" "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 
 # A release that copies rows copies those of the turn it waited for.
 does step loans 2
 copying=$(ls "$files"/*-release_loans_2.sql)
-add "$copying" "CREATE TABLE loans.copied AS SELECT id FROM loans.folio_journal;" "DROP TABLE loans.copied;"
+add "$copying" "CREATE TABLE loans.copied AS SELECT id FROM loans.shire_journal;" "DROP TABLE loans.copied;"
 turn_in_flight 1 copied
 does cigogne up
 wait "$turn" || { cat "$tmp/turn.log" >&2; fail "the turn in flight failed"; }
@@ -206,9 +206,9 @@ add "$files"/*-release_loans_2.sql \
   "ALTER TABLE loans.members ADD COLUMN blocked boolean NOT NULL DEFAULT false;" \
   "ALTER TABLE loans.members DROP COLUMN blocked;"
 does cigogne up
-expect t "SELECT to_regclass('loans.folio_revision_2') IS NOT NULL AND to_regclass('loans.folio_revision_1') IS NULL"
+expect t "SELECT to_regclass('loans.shire_revision_2') IS NOT NULL AND to_regclass('loans.shire_revision_1') IS NULL"
 does cigogne down
-expect t "SELECT to_regclass('loans.folio_revision_1') IS NOT NULL AND to_regclass('loans.folio_revision_2') IS NULL"
+expect t "SELECT to_regclass('loans.shire_revision_1') IS NOT NULL AND to_regclass('loans.shire_revision_2') IS NULL"
 expect id "SELECT string_agg(attname, ',') FROM pg_attribute WHERE attrelid = 'loans.members'::regclass AND attnum > 0 AND NOT attisdropped"
 echo "Releases: up and down, as written, with tables of the application, and with a copy made behind a turn in flight"
 
@@ -217,8 +217,8 @@ PGAPPNAME=reader sql -c "BEGIN; SELECT count(*) FROM loans.members; SELECT pg_sl
 reader=$!
 waits_until "EXISTS (SELECT FROM pg_stat_activity WHERE application_name = 'reader' AND wait_event = 'PgSleep')"
 refuses "canceling statement due to lock timeout" cigogne up
-expect 0 "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname LIKE 'folio\_%'"
-sql -c "BEGIN; LOCK TABLE loans.folio_revision_1 IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK"
+expect 0 "SELECT count(*) FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname LIKE 'shire\_%'"
+sql -c "BEGIN; LOCK TABLE loans.shire_revision_1 IN ACCESS EXCLUSIVE MODE NOWAIT; ROLLBACK"
 expect 0 "SELECT count(*) FROM public._migrations WHERE name = 'release_loans_2'"
 expect 1 "SELECT count(pg_terminate_backend(pid)) FROM pg_stat_activity WHERE application_name = 'reader'"
 wait "$reader" || true
@@ -253,9 +253,9 @@ expect 1 "$noted"
 does cigogne down
 expect 0 "$noted"
 does cigogne up
-expect t "SELECT to_regclass('loans.folio_revision_2') IS NOT NULL"
+expect t "SELECT to_regclass('loans.shire_revision_2') IS NOT NULL"
 # An index that must not block writers is built outside a transaction.
-printf '%s\n' '--- migration:up disable_transaction' '-- folio:beside an index changes no answer' \
+printf '%s\n' '--- migration:up disable_transaction' '-- shire:beside an index changes no answer' \
   'CREATE INDEX CONCURRENTLY noted ON loans.members (note);' '--- migration:down' 'DROP INDEX loans.noted;' \
   '--- migration:end' > "$files/29990101000000-noted.sql"
 does step check
@@ -267,7 +267,7 @@ does step check
 mv "$files" "$tmp/kept"
 refuses "priv/migrations: no such file or directory" step check
 mkdir "$files"
-refuses "There is no file that creates Folio's tables" step check
+refuses "There is no file that creates Shire's tables" step check
 rmdir "$files"
 mv "$tmp/kept" "$files"
 printf '\377' > "$files/29990101000001-bytes.sql"
@@ -290,7 +290,7 @@ pub fn main() {
   let assert Ok(_) =
     pog.default_config(name)
     |> pog.host("$tmp")
-    |> pog.user("folio_test")
+    |> pog.user("shire_test")
     |> pog.database("releases")
     |> pog.start
   let assert Ok(pog.Returned(1, [sql.LoanRow("ana", 5, False)])) =
@@ -316,7 +316,7 @@ does cigogne all
 does cigogne down --count 4
 does cigogne all
 for name in order "$longest"; do
-  expect t "SELECT to_regclass('\"$name\".folio_revision_1') IS NOT NULL"
+  expect t "SELECT to_regclass('\"$name\".shire_revision_1') IS NOT NULL"
 done
 does cigogne down --count 2
 for name in order "$longest"; do
@@ -337,12 +337,12 @@ add "$files"/*-release_loans_1.sql \
   "CREATE TABLE loans.members (id text PRIMARY KEY, name text NOT NULL);" "DROP TABLE loans.members;"
 does cigogne all
 sql -c "INSERT INTO loans.members SELECT 'm' || i, 'name ' || i FROM generate_series(1, 4000000) AS i" \
-  -c "INSERT INTO loans.folio_journal (id, owner, machine, command, moment, result, detail, trace)
+  -c "INSERT INTO loans.shire_journal (id, owner, machine, command, moment, result, detail, trace)
     SELECT 'input:' || id, 'lend:' || id, 'lend', 'a', 0, 'ok', '', 'null'
     FROM (SELECT 'order-7' UNION ALL SELECT 'load' || i FROM generate_series(1, 1000000) AS i) AS sent (id)" \
-  -c "VACUUM ANALYZE loans.members, loans.folio_journal"
+  -c "VACUUM ANALYZE loans.members, loans.shire_journal"
 rows() { sql -c "SELECT count(*), sum(hashtextextended(concat_ws('|', id, name), 0)) FROM loans.$1"; }
-receipts() { sql -c "SELECT count(*), sum(hashtextextended(concat_ws('|', id, owner, machine, command, moment, result, detail, trace), 0)) FROM loans.folio_journal"; }
+receipts() { sql -c "SELECT count(*), sum(hashtextextended(concat_ws('|', id, owner, machine, command, moment, result, detail, trace), 0)) FROM loans.shire_journal"; }
 rows members > "$tmp/rows"
 receipts > "$tmp/receipts"
 [[ $(cat "$tmp/rows") == 4000000\|* && $(cat "$tmp/receipts") == 1000001\|* ]] || fail "the tables did not grow"
@@ -353,7 +353,7 @@ add "$files"/*-release_loans_2.sql "$readers
 $copy
 DROP TABLE loans.members;" ""
 refuses "canceling statement due to statement timeout" cigogne up
-expect t "SELECT to_regclass('loans.folio_revision_1') IS NOT NULL AND to_regclass('loans.readers') IS NULL"
+expect t "SELECT to_regclass('loans.shire_revision_1') IS NOT NULL AND to_regclass('loans.readers') IS NULL"
 rows members > "$tmp/again"
 same "a large table after the refused release" "$tmp/rows" "$tmp/again"
 rm "$files"/*-release_loans_2.sql
@@ -375,5 +375,5 @@ same "the receipts after two releases" "$tmp/receipts" "$tmp/again"
 sql -f scripts/one_receipt.sql > "$tmp/out"
 [[ $(cat "$tmp/out") == input:order-7\|lend\|ok\|* ]] || { cat "$tmp/out" >&2; fail "one receipt by its ID"; }
 { echo "EXPLAIN"; cat scripts/one_receipt.sql; } | sql > "$tmp/out"
-grep -q "Index Scan .*folio_journal_pkey" "$tmp/out" || { cat "$tmp/out" >&2; fail "one receipt without the key"; }
+grep -q "Index Scan .*shire_journal_pkey" "$tmp/out" || { cat "$tmp/out" >&2; fail "one receipt without the key"; }
 echo "Large tables: a release that copied four million rows went past its 4 seconds and changed nothing, the same copy between two files came through, and one receipt of a million was found by its key"

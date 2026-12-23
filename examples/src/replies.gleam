@@ -3,16 +3,16 @@
 //// `formats` changes them without it. `STORAGE.md` says how to change one.
 
 import check
-import folio/codec.{type Codec, Current, Previous}
-import folio/context
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime.{Accepted, Refused}
-import folio/workflow.{type Address}
 import gleam/erlang/process
 import gleam/io
 import pog
 import releases
+import shire/codec.{type Codec, Current, Previous}
+import shire/context
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime.{Accepted, Refused}
+import shire/workflow.{type Address}
 
 type App(a, r) {
   App(definition: context.Definition(Postgres), pay: Address(Int, a, r))

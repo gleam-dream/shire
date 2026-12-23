@@ -73,7 +73,7 @@ ORDER BY id
 /// so that those two message IDs are on different pages of its index. The key is
 /// a number from 0 to 255 that follows from the ID, and then the ID. Of $2 IDs
 /// before, between and after the two, these are the ones with a number of
-/// theirs. Folio stores the ID of a submission behind the prefix 'input:'.
+/// theirs. Shire stores the ID of a submission behind the prefix 'input:'.
 ///
 /// > 🐿️ This function was generated automatically using v4.7.0 of
 /// > the [squirrel package](https://github.com/giacomocavalieri/squirrel).
@@ -89,8 +89,8 @@ pub fn spread_journal(
 -- so that those two message IDs are on different pages of its index. The key is
 -- a number from 0 to 255 that follows from the ID, and then the ID. Of $2 IDs
 -- before, between and after the two, these are the ones with a number of
--- theirs. Folio stores the ID of a submission behind the prefix 'input:'.
-INSERT INTO ledger.folio_journal
+-- theirs. Shire stores the ID of a submission behind the prefix 'input:'.
+INSERT INTO ledger.shire_journal
   (id, owner, machine, command, moment, result, detail, trace)
 SELECT made.id, '', '', '', 0, 'ok', '', 'null'
 FROM (

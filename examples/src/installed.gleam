@@ -2,7 +2,7 @@
 ////
 //// Every example module runs in a database of its own: `example <module>` in
 //// `scripts/cluster` copies a template that holds what `priv/migrations`
-//// makes, and names the copy in FOLIO_DATABASE, which only `check` reads. So
+//// makes, and names the copy in SHIRE_DATABASE, which only `check` reads. So
 //// a module starts with every context's tables, all of them empty, and needs
 //// no schema name of its own.
 ////
@@ -11,8 +11,8 @@
 //// 1. In `examples/`, write the two migrations of each context, then add its
 ////    tables under the marked lines of the second, and their `DROP`:
 ////
-////        gleam run -m folio/migration -- <context>
-////        gleam run -m folio/migration -- <context> 1
+////        gleam run -m shire/migration -- <context>
+////        gleam run -m shire/migration -- <context> 1
 ////
 //// 2. Write each query as `src/<module>/sql/<query>.sql`, naming the schema,
 ////    and generate `src/<module>/sql.gleam` from the root with
@@ -35,12 +35,12 @@
 ////    that needs its data, uses `again <module>`, and `pg_dump` finds the data
 ////    in the database `<module>`.
 
-import folio/context
-import folio/port
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import pog
+import shire/context
+import shire/port
+import shire/runtime
+import shire/telemetry
 
 /// Open a definition whose tables the migrations made.
 pub fn open(
@@ -51,7 +51,7 @@ pub fn open(
   store
 }
 
-/// Empty every table of a context, Folio's and its own, so that a scenario
+/// Empty every table of a context, Shire's and its own, so that a scenario
 /// starts as a new installation does. Call it before opening the store.
 pub fn emptied(pool: process.Name(pog.Message), context: String) -> Nil {
   let assert Ok(_) =
@@ -74,7 +74,7 @@ pub fn emptied(pool: process.Name(pog.Message), context: String) -> Nil {
 /// each turn looks a row up there and adds one.
 pub fn spread(pool: process.Name(pog.Message), context: String) -> Nil {
   let assert Ok(_) =
-    pog.query("INSERT INTO " <> context <> ".folio_journal
+    pog.query("INSERT INTO " <> context <> ".shire_journal
         (id, owner, machine, command, moment, result, detail, trace)
       SELECT 'input:m' || n, '', '', '', 0, 'ok', '', 'null'
       FROM generate_series(1, 100000) AS n")

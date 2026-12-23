@@ -1,12 +1,5 @@
 //// What a store tells its observer, on PostgreSQL, run by `postgres_check`.
 
-import folio/codec
-import folio/context
-import folio/error.{Rejected, RetryLater}
-import folio/port.{type Port, type Postgres}
-import folio/runtime.{type Store}
-import folio/telemetry.{type Event, Called, Failed}
-import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
 import gleam/erlang/process.{type Subject}
 import gleam/int
@@ -19,11 +12,18 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import shire/codec
+import shire/context
+import shire/error.{Rejected, RetryLater}
+import shire/port.{type Port, type Postgres}
+import shire/runtime.{type Store}
+import shire/telemetry.{type Event, Called, Failed}
+import shire/workflow.{type Address}
 
-@external(erlang, "folio_poller", "protect")
+@external(erlang, "shire_poller", "protect")
 fn protect(work: fn() -> a) -> Result(a, Nil)
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 /// It is in every place whose content no event may carry.
@@ -250,7 +250,7 @@ fn private(
       || string.contains(text, "geheim")
       as text
   })
-  installed.execute(pool, "DELETE FROM told.folio_pending")
+  installed.execute(pool, "DELETE FROM told.shire_pending")
   io.println(
     "postgres: "
     <> int.to_string(list.length(all))

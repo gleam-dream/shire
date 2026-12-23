@@ -1,20 +1,20 @@
-//// `folio/simulation` over one context, whose value is the world, and over the
+//// `shire/simulation` over one context, whose value is the world, and over the
 //// two of `pair` with their links. `link_check` runs those on PostgreSQL.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/internal/moment
-import folio/port
-import folio/runtime
-import folio/schedule.{Advance, Deliver, Frame, Settle, Submit}
-import folio/simulation
-import folio/workflow
 import gleam/int
 import gleam/list
 import gleam/time/duration
 import gleam/time/timestamp
 import pair
+import shire/codec
+import shire/context
+import shire/error
+import shire/internal/moment
+import shire/port
+import shire/runtime
+import shire/schedule.{Advance, Deliver, Frame, Settle, Submit}
+import shire/simulation
+import shire/workflow
 
 /// A counter whose command says how often it runs again, two units apart.
 /// Below zero it runs for ever, and ten raises.

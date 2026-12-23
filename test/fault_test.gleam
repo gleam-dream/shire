@@ -1,16 +1,16 @@
 //// What a fault says to the caller, and what is kept of it as the reason of an
 //// item that waits.
 
-import folio/codec
-import folio/context
-import folio/error
-import folio/internal/meter
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/list
 import gleam/string
 import gleam/time/timestamp
+import shire/codec
+import shire/context
+import shire/error
+import shire/internal/meter
+import shire/port
+import shire/runtime
+import shire/workflow
 
 /// Text that cannot be read back if it is "bad".
 fn picky() {

@@ -5,18 +5,18 @@ memory_kb() -> erlang:memory(total) div 1024.
 processes() -> erlang:system_info(process_count).
 
 windows() ->
-    case string:to_integer(os:getenv("FOLIO_WINDOWS", "6")) of
+    case string:to_integer(os:getenv("SHIRE_WINDOWS", "6")) of
         {N, _} when is_integer(N), N > 0 -> N;
         _ -> 6
     end.
 
 window_ms() ->
-    case string:to_integer(os:getenv("FOLIO_WINDOW_MS", "10000")) of
+    case string:to_integer(os:getenv("SHIRE_WINDOW_MS", "10000")) of
         {N, _} when is_integer(N), N > 0 -> N;
         _ -> 10000
     end.
 
-require_settled() -> os:getenv("FOLIO_REQUIRE_SETTLED", "0") =:= "1".
+require_settled() -> os:getenv("SHIRE_REQUIRE_SETTLED", "0") =:= "1".
 
 %% Collect every process so memory reflects what is retained.
 collect() ->

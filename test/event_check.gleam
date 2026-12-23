@@ -2,18 +2,6 @@
 //// `scripts/check` runs it, and `scripts/planted` runs scenarios by name.
 
 import feed.{Post}
-import folio/codec
-import folio/conformance.{call}
-import folio/error
-import folio/event.{type Subscriber, Announced, Imported}
-import folio/internal/engine
-import folio/internal/moment
-import folio/internal/subscription
-import folio/port.{type Postgres}
-import folio/runtime.{
-  type Queued, Accepted, Erasure, Event, Queued, Subscriber, Unserved,
-}
-import folio/telemetry
 import gate.{gated, held}
 import gleam/bool
 import gleam/dict
@@ -29,6 +17,18 @@ import gleam/time/duration
 import installed
 import pog
 import reply_check.{allowed, cloned, refused}
+import shire/codec
+import shire/conformance.{call}
+import shire/error
+import shire/event.{type Subscriber, Announced, Imported}
+import shire/internal/engine
+import shire/internal/moment
+import shire/internal/subscription
+import shire/port.{type Postgres}
+import shire/runtime.{
+  type Queued, Accepted, Erasure, Event, Queued, Subscriber, Unserved,
+}
+import shire/telemetry
 import shop.{type Listener, type Shop, Order}
 
 type Pool =
@@ -96,10 +96,10 @@ pub fn main() -> Nil {
 }
 
 /// Each scenario has pools of its own, and the server only so many places.
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 fn world(admin: Pool, name: String, names: List(String)) -> World {
@@ -186,7 +186,7 @@ fn rows(pool: Pool, sql: String) -> List(#(String, Int)) {
 fn waits(w: World) -> List(#(String, Int)) {
   rows(
     w.pool,
-    "SELECT machine, count(*) FROM shop.folio_pending GROUP BY machine ORDER BY 1",
+    "SELECT machine, count(*) FROM shop.shire_pending GROUP BY machine ORDER BY 1",
   )
 }
 
@@ -251,7 +251,7 @@ fn fan(w: World) -> Nil {
 /// writes, so two of them never run into each other over it.
 fn untracked(w: World) -> Nil {
   let _ = process_with(w, ["billing"])
-  gated(w.pool, "shop.folio_pending", "order_placed")
+  gated(w.pool, "shop.shire_pending", "order_placed")
   let read = process.new_subject()
   held(w.pool, fn() { place(w, "a", 1) }, fn() {
     rows(
@@ -268,9 +268,9 @@ fn untracked(w: World) -> Nil {
   let assert True = list.any(relations, string.contains(_, "orders"))
   let assert [] =
     list.filter(relations, fn(name) {
-      string.contains(name, "folio_instances")
-      || string.contains(name, "folio_links")
-      || string.contains(name, "folio_pending")
+      string.contains(name, "shire_instances")
+      || string.contains(name, "shire_links")
+      || string.contains(name, "shire_pending")
     })
   io.println(
     "postgres: an announcing turn took no tracked read of the instances, the queue or the subscriptions",
@@ -303,7 +303,7 @@ fn cut(w: World) -> Nil {
   list.each(
     [
       "CREATE FUNCTION shop.cut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'cut' USING ERRCODE = '53100'; END $$",
-      "CREATE TRIGGER cut BEFORE INSERT ON shop.folio_pending FOR EACH ROW WHEN (NEW.machine = 'order_placed/shipping') EXECUTE FUNCTION shop.cut()",
+      "CREATE TRIGGER cut BEFORE INSERT ON shop.shire_pending FOR EACH ROW WHEN (NEW.machine = 'order_placed/shipping') EXECUTE FUNCTION shop.cut()",
     ],
     installed.execute(w.pool, _),
   )
@@ -311,7 +311,7 @@ fn cut(w: World) -> Nil {
   let assert [error.Storage("53100")] = work(s)
   let assert [#("order_placed", 1)] = waits(w)
   let assert [] = heard(w, "billing")
-  installed.execute(w.pool, "DROP TRIGGER cut ON shop.folio_pending")
+  installed.execute(w.pool, "DROP TRIGGER cut ON shop.shire_pending")
   let assert [] = work(s)
   let assert [#("a", 1)] = heard(w, "billing")
   let assert [#("a", 1)] = heard(w, "shipping")
@@ -325,7 +325,7 @@ fn cut(w: World) -> Nil {
 fn late(w: World) -> Nil {
   let old = process_with(w, ["billing"])
   place(w, "a", 1)
-  gated(w.pool, "shop.folio_pending", "order_placed/billing")
+  gated(w.pool, "shop.shire_pending", "order_placed/billing")
   let copying = {
     use <- held(w.pool, fn() {
       let assert Ok([ticket]) = runtime.ready(old, 10)
@@ -509,7 +509,7 @@ fn restarted(w: World) -> Nil {
   list.each(
     [
       "CREATE FUNCTION public.shut() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_advisory_xact_lock(78); RETURN OLD; END $$",
-      "CREATE TRIGGER shut BEFORE DELETE ON shop.folio_pending FOR EACH ROW WHEN (OLD.machine = 'order_placed/loyalty') EXECUTE FUNCTION public.shut()",
+      "CREATE TRIGGER shut BEFORE DELETE ON shop.shire_pending FOR EACH ROW WHEN (OLD.machine = 'order_placed/loyalty') EXECUTE FUNCTION public.shut()",
     ],
     installed.execute(w.pool, _),
   )
@@ -529,7 +529,7 @@ fn restarted(w: World) -> Nil {
       process.receive(begun, 500)
     })
   let assert Ok(past) = process.receive(done, 20_000)
-  installed.execute(w.pool, "DROP TRIGGER shut ON shop.folio_pending")
+  installed.execute(w.pool, "DROP TRIGGER shut ON shop.shire_pending")
   let assert [] = work(s)
   let assert 33 = list.length(heard(w, "loyalty"))
     as string.inspect(#(discarded, past, heard(w, "loyalty")))
@@ -672,13 +672,13 @@ fn moved(admin: Pool, w: World) -> Nil {
   let assert Ok(_) = runtime.deliver(old, ticket)
   installed.execute(
     w.pool,
-    "ALTER TABLE shop.folio_journal ADD CONSTRAINT shut CHECK (id NOT LIKE 'work:%') NOT VALID",
+    "ALTER TABLE shop.shire_journal ADD CONSTRAINT shut CHECK (id NOT LIKE 'work:%') NOT VALID",
   )
   let assert Ok([ticket]) = runtime.ready(old, 10)
   let assert Error(_) = runtime.deliver(old, ticket)
   installed.execute(
     w.pool,
-    "ALTER TABLE shop.folio_journal DROP CONSTRAINT shut",
+    "ALTER TABLE shop.shire_journal DROP CONSTRAINT shut",
   )
   let assert [] = work(new)
   let assert [#("a", 1), #("b", 1), #("d", 1)] = heard(w, "loyalty")
@@ -721,7 +721,7 @@ fn together(w: World) -> Nil {
       })
     }
     use _ <- list.each(list.repeat(Nil, 20))
-    installed.execute(w.pool, "DELETE FROM shop.folio_links")
+    installed.execute(w.pool, "DELETE FROM shop.shire_links")
     starts(first, "loyalty")
     starts(second.0, second.1)
     let assert Ok(one) = process.receive(done, 10_000)
@@ -830,7 +830,7 @@ fn unserved(w: World) -> Nil {
   // Linked, and its database does not let it in.
   installed.execute(
     pool_of(w, "loyalty"),
-    "ALTER VIEW loyalty.folio_engine_1 RENAME TO folio_engine_2",
+    "ALTER VIEW loyalty.shire_engine_1 RENAME TO shire_engine_2",
   )
   let linked = process_with_any(w, ["billing", "loyalty"])
   use <- supervised(linked)
@@ -844,7 +844,7 @@ fn unserved(w: World) -> Nil {
   let assert 0 = seen(linked, "loyalty").queued.paused
   installed.execute(
     pool_of(w, "loyalty"),
-    "ALTER VIEW loyalty.folio_engine_2 RENAME TO folio_engine_1",
+    "ALTER VIEW loyalty.shire_engine_2 RENAME TO shire_engine_1",
   )
   until("loyalty", fn() { list.length(heard(w, "loyalty")) == 3 })
   until("an empty queue", fn() { waits(w) == [] })
@@ -867,12 +867,12 @@ fn slow(admin: Pool, w: World) -> Nil {
   let assert [] = work(copying)
   installed.execute(
     pool_of(w, "billing"),
-    "TRUNCATE billing.heard, billing.folio_journal, billing.folio_instances",
+    "TRUNCATE billing.heard, billing.shire_journal, billing.shire_instances",
   )
   list.each(
     [
       "CREATE FUNCTION public.slow() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM pg_sleep(1); RETURN NEW; END $$",
-      "CREATE TRIGGER slow BEFORE INSERT ON loyalty.folio_journal FOR EACH ROW EXECUTE FUNCTION public.slow()",
+      "CREATE TRIGGER slow BEFORE INSERT ON loyalty.shire_journal FOR EACH ROW EXECUTE FUNCTION public.slow()",
     ],
     installed.execute(pool_of(w, "loyalty"), _),
   )
@@ -898,7 +898,7 @@ fn slow(admin: Pool, w: World) -> Nil {
       pool,
       "SELECT split_part(owner, ':', 2), moment FROM "
         <> schema
-        <> ".folio_journal WHERE starts_with(owner, '"
+        <> ".shire_journal WHERE starts_with(owner, '"
         <> workflow
         <> ":order')",
     )
@@ -927,7 +927,7 @@ fn slow(admin: Pool, w: World) -> Nil {
   // On a connection of its own: the slow turns may hold all of the pool's.
   installed.execute(
     installed.connect("slow_loyalty", pog.pool_size(_, 1)),
-    "DROP TRIGGER slow ON loyalty.folio_journal",
+    "DROP TRIGGER slow ON loyalty.shire_journal",
   )
   allowed(admin, "slow_shipping")
   until("an empty queue", fn() { waits(w) == [] })
@@ -942,7 +942,7 @@ fn slow(admin: Pool, w: World) -> Nil {
   Nil
 }
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 fn numbered(prefix: String, n: Int) -> List(String) {
@@ -955,9 +955,9 @@ fn away(w: World) -> Nil {
   let shut = fn(from, to) {
     installed.execute(
       pool_of(w, "loyalty"),
-      "ALTER VIEW loyalty.folio_revision_"
+      "ALTER VIEW loyalty.shire_revision_"
         <> from
-        <> " RENAME TO folio_revision_"
+        <> " RENAME TO shire_revision_"
         <> to,
     )
   }
@@ -1001,18 +1001,18 @@ fn about(workflow: String, command: String, _) -> Result(Bool, Nil) {
   }
 }
 
-/// In how many rows of the sender's Folio tables the customer still is.
+/// In how many rows of the sender's Shire tables the customer still is.
 fn traces(w: World) -> Int {
   let text = "rtrim(translate(encode('zoe', 'base64'), '+/', '-_'), '=')"
   installed.number(
     w.pool,
-    "SELECT (SELECT count(*) FROM shop.folio_journal WHERE command LIKE "
+    "SELECT (SELECT count(*) FROM shop.shire_journal WHERE command LIKE "
       <> text
       <> " || '%' OR owner LIKE '%zoe%' OR trace::text LIKE '%zoe%')
-        + (SELECT count(*) FROM shop.folio_pending WHERE command LIKE "
+        + (SELECT count(*) FROM shop.shire_pending WHERE command LIKE "
       <> text
       <> " || '%')
-        + (SELECT count(*) FROM shop.folio_instances WHERE owner LIKE '%zoe%')",
+        + (SELECT count(*) FROM shop.shire_instances WHERE owner LIKE '%zoe%')",
   )
 }
 
@@ -1098,7 +1098,7 @@ fn imported(w: World) -> Nil {
     !process.is_alive(eraser)
     || installed.number(
       w.pool,
-      "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'shop.folio_links'::regclass",
+      "SELECT count(*) FROM pg_locks WHERE NOT granted AND relation = 'shop.shire_links'::regclass",
     )
     == 1
   })
@@ -1120,7 +1120,7 @@ fn copying(w: World) -> Nil {
   let s = process_with(w, ["billing", "loyalty"])
   place(w, "zoe-1", 1)
   installed.execute(w.pool, "DELETE FROM shop.orders")
-  gated(w.pool, "shop.folio_pending", "order_placed/loyalty")
+  gated(w.pool, "shop.shire_pending", "order_placed/loyalty")
   let erasing = {
     use <- held(w.pool, fn() {
       let assert Ok([ticket]) = runtime.ready(s, 10)
@@ -1147,11 +1147,11 @@ fn lost(w: World) -> Nil {
   let pool = pool_of(w, "loyalty")
   // The backup is from before `b`: its rows and receipts are gone.
   list.each(
-    ["heard WHERE id >= 'b'", "folio_instances", "folio_journal"],
+    ["heard WHERE id >= 'b'", "shire_instances", "shire_journal"],
     fn(part) {
       let and = case part {
         "heard" <> _ -> ""
-        "folio_instances" -> " WHERE owner >= 'hear:b'"
+        "shire_instances" -> " WHERE owner >= 'hear:b'"
         _ -> " WHERE owner >= 'hear:b'"
       }
       installed.execute(pool, "DELETE FROM loyalty." <> part <> and)
@@ -1161,7 +1161,7 @@ fn lost(w: World) -> Nil {
   let receipts =
     rows(
       w.pool,
-      "SELECT id, 0 FROM shop.folio_journal WHERE machine = 'order_placed/loyalty'",
+      "SELECT id, 0 FROM shop.shire_journal WHERE machine = 'order_placed/loyalty'",
     )
   let assert 3 = list.length(receipts)
   list.each(receipts, fn(row) {
@@ -1186,7 +1186,7 @@ fn replaced(w: World) -> Nil {
   let assert [] = work(s)
   installed.execute(
     w.pool,
-    "DELETE FROM shop.folio_links WHERE name = 'loyalty'",
+    "DELETE FROM shop.shire_links WHERE name = 'loyalty'",
   )
   place(w, "b", 1)
   supervised(s, fn() {
@@ -1234,7 +1234,7 @@ fn clone(admin: Pool, w: World) -> Nil {
   let own = fn(pool) {
     rows(
       pool,
-      "SELECT id, 0 FROM shop.folio_pending WHERE machine = 'order_placed' AND NOT paused ORDER BY due DESC LIMIT 1",
+      "SELECT id, 0 FROM shop.shire_pending WHERE machine = 'order_placed' AND NOT paused ORDER BY due DESC LIMIT 1",
     )
   }
   let assert True = own(pool) != own(w.pool)
@@ -1296,7 +1296,7 @@ fn checked(w: World) -> Nil {
   let of = fn(queue) {
     rows(
       w.pool,
-      "SELECT id, 0 FROM shop.folio_journal WHERE machine = '"
+      "SELECT id, 0 FROM shop.shire_journal WHERE machine = '"
         <> queue
         <> "' ORDER BY moment",
     )
@@ -1361,10 +1361,10 @@ fn granted(admin: Pool, w: World) -> Nil {
   list.each(
     [
       "GRANT USAGE ON SCHEMA shop TO seller",
-      "GRANT SELECT ON shop.folio_engine_1, shop.folio_revision_1, shop.folio_erased TO seller",
-      "GRANT SELECT, INSERT ON shop.folio_journal, shop.folio_deployment, shop.orders TO seller",
-      "GRANT SELECT, INSERT, UPDATE ON shop.folio_instances, shop.folio_formats, shop.folio_obligations TO seller",
-      "GRANT SELECT, INSERT, UPDATE, DELETE ON shop.folio_pending TO seller",
+      "GRANT SELECT ON shop.shire_engine_1, shop.shire_revision_1, shop.shire_erased TO seller",
+      "GRANT SELECT, INSERT ON shop.shire_journal, shop.shire_deployment, shop.orders TO seller",
+      "GRANT SELECT, INSERT, UPDATE ON shop.shire_instances, shop.shire_formats, shop.shire_obligations TO seller",
+      "GRANT SELECT, INSERT, UPDATE, DELETE ON shop.shire_pending TO seller",
     ],
     run,
   )
@@ -1388,9 +1388,9 @@ fn granted(admin: Pool, w: World) -> Nil {
   let assert True =
     runtime.deliver(seller, ticket) |> result.replace(Nil) == Error(denied)
   let assert True = link(seller) |> result.replace(Nil) == Error(denied)
-  run("GRANT SELECT ON shop.folio_links TO seller")
+  run("GRANT SELECT ON shop.shire_links TO seller")
   let assert True = link(seller) |> result.replace(Nil) == Error(denied)
-  run("GRANT INSERT ON shop.folio_links TO seller")
+  run("GRANT INSERT ON shop.shire_links TO seller")
   let assert Ok(s) = link(seller)
   let assert [] = work(s)
   let assert [#("a", 1)] = heard(w, "billing")
@@ -1408,7 +1408,7 @@ fn granted(admin: Pool, w: World) -> Nil {
   let assert True = event.unsubscribe(s, placed, "billing") == Error(denied)
   let link = shop.heard_by(w.selling, "billing", there)
   let assert True = event.retarget(s, link, to: other) == Error(denied)
-  run("GRANT UPDATE ON shop.folio_links TO operator")
+  run("GRANT UPDATE ON shop.shire_links TO operator")
   let operator = opened("operator")
   let assert Ok(Nil) = event.unsubscribe(operator, placed, "billing")
   let assert Error(error.Storage("42501")) = event.discard(s, placed, "billing")
@@ -1417,9 +1417,9 @@ fn granted(admin: Pool, w: World) -> Nil {
   let assert [Ok(Nil), Ok(Nil), Ok(Nil)] = changes(operator)
   // An erasure waits for imports by a lock that needs `UPDATE` too.
   run(
-    "GRANT DELETE ON shop.folio_journal, shop.folio_instances, shop.folio_obligations TO seller",
+    "GRANT DELETE ON shop.shire_journal, shop.shire_instances, shop.shire_obligations TO seller",
   )
-  run("GRANT INSERT ON shop.folio_erased TO seller")
+  run("GRANT INSERT ON shop.shire_erased TO seller")
   let assert True =
     runtime.erase(s, about) |> result.replace(Nil) == Error(denied)
   let assert Ok(Erasure(0, [], [])) = runtime.erase(operator, about)
@@ -1484,7 +1484,7 @@ fn paired(admin: Pool, _: World) -> Nil {
   let empty = fn() {
     installed.execute(
       pool,
-      "TRUNCATE feed.posts, feed.folio_pending, feed.folio_journal, feed.folio_instances CASCADE",
+      "TRUNCATE feed.posts, feed.shire_pending, feed.shire_journal, feed.shire_instances CASCADE",
     )
   }
   let compare = fn(steps) {
@@ -1511,7 +1511,7 @@ fn paired(admin: Pool, _: World) -> Nil {
           steps(theirs.post),
         ),
       )
-    #(ended, count("SELECT count(*) FROM feed.folio_pending"))
+    #(ended, count("SELECT count(*) FROM feed.shire_pending"))
   }
   let item = #("k", "text")
   let other = #("k", "another")

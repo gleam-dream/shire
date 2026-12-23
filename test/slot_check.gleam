@@ -3,11 +3,6 @@
 //// slot in an array of at most one. No text may stand for "no slot", also
 //// none that a turn does not produce today.
 
-import folio/error
-import folio/internal/meter
-import folio/internal/postgres as pg
-import folio/internal/protocol as p
-import folio/internal/sql
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -17,6 +12,11 @@ import gleam/result
 import gleam/string
 import installed
 import pog
+import shire/error
+import shire/internal/meter
+import shire/internal/postgres as pg
+import shire/internal/protocol as p
+import shire/internal/sql
 
 const schema = p.Schema("slots", [#("w", "")], 1)
 
@@ -31,7 +31,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
   // A store does this when it opens.
   installed.execute(
     name,
-    "INSERT INTO slots.folio_deployment VALUES (true, 'here')",
+    "INSERT INTO slots.shire_deployment VALUES (true, 'here')",
   )
   let pool = pog.named_connection(name)
   let call = fn() {
@@ -90,7 +90,7 @@ pub fn run(name: process.Name(pog.Message)) -> Nil {
 fn without_slot(name: process.Name(pog.Message)) -> Int {
   installed.number(
     name,
-    "SELECT count(*) FROM slots.folio_pending WHERE slot IS NULL",
+    "SELECT count(*) FROM slots.shire_pending WHERE slot IS NULL",
   )
 }
 

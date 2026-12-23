@@ -5,12 +5,6 @@
 //// PostgreSQL. Two decisions of orders that are wrong on purpose show that
 //// the rules can fail.
 
-import folio/runtime
-import folio/schedule.{
-  type Failure, type Run, Advance, Cut, Deliver, Settle, Submit,
-}
-import folio/simulation.{type Simulation}
-import folio/workflow
 import gleam/bool
 import gleam/dict.{type Dict}
 import gleam/int
@@ -29,6 +23,12 @@ import reservations/orders.{
   PlaceOrder,
 }
 import reservations/readback
+import shire/runtime
+import shire/schedule.{
+  type Failure, type Run, Advance, Cut, Deliver, Settle, Submit,
+}
+import shire/simulation.{type Simulation}
+import shire/workflow
 
 type Skus =
   Dict(String, Sku)

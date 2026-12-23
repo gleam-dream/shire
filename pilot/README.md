@@ -1,8 +1,8 @@
-# Folio pilot: case review desk
+# Shire pilot: case review desk
 
-A deployable command-line consumer of Folio's public API
-(`folio/context`, `folio/workflow`, `folio/port`, `folio/runtime`,
-`folio/codec`; there is no root `folio` module). It performs no external
+A deployable command-line consumer of Shire's public API
+(`shire/context`, `shire/workflow`, `shire/port`, `shire/runtime`,
+`shire/codec`; there is no root `shire` module). It performs no external
 actions: its only side effects are rows in its own PostgreSQL schema,
 `casedesk`, and Cigogne's record of applied migrations. No deployment of it
 is recorded in this repository.
@@ -15,7 +15,7 @@ for PostgreSQL, one for memory.
 
 `casedesk.cases` has one row per case: `case_id` (key), `status` (`open`,
 `escalated`, `resolved`), `revision` and `due_ms`. The files in
-[`priv/migrations`](priv/migrations) create it and Folio's own tables, and a
+[`priv/migrations`](priv/migrations) create it and Shire's own tables, and a
 shipment carries them. The queries are the files in
 [`src/pilot/sql`](src/pilot/sql); after changing one, or a migration, run
 `scripts/generate pilot` from the repository's root.
@@ -39,7 +39,7 @@ shipment carries them. The queries are the files in
   one.
 - Durations are 1 ms to 30 days. `submit` uses the database clock
   (`runtime.now`), which is also the delivery worker's clock.
-- A request id is a Folio message ID. Repeating it with the same command
+- A request id is a Shire message ID. Repeating it with the same command
   returns the original outcome; with another command it fails with
   `ReusedId`.
 
@@ -49,11 +49,11 @@ shipment carries them. The queries are the files in
 
 | Variable | Default | Notes |
 | --- | --- | --- |
-| `FOLIO_SOCKET` | unset | Unix socket directory; overrides `PGHOST` |
+| `SHIRE_SOCKET` | unset | Unix socket directory; overrides `PGHOST` |
 | `PGHOST` | `localhost` | A host not starting with `/` uses verified TLS |
 | `PGPORT` | `5432` | 1..65535 |
 | `PGDATABASE` | `postgres` | One installation per database |
-| `PGUSER` | `folio_test` | |
+| `PGUSER` | `shire_test` | |
 | `PGPASSWORD` | unset | Optional; never printed |
 | `PILOT_POOL_SIZE` | `8` | 1..100 |
 | `PILOT_POLL_MS` | `200` | Delivery worker idle poll, 1..60000 |
@@ -78,17 +78,17 @@ the first `migrate`, the owner grants it:
 
 ```sql
 GRANT USAGE ON SCHEMA casedesk TO desk_app;
-GRANT SELECT ON casedesk.folio_engine_1, casedesk.folio_revision_1, casedesk.folio_erased TO desk_app;
-GRANT SELECT, INSERT ON casedesk.folio_journal, casedesk.folio_deployment, casedesk.folio_links TO desk_app;
-GRANT SELECT, INSERT, UPDATE ON casedesk.folio_instances, casedesk.folio_formats, casedesk.folio_obligations TO desk_app;
-GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.folio_pending TO desk_app;
+GRANT SELECT ON casedesk.shire_engine_1, casedesk.shire_revision_1, casedesk.shire_erased TO desk_app;
+GRANT SELECT, INSERT ON casedesk.shire_journal, casedesk.shire_deployment, casedesk.shire_links TO desk_app;
+GRANT SELECT, INSERT, UPDATE ON casedesk.shire_instances, casedesk.shire_formats, casedesk.shire_obligations TO desk_app;
+GRANT SELECT, INSERT, UPDATE, DELETE ON casedesk.shire_pending TO desk_app;
 GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 ```
 
 - The two views say which engine and which release the schema is at. Every
-  transaction reads them. A release renames `folio_revision_1`, and the grant
+  transaction reads them. A release renames `shire_revision_1`, and the grant
   stays on the renamed view.
-- `folio_formats` is written when a program opens the store at a release whose
+- `shire_formats` is written when a program opens the store at a release whose
   message formats are not recorded yet. `migrate` records them as the owner,
   but after a `rollback` the older program records its own as `desk_app`.
 - A release that adds a table needs a grant on it before its programs start.
@@ -96,7 +96,7 @@ GRANT SELECT, INSERT, UPDATE ON casedesk.cases TO desk_app;
 ## Commands (run from `pilot/`)
 
 ```sh
-export FOLIO_SOCKET=/path/to/socket/dir   # port 5432, database postgres, user folio_test
+export SHIRE_SOCKET=/path/to/socket/dir   # port 5432, database postgres, user shire_test
 
 gleam run -- smoke memory                  # no database needed
 gleam run -- smoke                         # memory, then PostgreSQL in database postgres_smoke
@@ -120,13 +120,13 @@ gleam run -- rollback                      # undo the last migration
 followed by `request=<id>`. `inspect` prints `case <id> status=… revision=…
 due_ms=…`, then `backlog pending=… due=… quarantined=… oldest_due_ms=…`,
 then one line per quarantined item. The case comes from the application's own
-query, the rest from Folio.
+query, the rest from Shire.
 
 `resume` prints `resumed id=…`, and fails if no item is paused under that ID.
 `resume-all` takes a reason as `inspect` prints it, and prints `resumed
 items=<n>`.
 `erase` runs as the owner. It removes the row of a resolved case and then what
-Folio keeps of it, and prints `erased receipts=<n>`; again it prints 0. It fails
+Shire keeps of it, and prints `erased receipts=<n>`; again it prints 0. It fails
 on a case that is not resolved, and names what still waits. The request IDs of
 an erased case answer `Erased`. The case ID may name a person; the request IDs
 must not. The pilot sends nothing to another context, so it has no command for
@@ -236,9 +236,9 @@ Rolling back the first release removes the case desk. Its file refuses while
 without it `migrate` starts from the first file and fails on the tables that
 exist ([OPERATIONS.md](../OPERATIONS.md), "Backup and restore").
 
-**To write a release**, run `gleam run -m folio/migration -- casedesk 2` in this
+**To write a release**, run `gleam run -m shire/migration -- casedesk 2` in this
 folder, add its changes under the marked lines, and set `context.revision(2)`.
-`gleam run -m folio/migration -- check` checks the files.
+`gleam run -m shire/migration -- check` checks the files.
 
 ## What the gate checks
 
@@ -262,7 +262,7 @@ applies the grants above. As `desk_app` it then:
    request ID to answer `Erased`.
 
 It then makes the package of a next release: a copy of the shipment with
-revision 2 compiled into it and the file that `folio/migration` writes. While
+revision 2 compiled into it and the file that `shire/migration` writes. While
 an older `serve` runs, it:
 
 1. expects the new program to be refused before its `migrate`;

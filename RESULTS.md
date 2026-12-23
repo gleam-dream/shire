@@ -17,11 +17,11 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Unit tests | `test/*_test.gleam` | On memory stores: declarations, codecs, ports, deliveries, the clock, replay, rules over many rows, simulations of one and two contexts and their links. A run that is cut after any commit, or goes on in another simulation, ends as one that was not (`resumption_test`). The text of every migration file is held whole. |
 | Compiler rejections | `scripts/rejections` | Invalid programs do not compile, each with the expected message, and corrected twins do. |
 | README and guides | `scripts/excerpts`, `examples/src/doc_readme.gleam` | Every Gleam and SQL block equals the source it is taken from, and the README's example runs on both stores. |
-| Migration files | `scripts/migrations` | With the real Cigogne: Folio's first file goes up, down and up, and its down refuses receipts, what is known of erased ones, pending work and subscriptions. A release goes up and down; behind a long reader it fails whole and applies later. A release that copies four million rows goes past its limit and changes nothing, and the copy [between two files](OPERATIONS.md#copying-a-large-table) comes through. One receipt of a million is found by its key. |
-| Every file says what it does to running code | `test/migration_test.gleam`, `scripts/migrations` | `folio/migration -- check` passes the files of the examples, the pilot and both consumers, and files beside running code that Cigogne then applies. It refuses a file without a reason, a gap or a repeated number, an edited start or down, a hidden rename, a file Cigogne would not read, and an empty folder. |
+| Migration files | `scripts/migrations` | With the real Cigogne: Shire's first file goes up, down and up, and its down refuses receipts, what is known of erased ones, pending work and subscriptions. A release goes up and down; behind a long reader it fails whole and applies later. A release that copies four million rows goes past its limit and changes nothing, and the copy [between two files](OPERATIONS.md#copying-a-large-table) comes through. One receipt of a million is found by its key. |
+| Every file says what it does to running code | `test/migration_test.gleam`, `scripts/migrations` | `shire/migration -- check` passes the files of the examples, the pilot and both consumers, and files beside running code that Cigogne then applies. It refuses a file without a reason, a gap or a repeated number, an edited start or down, a hidden rename, a file Cigogne would not read, and an empty folder. |
 | Migration templates | `scripts/templates` | Each file that the last release (a tag `v<version>`) writes is the file that the present source writes. There is no release yet, and the gate says so. |
-| Generated queries | `scripts/cluster` | Squirrel checks Folio's own queries and each project's against a database that the migrations made. A stale query is found. |
-| Both stores agree | `folio/conformance` in `billing.gleam` (`examples/src/`) and both consumers; `check.gleam`, `crew_check`, `lines_check`, `delivery_check` | The same commands leave equal receipts, rows and queued work after each step: 1,400 of billing's schedules, 52 of the ledger, 41 of orders and inventory. The other scenarios give the same outcomes and audits. |
+| Generated queries | `scripts/cluster` | Squirrel checks Shire's own queries and each project's against a database that the migrations made. A stale query is found. |
+| Both stores agree | `shire/conformance` in `billing.gleam` (`examples/src/`) and both consumers; `check.gleam`, `crew_check`, `lines_check`, `delivery_check` | The same commands leave equal receipts, rows and queued work after each step: 1,400 of billing's schedules, 52 of the ledger, 41 of orders and inventory. The other scenarios give the same outcomes and audits. |
 | Both stores agree on steps that nobody chose | `test/both_check.gleam`, `scripts/planted twins` (parts `events` and `unheard`) | Eight rounds of 250 random steps on both: posts with the same or another event under a used key, repeats, refusals, deadlines, old tickets, pauses, resumes, and endings, restarts and discards of a subscription. After each, the outcome, the receipt, the rows and the queue are the same. Three guards are taken out one at a time, and the run finds each. Memory has no quarantine and no operator, so the run changes its queue as the operator changed PostgreSQL's. |
 | The comparison itself | `test/conformance_check.gleam` | It finds two columns swapped in `save`, a fact that `load` forgets, a NULL read as 0, a list in another order and a write that touches no row, each at the first step that shows it. It stops at a difference that was not stated, and at a stated one that did not occur. |
 | Ports | `test/port_check.gleam`, `unread_check.gleam` | Every way a port can fail, a circle of row locks between two turns, and statements that would end the transaction or change the session. A fact taken from outside the turn passes a serial test and breaks the rule in a concurrent one. |
@@ -30,7 +30,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Replay | `test/replay_check.gleam`, `replay_restored.gleam` | A changed decision, effect or state is `Diverged`, and one that cannot be read is `Corrupt`; an unchanged one is `Reproduced`, also on a restored copy. Replay writes nothing and calls no receiver. The comparison names the same turns, and decides none of another number of the rules. |
 | Simulation | `roster.gleam`, `handoff.gleam` in `examples/src/`; `ledger_memory`, `reservations_memory` in the consumers | 1,000 explored schedules keep someone on duty and run again to the same trace, and 100 pay every award once. The consumers' rules hold in 300 schedules each, and in 500 of orders and inventory together. In all but `handoff` and the inventory alone a wrong port or decision, planted on purpose, is found. |
 | Comparison at size | `test/crowded_check.gleam` | Over 100,000 receipts and 20,000 pending items it reads both tables by an index, and only the receipts it was asked for. Slow items make it longer than a call's limit; a lock ends it at that limit. |
-| Limits | `patience`, `blocked_page`, `adversity_vanished` in `examples/src/`; `test/driver_check.gleam`, `idle_check.gleam` | See [FAILURES.md](FAILURES.md). The driver's pool and connection have the shape that Folio knows, and any other raises. |
+| Limits | `patience`, `blocked_page`, `adversity_vanished` in `examples/src/`; `test/driver_check.gleam`, `idle_check.gleam` | See [FAILURES.md](FAILURES.md). The driver's pool and connection have the shape that Shire knows, and any other raises. |
 | Several nodes | `scripts/hosts`, not in the gate | Eight scenarios, each with a control, between containers of one machine: see [FAILURES.md](FAILURES.md#several-nodes). |
 | Events | `test/telemetry_check.gleam`, `observed_cost`, `measures` in `examples/src/` | See [FAILURES.md](FAILURES.md). The parts of a call's time are the whole call. 200 items make fewer than ten series of a metric. |
 | Links | `test/link_check.gleam` | Between two contexts on PostgreSQL: answers, refusals, `Owe`, faults on either side, a release of the other context, one connection for both, and two deployments with one receiver. |
@@ -47,7 +47,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone.
 | Copies | `test/copy_check.gleam` | Two deployments, a restored database and a detached copy each send under the right IDs. A copy that is not detached sends its original's message. |
 | Deployment | `examples/src/deployment.gleam` | The application role's grants suffice, also to compare, and each is needed. An added workflow and table serve beside old code. A newer engine refuses it. |
 | Releases and formats | `upgrade_safety`, `release_fence`, `new_case`, `formats`, `replies` in `examples/src/` | See [FAILURES.md](FAILURES.md#releases). |
-| Folio's own tables | `examples/src/catalog_checks.gleam` | `open` refuses each kind of change by hand and accepts an extra index. |
+| Shire's own tables | `examples/src/catalog_checks.gleam` | `open` refuses each kind of change by hand and accepts an extra index. |
 | Worker and supervision | `automatic`, `runtime_checks`, `supervision`, `lanes`, `delivery_*` in `examples/src/` | Quarantine, repair and resume; two workers on one schema; order within an instance; restarts. |
 | A context's places | `test/admission_test.gleam`, `scripts/planted admission` (parts `library` and `unshared`) | A quarter of the attempts lost keeps a context wide, and half lost narrows it to one. Beside a full queue of callers the worker has every second place, and an attempt after a lost one goes in front. It counts places and no time. |
 | A worker's page | `test/page_test.gleam`, `lanes_check.gleam`, `scripts/planted lanes` (parts `library`, `lanes` and `unshared`) | Free lanes take the next items beside a turn that is held, never two of one instance, and what was passed over is next. A stop, a wake, a fault and a look that fails are noticed in a page that does not end. A receiver written by hand is called side by side for items of different names, and for one name one at a time. |
@@ -178,7 +178,7 @@ with overlapping transfers, each request sent twice.
 
 **Read the other caller's p95 with care.** It rests on 48 calls in a tenth to a
 third of a second, so it is about the third slowest of them. With the ID alone as
-the journal's key, without its [number](DESIGN.md#folios-tables), 64 keys with IDs
+the journal's key, without its [number](DESIGN.md#shires-tables), 64 keys with IDs
 in order took 33.8 ms (p50), and the other caller's p95 was 34.4.
 
 ### One sender and its listeners
@@ -225,7 +225,7 @@ turn writes one row and announces it:
 | 1 | 657 / 1,015 | 1,590 | 3,284 | 998 | 1,973 |
 | 10 | 754 / 991 | 1,594 | 3,311 | 751 | 9,175 |
 
-**A turn that announces nothing pays nothing for events.** Folio without them and
+**A turn that announces nothing pays nothing for events.** Shire without them and
 with them ran side by side, each with one caller for 10 s, four times: 845 and
 847 µs, 908 and 903, 1,167 and 1,170, 663 and 665, at a load of 20 to 23.
 
@@ -246,7 +246,7 @@ A poll looks up each due message that waits for another one:
 | 10,000 | 9.9 ms |
 | 100,000 | 112 ms |
 
-**A turn and a poll that have none of it pay nothing for it.** Folio without orders
+**A turn and a poll that have none of it pay nothing for it.** Shire without orders
 and with them ran by turns, four times each, at a load of 32 to 59. The first run
 without them was disturbed and is left out:
 
@@ -280,7 +280,7 @@ these calls ended `Busy`. The flood lost 0.9% of its attempts to
 conflicts with IDs in order, and 0.2% with random ones.
 
 **With the ID alone as the journal's key**, without its
-[number](DESIGN.md#folios-tables), the first load, in the same hour, left the other
+[number](DESIGN.md#shires-tables), the first load, in the same hour, left the other
 caller at 38.1 / 43.5 (41–47) / 80.1 ms and
 was served 1,537 times a second; 7% of its attempts were lost. On a pool of its
 own the other caller had 0.8 / 4.2 (3.7–5.7) / 16.6 ms, and still lost 17% of its
@@ -304,7 +304,7 @@ whose items go to another context. The generator is no part of this repository.
 On the left of each arrow a conflict halves the places and all wait in one queue. On
 the right [places are kept while they bring more than they
 lose](DESIGN.md#admission-and-retries), and the worker has a queue of its own, as
-Folio does it. Three pairs by turns, medians, at a load average of 12 to 34 that
+Shire does it. Three pairs by turns, medians, at a load average of 12 to 34 that
 other programs made:
 
 | Keys of the rows, commands offered a second | Served a second | p95 of those, ms | Items of the worker a second | Places, on average |

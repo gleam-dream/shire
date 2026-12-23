@@ -2,11 +2,6 @@
 //// what becomes of one that nobody knows, what an observer hears, and what a
 //// copy does with one. `scripts/check` runs it.
 
-import folio/error
-import folio/internal/moment
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted, Comparison, Owed, Reproduced}
-import folio/telemetry.{type Event, Called, Deliver, Submit}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -18,6 +13,11 @@ import installed
 import owing.{Approve, Cancel, Open}
 import owing_check.{type World, World, insist, now, opened, rows, until, working}
 import pog
+import shire/error
+import shire/internal/moment
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted, Comparison, Owed, Reproduced}
+import shire/telemetry.{type Event, Called, Deliver, Submit}
 
 type Pool =
   process.Name(pog.Message)
@@ -59,7 +59,7 @@ pub fn owed(w: World, id: String, turns: Int) -> Nil {
   let owner = "cases:" <> id
   installed.number(
     w.pool,
-    "SELECT count(*) FROM office.folio_obligations WHERE turn IS NULL AND owner = '"
+    "SELECT count(*) FROM office.shire_obligations WHERE turn IS NULL AND owner = '"
       <> owner
       <> "'",
   )
@@ -67,8 +67,8 @@ pub fn owed(w: World, id: String, turns: Int) -> Nil {
 }
 
 pub fn quiet(w: World, desk: Pool) -> Bool {
-  installed.number(desk, "SELECT count(*) FROM desk.folio_pending") == 0
-  && installed.number(w.pool, "SELECT count(*) FROM office.folio_pending") == 0
+  installed.number(desk, "SELECT count(*) FROM desk.shire_pending") == 0
+  && installed.number(w.pool, "SELECT count(*) FROM office.shire_pending") == 0
 }
 
 /// One turn settles what the case owes to four who asked: twice one desk, once
@@ -116,14 +116,14 @@ fn unknown(w: World, desk: Pool) -> Nil {
   ask("lost")
   until("the request", 500, fn() { quiet_desk(desk) })
   // Commands are in base64: this one begins with `lost`.
-  let lost = "SELECT id FROM desk.folio_journal WHERE command LIKE 'bG9zdA%'"
+  let lost = "SELECT id FROM desk.shire_journal WHERE command LIKE 'bG9zdA%'"
   installed.execute(
     desk,
-    "DELETE FROM desk.folio_instances WHERE turn IN (" <> lost <> ")",
+    "DELETE FROM desk.shire_instances WHERE turn IN (" <> lost <> ")",
   )
   installed.execute(
     desk,
-    "DELETE FROM desk.folio_journal WHERE id IN (" <> lost <> ")",
+    "DELETE FROM desk.shire_journal WHERE id IN (" <> lost <> ")",
   )
   let assert 0 =
     installed.number(desk, "SELECT count(*) FROM (" <> lost <> ") AS left_over")
@@ -134,7 +134,7 @@ fn unknown(w: World, desk: Pool) -> Nil {
   }
   until("the quarantine", 1500, fn() { held() != [] })
   let assert [item] = held()
-  let assert True = string.starts_with(item.workflow, "folio_reply:desk:")
+  let assert True = string.starts_with(item.workflow, "shire_reply:desk:")
   let assert True =
     string.contains(item.reason, "nothing here asked for this reply")
     as item.reason
@@ -159,7 +159,7 @@ fn unknown(w: World, desk: Pool) -> Nil {
 }
 
 pub fn quiet_desk(desk: Pool) -> Bool {
-  installed.number(desk, "SELECT count(*) FROM desk.folio_pending") == 0
+  installed.number(desk, "SELECT count(*) FROM desk.shire_pending") == 0
 }
 
 /// It is in each text that the application gives here.
@@ -208,7 +208,7 @@ fn observed(w: World, desk: Pool) -> Nil {
     #("office", "submit cases", telemetry.Accepted),
     #("desk", "deliver questions", telemetry.Accepted),
     #("desk", "submit told", telemetry.Accepted),
-    #("office", "deliver folio_reply", telemetry.Accepted),
+    #("office", "deliver shire_reply", telemetry.Accepted),
   ]
   let once = fn(call) { list.count(calls, fn(c) { c == call }) == 1 }
   let assert True =
@@ -220,7 +220,7 @@ fn observed(w: World, desk: Pool) -> Nil {
   }
   let assert #(1, 1) = #(started("desk"), started("office"))
   let assert [#(origin, _)] =
-    rows(desk, "SELECT id, '' FROM desk.folio_deployment")
+    rows(desk, "SELECT id, '' FROM desk.shire_deployment")
   list.each(seen, fn(event) {
     let text = string.inspect(event)
     let assert False =
@@ -260,7 +260,7 @@ fn compared(hub: Pool) -> Nil {
   let assert 1 =
     installed.number(
       hub,
-      "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%'",
+      "SELECT count(*) FROM office.shire_pending WHERE machine LIKE 'shire_reply:%'",
     )
   let assert Ok(Comparison([], decided)) =
     runtime.compare(app.definition, hub, turns: 100)
@@ -314,7 +314,7 @@ fn restored(admin: Pool, hub: Pool) -> Nil {
   })
   approve(w, "taken")
   let replies =
-    "SELECT count(*) FROM office.folio_pending WHERE machine LIKE 'folio_reply:%'"
+    "SELECT count(*) FROM office.shire_pending WHERE machine LIKE 'shire_reply:%'"
   working(w, fn() {
     until("the reply", 500, fn() {
       told(north, "taken") != [] && installed.number(w.pool, replies) == 0
@@ -324,7 +324,7 @@ fn restored(admin: Pool, hub: Pool) -> Nil {
   approve(w, "waiting")
   installed.execute(
     w.pool,
-    "UPDATE office.folio_obligations SET asker = NULL, sent = NULL WHERE owner = 'cases:unheard'",
+    "UPDATE office.shire_obligations SET asker = NULL, sent = NULL WHERE owner = 'cases:unheard'",
   )
   // The original is gone.
   let w = opened(backup, w.pool, owing.shared)
@@ -394,7 +394,7 @@ fn asked(w: World, desk: Pool, id: String) -> String {
   let assert [#(item, "")] =
     rows(
       desk,
-      "SELECT id, '' FROM desk.folio_journal WHERE machine = 'questions' ORDER BY recorded_at DESC LIMIT 1",
+      "SELECT id, '' FROM desk.shire_journal WHERE machine = 'questions' ORDER BY recorded_at DESC LIMIT 1",
     )
   let assert True = item == runtime.id(ticket)
   item
@@ -449,7 +449,7 @@ fn forgotten(admin: Pool) -> Nil {
   let owing_now = fn() {
     installed.number(
       backup,
-      "SELECT count(*) FROM office.folio_obligations WHERE turn IS NULL AND owner = 'cases:forgotten'",
+      "SELECT count(*) FROM office.shire_obligations WHERE turn IS NULL AND owner = 'cases:forgotten'",
     )
   }
   working(w, fn() { process.sleep(300) })
@@ -523,7 +523,7 @@ fn settlement_of(store: Store(Postgres), w: World, copy: Pool) {
   let assert [#(receipt, _)] =
     rows(
       copy,
-      "SELECT substr(id, 7), '' FROM office.folio_obligations WHERE owner = 'cases:open'",
+      "SELECT substr(id, 7), '' FROM office.shire_obligations WHERE owner = 'cases:open'",
     )
   runtime.settlement(store, receipt, w.office.cases)
 }

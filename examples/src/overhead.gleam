@@ -1,12 +1,11 @@
 //// Sequential single-turn latency on one connection-free path: the fixed
-//// cost Folio adds to every transaction (prelude, checks, receipts).
+//// cost Shire adds to every transaction (prelude, checks, receipts).
 //// A submit reads one row and writes one, keeps evidence for replay and arms
 //// one deadline. The store is not checked, as in production. A read is the
-//// application's own query, which Folio takes no part in.
+//// application's own query, which Shire takes no part in.
 //// Run against a disposable cluster: `scripts/bench`.
 
 import check
-import folio/runtime
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -15,6 +14,7 @@ import gleam/option.{None}
 import gleam/string
 import installed
 import reminders
+import shire/runtime
 
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int

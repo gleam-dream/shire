@@ -2,9 +2,6 @@
 //// killed: at a point on the way, and again and again. `scripts/check` runs it.
 
 import chains_check.{type World, all_notes, disordered, go, noted, opened}
-import folio/error.{TooEarly}
-import folio/internal/engine
-import folio/runtime
 import gate.{begin, kill, killed, running}
 import gleam/bool
 import gleam/erlang/process
@@ -16,14 +13,17 @@ import gleam/time/duration
 import installed
 import owing_check.{until}
 import pog
+import shire/error.{TooEarly}
+import shire/internal/engine
+import shire/runtime
 
-@external(erlang, "folio_test_ffi", "env")
+@external(erlang, "shire_test_ffi", "env")
 fn env(name: String) -> String
 
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
 pub fn main() -> Nil {
@@ -73,7 +73,7 @@ fn point(
     w.pool,
     "chains_crash",
     database,
-    [#("near.folio_journal", queue)],
+    [#("near.shire_journal", queue)],
     fn() {
       // As long as the turn before is open, no other process takes what follows.
       let assert True = noted(w) == steps
@@ -107,7 +107,7 @@ fn storm(w: World, database: String) -> Nil {
   let kills = killing(start, done, [start(), start()], 40, 0, rounds)
   use <- chains_check.working(w.here, 5)
   until("an empty queue", 3000, fn() {
-    installed.number(w.pool, "SELECT count(*) FROM near.folio_pending") == 0
+    installed.number(w.pool, "SELECT count(*) FROM near.shire_pending") == 0
   })
   let assert True = done() == 3 * turns
   let assert 0 = installed.number(w.pool, disordered)
@@ -163,7 +163,7 @@ fn killing(
 /// The program that is killed.
 pub fn child() -> Nil {
   let pool =
-    installed.connect(env("FOLIO_DATABASE"), fn(config) {
+    installed.connect(env("SHIRE_DATABASE"), fn(config) {
       config
       |> pog.pool_size(4)
       |> pog.connection_parameter("application_name", "child")

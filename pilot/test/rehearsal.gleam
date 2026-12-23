@@ -8,9 +8,6 @@
 //// `served`, or `refused` if the database is at another release than this
 //// code, and fails on everything else.
 
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime
 import gleam/erlang/process
 import gleam/io
 import gleam/list
@@ -19,6 +16,9 @@ import gleam/string
 import pilot/casedesk.{type Desk}
 import pilot/config
 import pog
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime
 
 @external(erlang, "pilot_ffi", "args")
 fn args() -> List(String)

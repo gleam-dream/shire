@@ -10,8 +10,6 @@
 
 import adversity_support as s
 import check
-import folio/port.{type Postgres}
-import folio/runtime
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -21,6 +19,8 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/port.{type Postgres}
+import shire/runtime
 
 type Bench {
   Bench(
@@ -40,7 +40,7 @@ type Obstacle {
 
 /// What delivers.
 type Worker {
-  Folios
+  Shires
   /// The control: a page at a time as well, by `runtime.deliver`.
   LikeACaller
 }
@@ -50,16 +50,16 @@ pub fn main() -> Nil {
   let assert Ok(app) = reminders.new(reminders.postgres())
   let on = Bench(pool, pog.named_connection(check.connect()), app)
   let conflicts = Writes("RAISE serialization_failure;")
-  let held = measure(on, "a held lock", Held, Folios, 120)
+  let held = measure(on, "a held lock", Held, Shires, 120)
   let assert True = held < 4500
-  let conflicting = measure(on, "constant conflicts", conflicts, Folios, 120)
+  let conflicting = measure(on, "constant conflicts", conflicts, Shires, 120)
   let assert True = conflicting < 2000
   let working =
     measure(
       on,
       "each attempt works for 1 s, then conflicts",
       Writes("PERFORM pg_sleep(1); RAISE serialization_failure;"),
-      Folios,
+      Shires,
       120,
     )
   let assert True = working < 6000
@@ -70,7 +70,7 @@ pub fn main() -> Nil {
       on,
       "one turn that takes 4 s",
       Writes("PERFORM pg_sleep(4);"),
-      Folios,
+      Shires,
       180,
     )
   let assert True = slow < 10_000
@@ -94,7 +94,7 @@ fn measure(
   let release = block(on, obstacle)
   process.sleep(50)
   let stop = case worker {
-    Folios -> {
+    Shires -> {
       let assert Ok(worker) = runtime.start(store, duration.milliseconds(20))
       fn() {
         let assert Ok(Nil) = runtime.stop(worker.data)
@@ -180,7 +180,7 @@ fn block(on: Bench, obstacle: Obstacle) -> fn() -> Nil {
 fn lateness(on: Bench) -> List(Int) {
   s.texts(
     on.look,
-    "SELECT (r.moment - a.moment - 10)::text FROM reminders.folio_journal r JOIN reminders.folio_journal a ON a.command = r.command AND a.machine = 'start' WHERE r.machine = 'reminder' AND r.command NOT LIKE '%blocked%'",
+    "SELECT (r.moment - a.moment - 10)::text FROM reminders.shire_journal r JOIN reminders.shire_journal a ON a.command = r.command AND a.machine = 'start' WHERE r.machine = 'reminder' AND r.command NOT LIKE '%blocked%'",
   )
   |> list.filter_map(int.parse)
   |> list.sort(int.compare)

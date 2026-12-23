@@ -2,9 +2,6 @@
 //// the number of listeners. `scripts/qualify` runs it, and it holds nothing to a
 //// number: the machine decides those.
 
-import folio/port.{type Postgres}
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -13,9 +10,12 @@ import gleam/result
 import gleam/time/duration
 import installed
 import pog
+import shire/port.{type Postgres}
+import shire/runtime
+import shire/telemetry
 import shop.{type Shop, Order}
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 type Pool =
@@ -40,7 +40,7 @@ pub fn main() -> Nil {
   }
   installed.execute(
     pool,
-    "INSERT INTO shop.folio_links SELECT 'order_placed', 'l' || i, ARRAY['l' || i || '.hear'], false, 0 FROM generate_series(1, "
+    "INSERT INTO shop.shire_links SELECT 'order_placed', 'l' || i, ARRAY['l' || i || '.hear'], false, 0 FROM generate_series(1, "
       <> int.to_string(listeners)
       <> ") i",
   )
@@ -75,14 +75,14 @@ fn wal(pool: Pool) -> Int {
 /// What a poll takes beside copies that no process has a link for.
 fn orphans(pool: Pool, store: Store, say) -> Nil {
   use rows <- list.each([0, 10_000, 100_000])
-  installed.execute(pool, "DELETE FROM shop.folio_pending")
+  installed.execute(pool, "DELETE FROM shop.shire_pending")
   installed.execute(
     pool,
-    "INSERT INTO shop.folio_pending (id, due, machine, command, depth) SELECT 'work:' || i, i, 'order_placed/gone', '', 0 FROM generate_series(1, "
+    "INSERT INTO shop.shire_pending (id, due, machine, command, depth) SELECT 'work:' || i, i, 'order_placed/gone', '', 0 FROM generate_series(1, "
       <> int.to_string(rows)
       <> ") i",
   )
-  installed.execute(pool, "ANALYZE shop.folio_pending")
+  installed.execute(pool, "ANALYZE shop.shire_pending")
   let times = {
     use _ <- list.map(list.repeat(Nil, 40))
     let from = micros()
@@ -174,7 +174,7 @@ fn copied(pool: Pool, store: Store, told, say) -> Nil {
   let left = fn() {
     installed.number(
       pool,
-      "SELECT count(*) FROM shop.folio_pending WHERE machine = 'order_placed'",
+      "SELECT count(*) FROM shop.shire_pending WHERE machine = 'order_placed'",
     )
   }
   case left() {

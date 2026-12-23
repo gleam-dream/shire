@@ -1,5 +1,5 @@
 //// The receivables domain and its one shared business rule: an account's
-//// open total never exceeds its credit limit. Pure; no Folio types.
+//// open total never exceeds its credit limit. Pure; no Shire types.
 
 import gleam/dict.{type Dict}
 import gleam/int

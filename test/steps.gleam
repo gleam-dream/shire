@@ -10,12 +10,6 @@
 //// `hear` refuse `denied`, and `ask` refuses what `with` makes of that and of
 //// `late unwanted`.
 
-import folio/codec
-import folio/context
-import folio/event.{type Event}
-import folio/link.{type Link}
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/workflow.{type Address, type Outlet}
 import gleam/dynamic/decode as d
 import gleam/int
 import gleam/list
@@ -24,6 +18,12 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import shire/codec
+import shire/context
+import shire/event.{type Event}
+import shire/link.{type Link}
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/workflow.{type Address, type Outlet}
 
 pub type Near(mode) {
   Near(

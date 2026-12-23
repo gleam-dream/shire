@@ -5,14 +5,6 @@
 //// in `raced`.
 
 import adversity_support as support
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{
-  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
-}
-import folio/runtime
-import folio/workflow.{type Address, Accept, Refuse}
 import gleam/dict.{type Dict}
 import gleam/erlang/process
 import gleam/list
@@ -24,6 +16,14 @@ import gleam/time/timestamp
 import installed
 import links/sql
 import pog
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{
+  type Db, type Failure, type Memory, type Port, type Postgres, type Reading,
+}
+import shire/runtime
+import shire/workflow.{type Address, Accept, Refuse}
 import timing
 
 /// A new name, and the user its tag and handle belong to: itself, or one that

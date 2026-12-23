@@ -1,10 +1,6 @@
 //// Obligations between two contexts on PostgreSQL. `scripts/check` runs it on a
 //// cluster of its own, because it stops the server at once in the middle.
 
-import folio/error.{type Fault}
-import folio/internal/moment
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted, Open as Unsettled, Refused}
 import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode as d
@@ -20,6 +16,10 @@ import gleam/time/duration
 import installed
 import owing.{type Desk, type Office, type Rule, Approve, Cancel}
 import pog
+import shire/error.{type Fault}
+import shire/internal/moment
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted, Open as Unsettled, Refused}
 
 pub type World {
   World(
@@ -81,7 +81,7 @@ fn rows_within(pool, sql, left: Int) -> List(#(String, String)) {
   }
 }
 
-@external(erlang, "folio_poller", "stop")
+@external(erlang, "shire_poller", "stop")
 pub fn stop(supervisor: process.Pid) -> Result(Nil, Fault)
 
 pub fn working(w: World, work: fn() -> a) -> a {
@@ -128,7 +128,7 @@ const transactions = [
   #("desk", "questions"),
   #("office", "cases|approve"),
   #("desk", "told"),
-  #("office", "folio_reply"),
+  #("office", "shire_reply"),
 ]
 
 fn boundaries(w: World) -> Nil {
@@ -147,7 +147,7 @@ fn boundaries(w: World) -> Nil {
     on(
       "CREATE TRIGGER refuse BEFORE INSERT ON "
       <> context
-      <> ".folio_journal FOR EACH ROW EXECUTE FUNCTION public.refuse()",
+      <> ".shire_journal FOR EACH ROW EXECUTE FUNCTION public.refuse()",
     )
   })
   let refusals = fn() {
@@ -227,7 +227,7 @@ fn boundaries(w: World) -> Nil {
     runtime.replay(w.cases, "boundary 0 approve")
   let assert Ok(runtime.Reproduced) = runtime.replay(w.asking, "boundary 0")
   list.each(["desk", "office"], fn(context) {
-    on("DROP TRIGGER refuse ON " <> context <> ".folio_journal")
+    on("DROP TRIGGER refuse ON " <> context <> ".shire_journal")
   })
   io.println(
     "postgres: each of the six transactions of an owed request was refused once; every case was settled once and told once",
@@ -237,7 +237,7 @@ fn boundaries(w: World) -> Nil {
 pub fn idle(w: World) -> Bool {
   installed.number(
     w.pool,
-    "SELECT (SELECT count(*) FROM desk.folio_pending) + (SELECT count(*) FROM office.folio_pending)",
+    "SELECT (SELECT count(*) FROM desk.shire_pending) + (SELECT count(*) FROM office.shire_pending)",
   )
   == 0
 }
@@ -262,13 +262,13 @@ fn consistent(w: World, prefix: String) -> List(#(String, String)) {
   let ended =
     rows(
       w.pool,
-      "SELECT substr(j.owner, 7), o.detail FROM office.folio_obligations o
-        JOIN office.folio_journal j ON j.id = o.turn
+      "SELECT substr(j.owner, 7), o.detail FROM office.shire_obligations o
+        JOIN office.shire_journal j ON j.id = o.turn
         WHERE starts_with(j.owner, 'cases:" <> prefix <> "') ORDER BY 1, 2",
     )
   let assert True = cases == ended as "obligations"
   let accepted =
-    rows(w.pool, "SELECT substr(owner, 7), detail FROM office.folio_journal
+    rows(w.pool, "SELECT substr(owner, 7), detail FROM office.shire_journal
         WHERE starts_with(owner, 'cases:" <> prefix <> "') AND result = 'ok' ORDER BY 1, 2")
   let assert True = cases == accepted as "receipts"
   cases
@@ -294,7 +294,7 @@ fn slow(w: World) -> Nil {
       pog.transaction(pog.named_connection(w.pool), fn(db) {
         let assert Ok(_) =
           pog.query(
-            "INSERT INTO office.folio_instances (owner, turn) VALUES ('cases:slow', 'none')",
+            "INSERT INTO office.shire_instances (owner, turn) VALUES ('cases:slow', 'none')",
           )
           |> pog.execute(db)
         process.send(held, Nil)
@@ -354,7 +354,7 @@ fn write_file(path: String, text: String) -> Dynamic
 @external(erlang, "filelib", "is_file")
 fn is_file(path: String) -> Bool
 
-@external(erlang, "folio_test_ffi", "socket")
+@external(erlang, "shire_test_ffi", "socket")
 fn socket() -> String
 
 /// The script stops the server at once and starts it again.
@@ -505,7 +505,7 @@ fn settlements(w: World, ids, prefix) {
 fn obligations(w: World, prefix: String) -> List(#(String, String)) {
   rows(
     w.pool,
-    "SELECT owner, substr(id, 7) FROM office.folio_obligations WHERE starts_with(owner, 'cases:"
+    "SELECT owner, substr(id, 7) FROM office.shire_obligations WHERE starts_with(owner, 'cases:"
       <> prefix
       <> "')",
   )
@@ -527,7 +527,7 @@ pub fn settled(w: World, id: String) {
 // --- a decision that does not look -----------------------------------------
 
 /// The control. The rule settles without looking at the state, so two turns
-/// each decide an end. Folio's row lets one of them commit.
+/// each decide an end. Shire's row lets one of them commit.
 fn blind(pool) -> Nil {
   let w = opened(pool, pool, owing.blind)
   let id = fn(n) { "blind " <> int.to_string(n) }

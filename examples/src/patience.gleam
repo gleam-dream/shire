@@ -9,9 +9,6 @@
 import adversity_support.{sql} as s
 import bank
 import check
-import folio/error
-import folio/port
-import folio/runtime
 import gleam/dynamic/decode
 import gleam/erlang/process
 import gleam/int
@@ -22,6 +19,9 @@ import gleam/string
 import gleam/time/duration
 import installed
 import pog
+import shire/error
+import shire/port
+import shire/runtime
 
 @external(erlang, "check_ffi", "micros")
 fn micros() -> Int
@@ -94,7 +94,7 @@ fn late(stage: String, ms: Int, over: Int) -> String {
 /// after `free` this program ran for.
 ///
 /// A busy machine lets the whole program wait, and then a call ends late
-/// whatever Folio does. So a process beside the call wakes every 5 ms and
+/// whatever Shire does. So a process beside the call wakes every 5 ms and
 /// counts at most 10 ms for each time. On a machine that keeps up this is the
 /// time on the clock. Both run on one thread: with more, the system can hold
 /// back the call's thread alone, and the process beside it does not notice.
@@ -151,7 +151,7 @@ fn keeps_up(on: Bench, tried: Int) -> Nil {
 fn receipts(on: Bench, id: String) -> Int {
   s.scalar(
     on.look,
-    "SELECT count(*) FROM bank.folio_journal WHERE id = 'input:" <> id <> "'",
+    "SELECT count(*) FROM bank.shire_journal WHERE id = 'input:" <> id <> "'",
   )
 }
 
@@ -203,7 +203,7 @@ fn closed(on: Bench) -> fn() -> Nil {
 }
 
 /// What a trigger does: say that the turn is there, and wait for the gate. It
-/// asks again and again, because Folio limits the wait for a lock.
+/// asks again and again, because Shire limits the wait for a lock.
 const wait =
   "PERFORM pg_advisory_xact_lock_shared(8);
   WHILE NOT pg_try_advisory_xact_lock_shared(7) LOOP
@@ -425,7 +425,7 @@ fn committed(on: Bench, id: String) -> Nil {
   s.until(fn() { receipts(on, id) == 1 }, 5000, id <> " committed")
 }
 
-@external(erlang, "folio_ffi", "with_connection")
+@external(erlang, "shire_ffi", "with_connection")
 fn with_connection(
   pool: pog.Connection,
   until: Int,
@@ -464,7 +464,7 @@ fn deadlines(on: Bench) -> Nil {
   )
 }
 
-@external(erlang, "folio_ffi", "clock")
+@external(erlang, "shire_ffi", "clock")
 fn clock() -> Int
 
 /// Thirty callers killed in a queue. The next one is served at once when the

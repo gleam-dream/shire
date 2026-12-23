@@ -1,12 +1,6 @@
 //// Run in separate VMs against a source database and its restored copy.
 
 import check
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Port, type Postgres}
-import folio/runtime
-import folio/workflow
 import gleam/erlang/process
 import gleam/io
 import gleam/option
@@ -18,6 +12,12 @@ import installed
 import pog
 import recovery/sql
 import releases
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Port, type Postgres}
+import shire/runtime
+import shire/workflow
 import timing
 
 @external(erlang, "check_ffi", "role")

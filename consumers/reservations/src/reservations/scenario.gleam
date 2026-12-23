@@ -1,8 +1,7 @@
 //// One list of commands per context for both of its stores, which
-//// `folio/conformance` compares, with what each command must come to and what
+//// `shire/conformance` compares, with what each command must come to and what
 //// the store must hold at the end.
 
-import folio/conformance.{type Step, call}
 import gleam/dict
 import gleam/int
 import gleam/option.{type Option, Some}
@@ -11,6 +10,7 @@ import reservations/contract.{
 }
 import reservations/inventory.{type Inventory, type Sku, Hold, Sku}
 import reservations/orders.{type Orders, type View, Line, Order, View}
+import shire/conformance.{type Step, call}
 
 /// Commands about the SKU "S", whose holds expire at `due`.
 pub fn holds(inv: Inventory(mode), due: Int) -> List(#(Step, String)) {

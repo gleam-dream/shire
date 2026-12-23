@@ -2,8 +2,6 @@
 //// poll there, idle, beside a backlog and under load. `scripts/qualify` runs it,
 //// beside nothing.
 
-import folio/runtime.{Accepted}
-import folio/telemetry.{Called, Upkeep}
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -14,6 +12,8 @@ import installed
 import owing
 import owing_check.{insist, now, opened, stop, until, working}
 import pog
+import shire/runtime.{Accepted}
+import shire/telemetry.{Called, Upkeep}
 
 pub fn main() -> Nil {
   let pool = installed.connect("postgres", pog.pool_size(_, 20))
@@ -22,7 +22,7 @@ pub fn main() -> Nil {
   looks(pool, 0)
   looks(pool, 20_000)
   looks(pool, 200_000)
-  installed.execute(pool, "DELETE FROM office.folio_pending")
+  installed.execute(pool, "DELETE FROM office.shire_pending")
   load(pool)
 }
 
@@ -30,12 +30,12 @@ pub fn main() -> Nil {
 fn looks(pool, backlog: Int) -> Nil {
   installed.execute(
     pool,
-    "INSERT INTO office.folio_pending (id, machine, command, due, depth)
-      SELECT 'x' || i, 'cases', 'eA', i, 0 FROM generate_series((SELECT count(*) FROM office.folio_pending) + 1, " <> int.to_string(
+    "INSERT INTO office.shire_pending (id, machine, command, due, depth)
+      SELECT 'x' || i, 'cases', 'eA', i, 0 FROM generate_series((SELECT count(*) FROM office.shire_pending) + 1, " <> int.to_string(
       backlog,
     ) <> ") i",
   )
-  installed.execute(pool, "ANALYZE office.folio_pending")
+  installed.execute(pool, "ANALYZE office.shire_pending")
   let events = process.new_subject()
   let w = opened(pool, pool, owing.rule)
   let cases = installed.observed(w.cases, process.send(events, _))

@@ -3,7 +3,6 @@
 //// concurrent inserts of absent rows that only reading the whole order keeps
 //// within its capacity.
 
-import folio/runtime.{Accepted, Refused}
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -15,6 +14,7 @@ import installed
 import lines
 import pog
 import race
+import shire/runtime.{Accepted, Refused}
 import timing
 
 pub fn run(pool: process.Name(pog.Message)) -> Nil {

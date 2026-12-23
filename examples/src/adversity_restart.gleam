@@ -2,8 +2,8 @@
 //// credits, ring transfers and deadline deliveries run concurrently.
 ////
 //// scripts/check runs this module in the background. It writes
-//// `$FOLIO_SOCKET/restart.ready` once the load is acknowledged and waits
-//// for `$FOLIO_SOCKET/restart.done`, written after the restart. Afterwards:
+//// `$SHIRE_SOCKET/restart.ready` once the load is acknowledged and waits
+//// for `$SHIRE_SOCKET/restart.done`, written after the restart. Afterwards:
 //// - every acknowledged turn is durable with the acknowledged answer;
 //// - every unacknowledged turn committed once or not at all: redelivery
 ////   with the same ID returns the recorded outcome or applies it now;
@@ -14,10 +14,6 @@ import adversity_support as s
 import bank
 import bank/sql as bank_sql
 import check
-import folio/error.{type Fault}
-import folio/port
-import folio/runtime
-import folio/workflow
 import gleam/dict
 import gleam/erlang/process
 import gleam/int
@@ -28,6 +24,10 @@ import gleam/time/duration
 import installed
 import pog
 import reminders
+import shire/error.{type Fault}
+import shire/port
+import shire/runtime
+import shire/workflow
 
 @external(erlang, "adversity_ffi", "write_marker")
 fn write_marker(path: String) -> Nil
@@ -180,15 +180,15 @@ fn journal(admin: pog.Connection, schema: String) -> dict.Dict(String, String) {
     admin,
     "SELECT substr(id,7), CASE result WHEN 'ok' THEN 'ok:'||detail WHEN 'owe' THEN 'owe' ELSE result||':'||detail END FROM "
       <> schema
-      <> ".folio_journal WHERE id LIKE 'input:%'",
+      <> ".shire_journal WHERE id LIKE 'input:%'",
     15_000,
   )
   |> dict.from_list
 }
 
 pub fn main() -> Nil {
-  let socket = s.env("FOLIO_SOCKET")
-  s.check(socket != "", "FOLIO_SOCKET is set")
+  let socket = s.env("SHIRE_SOCKET")
+  s.check(socket != "", "SHIRE_SOCKET is set")
   let ready = socket <> "/restart.ready"
   let restarted = socket <> "/restart.done"
   let pool = check.connect()
@@ -198,7 +198,7 @@ pub fn main() -> Nil {
   let assert Ok(reviews) = reminders.new(reminders.postgres())
   let timers = installed.open(reviews.program, pool) |> runtime.checked
   let apps = Apps(ledger, money, reviews.start, timers)
-  // Hold every money turn inside COMMIT for a moment, outside the Folio
+  // Hold every money turn inside COMMIT for a moment, outside the Shire
   // schema, so the crash lands on transactions whose COMMIT is in flight.
   s.sql(admin, "CREATE SCHEMA adv_restart_hooks")
   s.sql(
@@ -207,7 +207,7 @@ pub fn main() -> Nil {
   )
   s.sql(
     admin,
-    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON bank.folio_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION adv_restart_hooks.slow()",
+    "CREATE CONSTRAINT TRIGGER slow AFTER INSERT ON bank.shire_journal DEFERRABLE INITIALLY DEFERRED FOR EACH ROW EXECUTE FUNCTION adv_restart_hooks.slow()",
   )
   list.each(s.range(0, ring - 1), fn(r) {
     let key = "r" <> int.to_string(r)
@@ -255,7 +255,7 @@ pub fn main() -> Nil {
   // The slow commit only serves to catch COMMITs in flight at the crash.
   s.sql_eventually(
     admin,
-    "DROP TRIGGER IF EXISTS slow ON bank.folio_journal",
+    "DROP TRIGGER IF EXISTS slow ON bank.shire_journal",
     15_000,
   )
   let before = journal(admin, "bank")
@@ -391,7 +391,7 @@ pub fn main() -> Nil {
   s.check(
     s.scalar_eventually(
       admin,
-      "SELECT count(*) FROM bank.folio_journal",
+      "SELECT count(*) FROM bank.shire_journal",
       15_000,
     )
       == ring
@@ -442,7 +442,7 @@ pub fn main() -> Nil {
   s.check(
     s.scalar_eventually(
       admin,
-      "SELECT count(*) FROM reminders.folio_journal WHERE machine='reminder'",
+      "SELECT count(*) FROM reminders.shire_journal WHERE machine='reminder'",
       15_000,
     )
       == list.length(timers_sent),

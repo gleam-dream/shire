@@ -38,7 +38,7 @@ fi
 version=$(sed -n 's/^version = "\(.*\)"$/\1/p' gleam.toml)
 commit=${head:0:12}
 stamp=$(git log -1 --format=%ct "$head")
-name="folio-$version"
+name="shire-$version"
 out="build/release/$version-$commit"
 stage="build/release/.staging-$commit"
 rm -rf -- "$stage"
@@ -46,7 +46,7 @@ mkdir -p "$stage"
 # A fixed build path: BEAM debug info records source paths, so the same
 # commit reproduces byte for byte only when built at the same path.
 work="$PWD/build/release-work"
-check=$(mktemp -d /tmp/folio-release.XXXXXXXX)
+check=$(mktemp -d /tmp/shire-release.XXXXXXXX)
 cleanup() { rm -rf -- "$work" "$stage" "$check"; }
 trap cleanup EXIT
 
@@ -99,12 +99,12 @@ build() { # build <output-dir>: every artifact, from clean
   # 2. API documentation, built from the archived source. Gleam stamps
   #    asset URLs with the build time; use the commit time instead.
   (cd "$src" && gleam docs build >/dev/null)
-  find "$src/build/dev/docs/folio" -name '*.html' -exec \
+  find "$src/build/dev/docs/shire" -name '*.html' -exec \
     perl -pi -e "s/\\?v=\\d+/?v=$stamp/g" {} +
-  pack "$src/build/dev/docs/folio" "$name-docs" "$dir/$name-docs.tar.gz"
+  pack "$src/build/dev/docs/shire" "$name-docs" "$dir/$name-docs.tar.gz"
   # 3. Pilot shipment, built from the archived source.
   (cd "$src/pilot" && gleam export erlang-shipment >/dev/null)
-  pack "$src/pilot/build/erlang-shipment" "folio-pilot-$version" "$dir/folio-pilot-$version-shipment.tar.gz"
+  pack "$src/pilot/build/erlang-shipment" "shire-pilot-$version" "$dir/shire-pilot-$version-shipment.tar.gz"
   # 4. History from the pinned refs, packed single-threaded: delta search
   #    across threads makes the pack, and so the bundle, vary between runs.
   # shellcheck disable=SC2046
@@ -139,16 +139,16 @@ fi
 # Qualify from the bundle alone: clone it, check out the pinned commit, and
 # run the qualification there. The source archive lacks the release tags, with
 # whose files the gate compares its own.
-git clone -q --no-checkout "$bundle" "$check/folio"
-git -C "$check/folio" checkout -q --detach "$head"
-fetch "$check/folio"
+git clone -q --no-checkout "$bundle" "$check/shire"
+git -C "$check/shire" checkout -q --detach "$head"
+fetch "$check/shire"
 archive="$PWD/$stage/second/$name-src.tar.gz"
-(cd "$check/folio" && scripts/packaged "$archive" > "$check/packaged.log" 2>&1) || {
+(cd "$check/shire" && scripts/packaged "$archive" > "$check/packaged.log" 2>&1) || {
   tail -n 60 "$check/packaged.log" >&2
   echo "release: an application cannot use the source archive" >&2
   exit 1
 }
-(cd "$check/folio" && scripts/qualify > "$check/qualify.log" 2>&1) || {
+(cd "$check/shire" && scripts/qualify > "$check/qualify.log" 2>&1) || {
   tail -n 60 "$check/qualify.log" >&2
   echo "release: qualification from the bundle failed" >&2
   exit 1
@@ -157,7 +157,7 @@ archive="$PWD/$stage/second/$name-src.tar.gz"
 mv "$stage/second/"* "$stage/"
 rm -rf -- "$stage/first" "$stage/second"
 {
-  echo "folio $version"
+  echo "shire $version"
   echo "commit $head"
   echo "production $production"
   sed 's/^\([0-9a-f]*\) refs\/tags\/\(.*\)$/tag \2 \1/' <<< "$tags"

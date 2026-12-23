@@ -3,9 +3,6 @@
 //// it, and `scripts/planted` runs scenarios by name.
 
 import fan.{type Hub, numbered}
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted}
-import folio/workflow.{type Address}
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/int
@@ -18,6 +15,9 @@ import owing_check.{insist, stop, until}
 import pair
 import pog
 import reply_check.{allowed, database, refused}
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted}
+import shire/workflow.{type Address}
 
 type Pool =
   process.Name(pog.Message)
@@ -38,13 +38,13 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
-@external(erlang, "folio_test_ffi", "micros")
+@external(erlang, "shire_test_ffi", "micros")
 fn micros() -> Int
 
 /// The most that anything healthy may be late, in ms. It is a few ms, a busy
@@ -108,14 +108,14 @@ fn before_each(pool: Pool, schema: String, statement: String) -> Nil {
     pool,
     "CREATE TRIGGER before_each BEFORE INSERT ON "
       <> schema
-      <> ".folio_journal FOR EACH ROW EXECUTE FUNCTION public.before_each()",
+      <> ".shire_journal FOR EACH ROW EXECUTE FUNCTION public.before_each()",
   )
 }
 
 fn healed(pool: Pool, schema: String) -> Nil {
   installed.execute(
     pool,
-    "DROP TRIGGER before_each ON " <> schema <> ".folio_journal",
+    "DROP TRIGGER before_each ON " <> schema <> ".shire_journal",
   )
 }
 
@@ -165,7 +165,7 @@ fn late(pool: Pool, moments: String, from: String) -> #(Int, Int) {
 }
 
 fn reached(w: World, workflow: String, sender: String, prefix: String) {
-  let from = "hub." <> "folio_journal s JOIN " <> workflow <> " r ON r.owner = "
+  let from = "hub." <> "shire_journal s JOIN " <> workflow <> " r ON r.owner = "
   fn(there: String) {
     late(
       w.pool,
@@ -204,15 +204,15 @@ fn in_time(w: World, what: String, prefix: String) -> Nil {
     })
   let looks = fn() {
     [
-      #("two", reached(w, "two.folio_journal", "tell", prefix)("answer")),
-      #("three", reached(w, "three.folio_journal", "tell", prefix)("answer")),
-      #("its replies", reached(w, "hub.folio_journal", "tell", prefix)("told")),
+      #("two", reached(w, "two.shire_journal", "tell", prefix)("answer")),
+      #("three", reached(w, "three.shire_journal", "tell", prefix)("answer")),
+      #("its replies", reached(w, "hub.shire_journal", "tell", prefix)("told")),
       #(
         "own work",
         late(
           w.pool,
           "r.moment - a.moment - 10",
-          "hub.folio_journal r JOIN hub.folio_journal a ON a.owner = r.owner
+          "hub.shire_journal r JOIN hub.shire_journal a ON a.owner = r.owner
             AND a.id LIKE 'input:%' AND r.id NOT LIKE 'input:%'
             WHERE starts_with(r.owner, 'later:" <> prefix <> " ')",
         ),
@@ -254,7 +254,7 @@ fn settled(looks, n: Int, left: Int) {
 }
 
 fn waiting(w: World) -> Int {
-  installed.number(w.pool, "SELECT count(*) FROM hub.folio_pending")
+  installed.number(w.pool, "SELECT count(*) FROM hub.shire_pending")
 }
 
 /// The listener that was away has everything once, and nothing was paused.
@@ -262,11 +262,11 @@ fn caught_up(w: World, sent: Int) -> Nil {
   let assert 0 =
     installed.number(
       w.pool,
-      "SELECT count(*) FROM hub.folio_pending WHERE paused",
+      "SELECT count(*) FROM hub.shire_pending WHERE paused",
     )
   until("the backlog of one", 6000, fn() { waiting(w) == 0 })
   let assert True =
-    installed.number(w.one, "SELECT count(*) FROM one.folio_journal") == sent
+    installed.number(w.one, "SELECT count(*) FROM one.shire_journal") == sent
   Nil
 }
 
@@ -321,7 +321,7 @@ fn stubborn(admin: Pool) -> Nil {
   list.each(
     [
       "CREATE FUNCTION public.at_once() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN NEW.available = 0; RETURN NEW; END $$",
-      "CREATE TRIGGER at_once BEFORE UPDATE ON hub.folio_pending FOR EACH ROW EXECUTE FUNCTION public.at_once()",
+      "CREATE TRIGGER at_once BEFORE UPDATE ON hub.shire_pending FOR EACH ROW EXECUTE FUNCTION public.at_once()",
     ],
     installed.execute(w.pool, _),
   )
@@ -331,7 +331,7 @@ fn stubborn(admin: Pool) -> Nil {
     let at_one = fn() {
       installed.number(
         w.one,
-        "SELECT count(*) FROM one.folio_journal WHERE starts_with(owner, 'answer:beside')",
+        "SELECT count(*) FROM one.shire_journal WHERE starts_with(owner, 'answer:beside')",
       )
     }
     until("the other events of that listener", 3000, fn() { at_one() == 100 })

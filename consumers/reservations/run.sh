@@ -5,7 +5,7 @@
 # Usage: consumers/reservations/run.sh   (needs gleam, erlang, rebar3, initdb, pg_ctl, createdb, psql)
 set -euo pipefail
 cd "$(dirname "$0")"
-tmp=$(mktemp -d /tmp/folio-reservations.XXXXXXXX)
+tmp=$(mktemp -d /tmp/shire-reservations.XXXXXXXX)
 cleanup() {
   if [[ -f "$tmp/db/postmaster.pid" ]]; then
     pg_ctl -D "$tmp/db" -m fast -w stop > /dev/null || return
@@ -15,17 +15,17 @@ cleanup() {
 trap cleanup EXIT
 gleam build --warnings-as-errors
 gleam format --check src
-gleam run -m folio/migration -- check
+gleam run -m shire/migration -- check
 gleam run -m reservations_memory
 gleam run -m reservations_probes
-export FOLIO_SOCKET="$tmp"
+export SHIRE_SOCKET="$tmp"
 source ../../scripts/cluster
 start_cluster
 squirrel . check
 # Two services, each with a database of its own. Cigogne applies the whole
 # folder of a project, so each is a copy of the migrated database without the
 # other's schema.
-export PGHOST="$tmp" PGPORT=5432 PGUSER=folio_test
+export PGHOST="$tmp" PGPORT=5432 PGUSER=shire_test
 sql() { psql -X -q -A -t -v ON_ERROR_STOP=1 "$@"; }
 for service in inventory orders; do createdb -T generate_reservations "$service"; done
 sql -d inventory -c 'SET client_min_messages = warning' -c 'DROP SCHEMA orders CASCADE'

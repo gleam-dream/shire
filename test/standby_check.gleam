@@ -3,12 +3,6 @@
 //// scenarios by name.
 
 import fan.{numbered}
-import folio/codec
-import folio/context
-import folio/error
-import folio/port.{type Postgres}
-import folio/runtime.{type Store, Accepted, Queued}
-import folio/workflow
 import gleam/dynamic/decode as d
 import gleam/erlang/process
 import gleam/io
@@ -22,6 +16,12 @@ import owing_check.{insist, stop, until}
 import pair
 import pog
 import reply_check.{again, database}
+import shire/codec
+import shire/context
+import shire/error
+import shire/port.{type Postgres}
+import shire/runtime.{type Store, Accepted, Queued}
+import shire/workflow
 
 type Pool =
   process.Name(pog.Message)
@@ -43,13 +43,13 @@ pub fn main() -> Nil {
   }
 }
 
-@external(erlang, "folio_test_ffi", "alone")
+@external(erlang, "shire_test_ffi", "alone")
 fn alone(scenario: fn() -> Nil) -> Nil
 
-@external(erlang, "folio_test_ffi", "scenario")
+@external(erlang, "shire_test_ffi", "scenario")
 fn scenario() -> String
 
-@external(erlang, "folio_test_ffi", "lead")
+@external(erlang, "shire_test_ffi", "lead")
 fn lead(server: String) -> Nil
 
 fn working(store: Store(Postgres), work: fn() -> a) -> a {
@@ -109,7 +109,7 @@ fn called(admin: Pool) -> Nil {
   let assert Error(error.Standby) = submit()
   let assert Ok(#(_, Accepted(Nil))) = submit()
   let assert 1 =
-    installed.number(again("called"), "SELECT count(*) FROM hub.folio_journal")
+    installed.number(again("called"), "SELECT count(*) FROM hub.shire_journal")
   io.println(
     "postgres: calls that met a standby said so, and closed their connections to it, so later ones were served",
   )
@@ -138,7 +138,7 @@ fn failover(admin: Pool) -> Nil {
     let assert Accepted(Nil) = insist(store, text, hub.note, text)
   }
   let sent = fn() {
-    installed.number(pool, "SELECT count(*) FROM hub.folio_pending")
+    installed.number(pool, "SELECT count(*) FROM hub.shire_pending")
   }
   let promoted = installed.connect_at("/other", "postgres", pog.pool_size(_, 1))
   let there =
@@ -160,7 +160,7 @@ fn failover(admin: Pool) -> Nil {
   tell(numbered("after", 20))
   until("the rest", 1500, fn() { sent() == 0 })
   let assert 240 =
-    installed.number(there, "SELECT count(*) FROM one.folio_journal")
+    installed.number(there, "SELECT count(*) FROM one.shire_journal")
   io.println(
     "postgres: 200 events waited while the address of their listener led to a standby, none was paused, and once it was promoted each arrived once",
   )

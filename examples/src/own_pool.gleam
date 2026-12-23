@@ -8,10 +8,6 @@ import adversity_support.{sql} as s
 import bank
 import bank/sql as queries
 import check
-import folio/error
-import folio/port
-import folio/runtime
-import folio/telemetry
 import gleam/erlang/process
 import gleam/int
 import gleam/io
@@ -20,6 +16,10 @@ import gleam/result
 import gleam/time/duration
 import installed
 import pog
+import shire/error
+import shire/port
+import shire/runtime
+import shire/telemetry
 
 /// How many turns of any context wait for a place on this node.
 @external(erlang, "adversity_ffi", "waiting")

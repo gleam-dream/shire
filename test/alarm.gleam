@@ -2,10 +2,6 @@
 //// ticks later, and the ring accepts with a count or refuses a muted key.
 //// Its ports are written for both backends.
 
-import folio/codec
-import folio/context
-import folio/port.{type Memory, type Port, type Postgres}
-import folio/workflow.{type Address}
 import gleam/dict.{type Dict}
 import gleam/dynamic/decode as d
 import gleam/option
@@ -15,6 +11,10 @@ import gleam/string
 import gleam/time/duration
 import gleam/time/timestamp
 import pog
+import shire/codec
+import shire/context
+import shire/port.{type Memory, type Port, type Postgres}
+import shire/workflow.{type Address}
 
 pub const muted = "muted"
 
