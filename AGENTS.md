@@ -47,6 +47,7 @@ Run them in `nix develop`, or with direnv.
 | `scripts/docs` | Build the API reference with links to this commit |
 | `scripts/excerpts` | whether the code in the guides is the code that runs |
 | `nix fmt` | formats Gleam, Nix and YAML |
+| `nix flake check` | the formatting, and the design of the energy supplier |
 
 ## Rules
 
@@ -59,6 +60,9 @@ Run them in `nix develop`, or with direnv.
 - Edit a query's `.sql` file and run `scripts/generate`, never `sql.gleam`.
 - A change of the public API updates SURFACE.md, a change of a guarantee DESIGN.md.
 - Never point a check at a database that it did not make.
+- A change of a workflow, a message or a table of `consumers/energy` updates its
+  design in `consumers/energy/docs/design`; its [README](consumers/energy/README.md)
+  has the commands. Never edit its PDF, or the generated part of an `AGENTS.md`.
 - Name no application that uses the library, in code, documents or commits.
 
 ## Commits

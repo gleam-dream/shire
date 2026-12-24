@@ -28,6 +28,10 @@ contracts ─switch, or undo────► the grid operator      outside, answ
 billing ───letters────────────► the post               outside
 ```
 
+The [design](docs/design/design-layer.pdf) draws each context on a page: its
+workflows by key, what arrives and what leaves, the states and rules of each
+workflow, and how the tables join.
+
 ## How it works
 
 If Shire is new to you, read this part from the top. It follows one workflow, the
@@ -315,6 +319,21 @@ cd consumers/energy/supplier && gleam run -m supplier_memory
 | What is an operator told? | [`overview_postgres`](supplier/src/overview_postgres.gleam) |
 | Why did a switch end as it did? | [`audit_postgres`](supplier/src/audit_postgres.gleam) |
 | How is a household deleted everywhere? | [`erasure_postgres`](supplier/src/erasure_postgres.gleam) |
+
+## Change the design
+
+The design is written in [`docs/design`](docs/design/design.typ), a file for each
+context. It is kept by hand: a check compares it with itself, and not with the
+code. From the root of the repository:
+
+```sh
+nix run .#design-units -- consumers/energy/docs/design consumers/energy
+nix run .#design-render -- consumers/energy/docs/design consumers/energy/docs/design/design-layer.pdf
+nix run .#design-check -- consumers/energy/docs/design consumers/energy
+```
+
+The first writes the `AGENTS.md` of each package, the second the PDF. CI runs the
+third, by `nix flake check`.
 
 ## Read on
 
