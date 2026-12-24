@@ -56,8 +56,8 @@
 
         formatter = treefmtEval.config.build.wrapper;
 
-        # The design of the energy supplier, written in Typst. After a change of
-        # it, run `design-render` and `design-units`, then `design-check`.
+        # The designs of the consumers, written in Typst. After a change of
+        # one, run `design-render` and `design-units`, then `design-check`.
         apps.design-render = design.render;
         apps.design-units = design.units;
         apps.design-check = design.check;
@@ -66,13 +66,15 @@
 
         checks.formatting = treefmtEval.config.build.check ./.;
 
-        # The design compiles, its PDF and the AGENTS.md of each package are
-        # those that it gives, and its links lead somewhere.
+        # Each design compiles, its PDF and its AGENTS.md files are those that it
+        # gives, and its links lead somewhere.
         checks.design = pkgs.runCommand "design" { } ''
-          cp -R ${./consumers/energy} energy
-          chmod -R u+w energy
+          cp -R ${./consumers} consumers
+          chmod -R u+w consumers
           export HOME=$TMPDIR
-          ${design.check.program} energy/docs/design energy
+          for name in energy ledger reservations; do
+            ${design.check.program} consumers/$name/docs/design consumers/$name
+          done
           touch $out
         '';
       }

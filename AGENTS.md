@@ -28,7 +28,7 @@ you change `src/`: it states the guarantees and how each is kept.
 | `test/` | Unit tests (`*_test.gleam`), and programs that the gate runs on a disposable cluster (`*_check.gleam`) |
 | `examples/` | Applications that use the library, each run by the gate; the guides quote them |
 | `pilot/` | A packaged application under a restricted database role |
-| `consumers/` | Three larger applications, with reports of what was hard. [`energy`](consumers/energy/README.md) is the most complete. |
+| `consumers/` | Three larger applications, each with its design and a report of what was hard. [`energy`](consumers/energy/README.md) is the most complete. |
 | `hosts/` | Several nodes in containers. Only `scripts/hosts` runs it; it needs Docker. |
 | `scripts/` | The gate and its tools |
 
@@ -47,7 +47,7 @@ Run them in `nix develop`, or with direnv.
 | `scripts/docs` | Build the API reference with links to this commit |
 | `scripts/excerpts` | whether the code in the guides is the code that runs |
 | `nix fmt` | formats Gleam, Nix and YAML |
-| `nix flake check` | the formatting, and the design of the energy supplier |
+| `nix flake check` | the formatting, and the designs of the three consumers |
 
 ## Rules
 
@@ -60,9 +60,11 @@ Run them in `nix develop`, or with direnv.
 - Edit a query's `.sql` file and run `scripts/generate`, never `sql.gleam`.
 - A change of the public API updates SURFACE.md, a change of a guarantee DESIGN.md.
 - Never point a check at a database that it did not make.
-- A change of a workflow, a message or a table of `consumers/energy` updates its
-  design in `consumers/energy/docs/design`; its [README](consumers/energy/README.md)
-  has the commands. Never edit its PDF, or the generated part of an `AGENTS.md`.
+- A change of a workflow, a message or a table of a consumer updates its design in
+  `consumers/<name>/docs/design`; the README of [energy](consumers/energy/README.md),
+  [ledger](consumers/ledger/README.md) or
+  [reservations](consumers/reservations/README.md) has the commands. Never edit a
+  PDF of a design, or the generated part of an `AGENTS.md`.
 - Name no application that uses the library, in code, documents or commits.
 
 ## Commits
