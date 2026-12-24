@@ -185,7 +185,7 @@
       ),
       shared-rules: (
         (rule: [An account owes no more than its limit.], over: ("accounts", "invoices"), enforcement: "mechanism", by: [constraint `accounts_within_limit`, over a total that the trigger `keep_open_total` counts; `credit`, `invoice`, and `reopen` refuse first]),
-        (rule: [An invoice is paid exactly when nothing is owed, and a cancelled one has no payment.], over: ("invoices",), enforcement: "mechanism", by: [two `CHECK`s on the table]),
+        (rule: [An invoice is paid exactly when its whole amount is paid, and a cancelled one has no payment.], over: ("invoices",), enforcement: "mechanism", by: [two `CHECK`s on the table]),
         (rule: [A payment is recorded once in an account, for an invoice of that account.], over: ("payments", "invoices"), enforcement: "mechanism", by: [the primary key, and a foreign key]),
         (rule: [An account that owes something is not deleted.], over: ("accounts", "invoices", "payments"), enforcement: "partial", by: [`closing` loads the open total and refuses]),
       ),

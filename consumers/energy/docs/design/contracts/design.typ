@@ -212,9 +212,9 @@
     ),
     shared-rules: (
       (rule: [A household has one tariff in a month.], over: ("periods",), enforcement: "mechanism", by: [primary key `one_tariff_a_month`]),
-      (rule: [An accepted offer starts one switch of its own number.], over: ("offers", "switches"), enforcement: "mechanism", by: [unique constraint `one_offer_a_switch` and a foreign key]),
+      (rule: [An accepted offer starts one switch of its own number.], over: ("offers", "switches"), enforcement: "partial", by: [`offer` sends `start` when it is accepted; unique constraint `one_offer_a_switch` and a foreign key hold the number]),
       (rule: [A household has at most one open switch.], over: ("switches",), enforcement: "mechanism", by: [one row per household]),
-      (rule: [A household with a switch under way is not deleted.], over: ("offers", "offer_months", "switches", "periods", "uses"), enforcement: "partial", by: [`closing` loads the switch and refuses]),
+      (rule: [A household with a switch under way is not deleted.], over: ("offers", "offer_months", "switches", "periods", "uses"), enforcement: "partial", by: [`closing` loads the switch and the offers, and refuses, also while an accepted offer waits for its switch]),
     ),
     workflows: (switch, contract, heard-use, closing, offer, tariff),
     verification: [`gleam test`, and `contracts_postgres` compares the two stores], paths: ("contracts",),

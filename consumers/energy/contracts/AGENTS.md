@@ -28,9 +28,9 @@ Interface:
 Invariants:
 
 - A household has one tariff in a month. Over periods, held by mechanism: primary key `one_tariff_a_month`
-- An accepted offer starts one switch of its own number. Over offers, switches, held by mechanism: unique constraint `one_offer_a_switch` and a foreign key
+- An accepted offer starts one switch of its own number. Over offers, switches, held by partial: `offer` sends `start` when it is accepted; unique constraint `one_offer_a_switch` and a foreign key hold the number
 - A household has at most one open switch. Over switches, held by mechanism: one row per household
-- A household with a switch under way is not deleted. Over offers, offer_months, switches, periods, uses, held by partial: `closing` loads the switch and refuses
+- A household with a switch under way is not deleted. Over offers, offer_months, switches, periods, uses, held by partial: `closing` loads the switch and the offers, and refuses, also while an accepted offer waits for its switch
 
 Side effects:
 

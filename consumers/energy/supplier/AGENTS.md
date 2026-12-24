@@ -1,4 +1,4 @@
-Run the command at the end of this file in `consumers/energy`.
+Run the command at the end of this file at the root of the repository.
 
 <!-- design-units:begin -->
 <!-- Generated from the design layer by design-units. Do not edit between these markers: change the unit in its Typst source and regenerate. -->
