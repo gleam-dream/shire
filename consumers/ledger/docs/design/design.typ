@@ -34,7 +34,7 @@
   ),
   states: (),
   rules: (
-    (on: "issue", when: [the ID is new, and the account stays within its limit], change: [the invoice, open and current], react: ("remind",)),
+    (on: "issue", when: [the ID is new, and the account stays within its limit], change: [the invoice, open and current], react: ("due",)),
     (on: "cancel", when: [it is open, and nothing is paid], change: [the invoice, cancelled]),
   ),
   refusals: (
@@ -47,9 +47,9 @@
     (id: "partially-paid", when: [a part of it is paid]),
   ),
   saves: ("invoices",), facts: ("accounts",),
-  effects: ((send: "remind", to: "collection"),),
+  effects: ((arm: "due", command: "remind", to: "collection", due: [at the due time]),),
   invariants: (
-    [`remind` is a deadline: it is sent at the due time, and a cancellation takes it back.],
+    [A cancellation takes the deadline back.],
     [The amount and the due time of an invoice never change.],
   ),
   verification: [`ledger_postgres`: 48 invoices are issued at once, and ten fit the limit], paths: (),
@@ -108,8 +108,8 @@
   commands: ((id: "reopen", from: "clerk", answer: [the amount that is owed again]),),
   states: (),
   rules: (
-    (on: "reopen", when: [cancelled, within the limit, and current], change: [the invoice, open], react: ("remind",)),
-    (on: "reopen", when: [cancelled, within the limit, and reminded], change: [the invoice, open], react: ("mark-overdue",)),
+    (on: "reopen", when: [cancelled, within the limit, and current], change: [the invoice, open], react: ("collect",)),
+    (on: "reopen", when: [cancelled, within the limit, and reminded], change: [the invoice, open], react: ("collect",)),
     (on: "reopen", when: [cancelled, within the limit, and overdue], change: [the invoice, open]),
   ),
   refusals: (
@@ -119,9 +119,9 @@
     (id: "over-limit", when: [with the reopened invoice the account would owe more than its limit]),
   ),
   saves: ("invoices",), facts: ("accounts",),
-  effects: ((send: "remind", to: "collection"), (send: "mark-overdue", to: "collection")),
+  effects: ((arm: "collect", command: ("remind", "mark-overdue"), to: "collection", due: [at the due time, or 1 second after it when it was reminded]),),
   invariants: (
-    [Both are deadlines of its own: `remind` for the due time, `mark-overdue` for 1 second later. A later cancellation cannot take them back, and `collection` refuses them while the invoice is cancelled.],
+    [This deadline is not the one of `invoice`: a later cancellation cannot take it back, and `collection` refuses the step while the invoice is cancelled.],
     [If the constraint on the limit stops the save, that is the refusal `over-limit` too.],
   ),
   verification: [`ledger_postgres`: four reopen and eight issue at once, and two fit the limit], paths: (),
