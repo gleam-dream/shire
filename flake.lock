@@ -7,11 +7,11 @@
         "treefmt-nix": "treefmt-nix"
       },
       "locked": {
-        "lastModified": 1798153345,
-        "narHash": "sha256-G5n0GV76HbxcODBCt94mf8NMJOaoQHsmEH1U8ouWYGw=",
+        "lastModified": 1798216669,
+        "narHash": "sha256-He0wlE5UYnp6PAHisiqw9fHPOV1cTSSsBS7km9/uG6Y=",
         "owner": "lostbean",
         "repo": "design-layer",
-        "rev": "8a87a5183d38989277ba1c595dbfdf0b84e44011",
+        "rev": "81f68969d1a772bd0fcb96d1e9251d4265800d0d",
         "type": "github"
       },
       "original": {

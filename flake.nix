@@ -44,6 +44,9 @@
       in
       {
         devShells.default = pkgs.mkShell {
+          # Opening the shell links the skills of the pinned design layer, which
+          # teach the notation, into `.agents/skills` and `.claude/skills`.
+          inputsFrom = [ design-layer.devShells.${system}.skills ];
           packages = with pkgs; [
             git
             lefthook
@@ -63,6 +66,7 @@
         apps.design-check = design.check;
         apps.design-context = design.context;
         apps.design-review = design.review;
+        apps.design-skills = design.skills;
 
         checks.formatting = treefmtEval.config.build.check ./.;
 

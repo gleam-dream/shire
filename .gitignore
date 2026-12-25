@@ -3,3 +3,7 @@ erl_crash.dump
 *.beam
 .direnv/
 .render/
+/.agents/skills/design-document-syntax
+/.agents/skills/document-design
+/.claude/skills/design-document-syntax
+/.claude/skills/document-design

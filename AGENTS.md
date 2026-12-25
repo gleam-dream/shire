@@ -65,6 +65,9 @@ Run them in `nix develop`, or with direnv.
   [ledger](consumers/ledger/README.md) or
   [reservations](consumers/reservations/README.md) has the commands. Never edit a
   PDF of a design, or the generated part of an `AGENTS.md`.
+- Before you write a design, read the skills `document-design` and
+  `design-document-syntax` in `.agents/skills`. Opening `nix develop` links them
+  there; without it, run `nix run .#design-skills`.
 - Name no application that uses the library, in code, documents or commits.
 
 ## Commits
