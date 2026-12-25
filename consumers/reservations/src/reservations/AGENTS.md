@@ -1,4 +1,5 @@
-Run the commands of this file at the root of the repository.
+Run the commands of this file that name `docs/design` in `consumers/reservations`,
+and `run.sh` at the root of the repository.
 
 <!-- design-units:begin -->
 <!-- Generated from the design layer by design-units. Do not edit between these markers: change the unit in its Typst source and regenerate. -->
