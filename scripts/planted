@@ -387,6 +387,7 @@ lanes() {
   module=lanes_check
   without "a backlog of one instance is no delay" backlog "$page" '!page.ended
         || page.at <= now' 'page.at <= now'
+  without "a lane goes in due order" backlog "$page" 'let items = list.reverse(lane.1)' 'let items = lane.1'
   without "its next item is found at once" starved "$page" 'let next = next(rules, page)' 'let next = Error(Nil)'
   without "a death is counted" dying "$runtime" 'page.Died -> count("died", "died")' 'page.Died -> Ok(page.Stop(0))'
   without "a delivery has an end" endless "$page" 'Some(rules.limit))' 'None)'

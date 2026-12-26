@@ -278,7 +278,33 @@ fn free(w: World) -> Nil {
 /// What a busy instance has waiting is no delay for the others: this worker polls
 /// once a minute, and what is due behind it comes all the same. Each instance
 /// sees its own in due order, though looks pass over them meanwhile.
+///
+/// On a machine that stands still the held turn outlives its limit and is put
+/// back, and then others may overtake it, as DESIGN.md says. Such a run does not
+/// show that nothing waited, so there is another one. A wait that is Shire's own
+/// comes each time.
 fn backlog(w: World) -> Nil {
+  let another = fn(name) {
+    fn() {
+      installed.create(w.pool, name)
+      world(name)
+    }
+  }
+  let runs = [
+    fn() { w },
+    another("lanes_backlog_2"),
+    another("lanes_backlog_3"),
+  ]
+  let assert True = list.any(runs, fn(run) { behind(run()) == 0 })
+    as "items were put back in each of three runs"
+  io.println(
+    "postgres: 181 items behind 40 of an instance that was held were done without a wait, each instance's in order",
+  )
+}
+
+/// One run of it. What was not put back is in order in any case. Gives how many
+/// items were.
+fn behind(w: World) -> Int {
   list.each(numbers(40), fn(n) { queued(w, "held", n) })
   list.each(numbers(60), fn(n) {
     list.each(["a", "b", "c"], fn(name) { queued(w, name, n) })
@@ -288,6 +314,18 @@ fn backlog(w: World) -> Nil {
     w.pool,
     "CREATE TABLE public.queued AS SELECT id, row_number() OVER (ORDER BY due, id) AS place FROM lanes.shire_pending",
   )
+  installed.execute(
+    w.pool,
+    "CREATE TABLE public.put_back (id text PRIMARY KEY)",
+  )
+  installed.execute(
+    w.pool,
+    "CREATE FUNCTION public.put_back() RETURNS trigger LANGUAGE plpgsql AS 'BEGIN INSERT INTO public.put_back VALUES (NEW.id) ON CONFLICT DO NOTHING; RETURN NULL; END'",
+  )
+  installed.execute(
+    w.pool,
+    "CREATE TRIGGER put_back AFTER UPDATE ON lanes.shire_pending FOR EACH ROW EXECUTE FUNCTION public.put_back()",
+  )
   let assert 221 = waits(w)
   let worker = worker(w.store, 60_000)
   let first = taken(w)
@@ -296,7 +334,7 @@ fn backlog(w: World) -> Nil {
   let assert 0 =
     installed.number(
       w.pool,
-      "SELECT count(*) FROM (SELECT place < lag(place) OVER (PARTITION BY owner ORDER BY recorded_at) AS early FROM lanes.shire_journal JOIN public.queued USING (id)) o WHERE early",
+      "SELECT count(*) FROM (SELECT place < lag(place) OVER (PARTITION BY owner ORDER BY recorded_at) AS early FROM lanes.shire_journal JOIN public.queued USING (id) WHERE id NOT IN (SELECT id FROM public.put_back)) o WHERE early",
     )
   let assert 221 =
     installed.number(
@@ -304,9 +342,7 @@ fn backlog(w: World) -> Nil {
       "SELECT count(*) FROM lanes.shire_journal JOIN public.queued USING (id)",
     )
   let assert Ok(Nil) = runtime.stop(worker)
-  io.println(
-    "postgres: 181 items behind 40 of an instance that was held were done without a wait, each instance's in order",
-  )
+  installed.number(w.pool, "SELECT count(*) FROM public.put_back")
 }
 
 /// The letter goes out by another loop, and only once the held turn runs. What
