@@ -516,10 +516,14 @@ fn obligation(owed: List(#(String, String)), id: String) -> String {
   id
 }
 
+/// Ask until the answer is known. The server may stop during the read too.
 pub fn settled(w: World, id: String) {
   case runtime.settlement(w.cases, id, w.office.cases) {
     Ok(Some(settlement)) -> settlement
-    Error(error.Busy) -> settled(w, id)
+    Error(error.Busy) | Error(error.Uncertain) -> {
+      process.sleep(20)
+      settled(w, id)
+    }
     other -> panic as string.inspect(other)
   }
 }
