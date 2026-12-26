@@ -12,8 +12,8 @@
 
 -define(FLAG, boundary_faults_fault).
 
-%% Wrap pog_ffi:query/4 (every statement) and query_extended/2 (begin,
-%% commit and rollback). Idempotent.
+%% Wrap pog_ffi:query/4, which every statement goes through, also BEGIN, COMMIT
+%% and ROLLBACK. Idempotent.
 install() ->
     case erlang:function_exported(pog_ffi, '$boundary_query', 4) of
         true -> nil;
@@ -24,8 +24,7 @@ install() ->
             Renamed = [rename(F) || F <- Forms],
             {Init, [Eof]} = lists:split(length(Renamed) - 1, Renamed),
             Extra = [form(S) || S <- wrappers()],
-            Export = {attribute, 0, export,
-                      [{'$boundary_query', 4}, {'$boundary_query_extended', 2}]},
+            Export = {attribute, 0, export, [{'$boundary_query', 4}]},
             {Head, Body} = lists:splitwith(
                              fun({attribute, _, A, _}) -> A =/= spec andalso A =/= type;
                                 (_) -> false end, Init),
@@ -37,8 +36,6 @@ install() ->
     end.
 
 rename({function, L, query, 4, Cs}) -> {function, L, '$boundary_query', 4, Cs};
-rename({function, L, query_extended, 2, Cs}) ->
-    {function, L, '$boundary_query_extended', 2, Cs};
 rename(F) -> F.
 
 wrappers() ->
@@ -50,15 +47,11 @@ wrappers() ->
               {returned, Pid, Error} when Pid =:= self() ->
                   persistent_term:erase(boundary_faults_fault),
                   {error, Error};
-              _ -> '$boundary_query'(Pool, Sql, Arguments, Timeout)
-          end.",
-     "query_extended(Conn, Sql) ->
-          case persistent_term:get(boundary_faults_fault, none) of
-              {commit, Pid} when Pid =:= self(), Sql =:= <<\"commit\">> ->
+              {commit, Pid} when Pid =:= self(), Sql =:= <<\"COMMIT\">> ->
                   persistent_term:erase(boundary_faults_fault),
-                  _ = '$boundary_query_extended'(Conn, Sql),
+                  _ = '$boundary_query'(Pool, Sql, Arguments, Timeout),
                   convert_error(einval);
-              _ -> '$boundary_query_extended'(Conn, Sql)
+              _ -> '$boundary_query'(Pool, Sql, Arguments, Timeout)
           end."].
 
 form(Source) ->

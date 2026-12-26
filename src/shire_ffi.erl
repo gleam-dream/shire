@@ -1,5 +1,5 @@
 -module(shire_ffi).
--export([child_id/3, with_connection/3, contend/1, lose/0, broke/0, astray/0, attempt/1, driver/1,
+-export([child_id/3, with_connection/3, contend/1, lose/0, broke/0, astray/0, attempt/1, driver/1, after_raise/2,
          digest/1, clock/0, left/1, watch/2, remember/1, standing/1, locked/0,
          flag/0, raise_flag/1, raised/1]).
 
@@ -111,11 +111,18 @@ attempt(Work) ->
         throw:shire_broken -> broken
     end.
 
+%% What Then raises takes the place of the first exception.
+after_raise(Work, Then) ->
+    try Work()
+    catch Class:Reason:Stack ->
+        Then(),
+        erlang:raise(Class, Reason, Stack)
+    end.
+
 %% Run one transaction through the driver: {ok, Result}, or {error, nil}
 %% if the driver itself raised. pog 4.1 raises for pgo errors it cannot
 %% convert (function_clause in pog_ffi:convert_error/1, for instance on
-%% einval or enotconn after a restart) and when its own rollback fails
-%% (a let assert in pog). Exceptions raised by application code, Shire's
+%% einval or enotconn after a restart). Exceptions raised by application code, Shire's
 %% private signals and a driver of an unknown version pass through unchanged.
 driver(Work) ->
     try Work() of

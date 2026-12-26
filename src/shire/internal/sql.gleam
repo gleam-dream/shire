@@ -239,11 +239,24 @@ pub fn first(
   }
 }
 
+/// How a transaction begins. The isolation level goes with BEGIN, because each
+/// statement of its own is one more round trip.
+type Mode {
+  /// As the session has it.
+  Plain
+  Isolated(level: String)
+}
+
+const serializable = Isolated("SERIALIZABLE, READ WRITE")
+
 /// A standby has no serializable transactions and none that write, and says
 /// 0A000 to either.
-fn begin(tx: Tx, mode: String) -> Result(Nil, Fault) {
-  let set = pog.query("SET TRANSACTION ISOLATION LEVEL " <> mode)
-  case pog.execute(set, tx.conn) {
+fn begin(tx: Tx, mode: Mode) -> Result(Nil, Fault) {
+  let begin = case mode {
+    Plain -> "BEGIN"
+    Isolated(level) -> "BEGIN ISOLATION LEVEL " <> level
+  }
+  case pog.execute(pog.query(begin), tx.conn) {
     Error(pog.PostgresqlError("0A000", _, _)) -> astray()
     answer -> first(tx, fn(_) { answer }) |> result.replace(Nil)
   }
@@ -309,7 +322,11 @@ fn left(until: Int) -> Int
 /// stays good; the driver closes the connection when it comes, whatever is
 /// outstanding. Nothing was committed then, or COMMIT was outstanding and the
 /// answer is `Uncertain`.
-fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
+fn transaction(
+  call: Call,
+  mode: Mode,
+  work: fn(Tx) -> Result(a, Fault),
+) -> Attempt(a) {
   let began = clock()
   let own = began + turn_ms
   let until = int.min(call.until, own)
@@ -317,7 +334,7 @@ fn transaction(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Attempt(a) {
     True -> error.Busy
     False -> error.Storage("57014")
   }
-  case connected(call, until, work) {
+  case connected(call, mode, until, work) {
     Lost ->
       case clock() >= until {
         True -> Done(Error(over))
@@ -359,8 +376,48 @@ pub fn silence(left: Int) -> Int {
   left + left / 10 + 100
 }
 
+/// Run the work between BEGIN and COMMIT, or ROLLBACK if it gives a fault or
+/// raises. This is `pog.transaction`, which begins with a statement of its own
+/// before anything can be said of the transaction.
+///
+/// If the rollback fails too, nobody knows what the connection is good for: the
+/// attempt is lost, whatever the work raised.
+fn between(
+  tx: Tx,
+  mode: Mode,
+  work: fn() -> Result(a, Fault),
+) -> Result(a, pog.TransactionError(Fault)) {
+  use _ <- result.try(
+    begin(tx, mode) |> result.map_error(pog.TransactionRolledBack),
+  )
+  let end = fn(sql) {
+    pog.query(sql)
+    |> pog.execute(tx.conn)
+    |> result.map_error(pog.TransactionQueryError)
+  }
+  let ended =
+    after_raise(work, fn() {
+      case end("ROLLBACK") {
+        Ok(_) -> Nil
+        Error(_) -> lose()
+      }
+    })
+  case ended {
+    Ok(value) -> end("COMMIT") |> result.replace(value)
+    Error(fault) -> {
+      use _ <- result.try(end("ROLLBACK"))
+      Error(pog.TransactionRolledBack(fault))
+    }
+  }
+}
+
+/// What the work returns. If it raises, `then` runs before the exception goes on.
+@external(erlang, "shire_ffi", "after_raise")
+fn after_raise(work: fn() -> a, then: fn() -> Nil) -> a
+
 fn connected(
   call: Call,
+  mode: Mode,
   until: Int,
   work: fn(Tx) -> Result(a, Fault),
 ) -> Attempt(a) {
@@ -374,10 +431,11 @@ fn connected(
   let response =
     driver(fn() {
       use conn <- with_connection(call.pool, until)
-      use tx <- pog.transaction(conn)
       meter.count(spent, meter.Attempt)
       meter.stage(spent, meter.Running)
-      use value <- result.map(work(Tx(tx, until, call.marked)))
+      let tx = Tx(conn, until, call.marked)
+      use <- between(tx, mode)
+      use value <- result.map(work(tx))
       process.send(marker, Nil)
       meter.stage(spent, meter.Commit)
       value
@@ -504,10 +562,14 @@ pub fn instance(
   queued(#(call.pool, call.schema.name, owner), who(call), call.begin, work)
 }
 
-fn attempts(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
+fn attempts(
+  call: Call,
+  mode: Mode,
+  work: fn(Tx) -> Result(a, Fault),
+) -> Result(a, Fault) {
   use call, again <- retry(call, 1)
   use <- slot(#(call.pool, call.schema.name), who(call), again, call.begin)
-  transaction(call, work)
+  transaction(call, mode, work)
 }
 
 /// A serializable transaction behind the release fence.
@@ -547,8 +609,7 @@ pub fn beside(
   decoder: d.Decoder(b),
   run: fn(Tx, Int, b) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use tx <- attempts(call)
-  use _ <- result.try(begin(tx, "SERIALIZABLE, READ WRITE"))
+  use tx <- attempts(call, serializable)
   use #(now, value) <- result.try(fence(
     tx,
     call.schema,
@@ -569,8 +630,7 @@ pub fn importing(
   call: Call,
   run: fn(Tx, Int) -> Result(a, Fault),
 ) -> Result(a, Fault) {
-  use tx <- attempts(call)
-  use _ <- result.try(begin(tx, "SERIALIZABLE, READ WRITE"))
+  use tx <- attempts(call, serializable)
   use _ <- result.try(lock(tx, call.schema, "ROW EXCLUSIVE", 750))
   let nothing = d.success(Nil)
   use #(now, _) <- result.try(fence(tx, call.schema, "", "", [], nothing))
@@ -580,8 +640,7 @@ pub fn importing(
 
 /// Wait until every import that is under way has ended.
 pub fn after_imports(call: Call) -> Result(Nil, Fault) {
-  use tx <- attempts(call)
-  use _ <- result.try(begin(tx, "SERIALIZABLE, READ WRITE"))
+  use tx <- attempts(call, serializable)
   lock(tx, call.schema, "SHARE", turn_ms)
 }
 
@@ -607,8 +666,7 @@ pub fn snapshot(
   use call, again <- retry(call, 1)
   use <- slot(#(call.pool, call.schema.name), who(call), again, call.begin)
   let ended = {
-    use tx <- transaction(call)
-    use _ <- result.try(begin(tx, "SERIALIZABLE, READ ONLY"))
+    use tx <- transaction(call, Isolated("SERIALIZABLE, READ ONLY"))
     use _ <- result.try(fence(tx, call.schema, "", "", [], d.success(Nil)))
     run(tx)
   }
@@ -1034,10 +1092,7 @@ pub fn survey(
 ) -> Result(#(Installed, List(a)), Fault) {
   let schema = call.schema
   use call, _ <- retry(call, 1)
-  use tx <- transaction(call)
-  use _ <- result.try(
-    exec(tx, "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY", []),
-  )
+  use tx <- transaction(call, Isolated("REPEATABLE READ, READ ONLY"))
   use _ <- result.try(prelude(tx, schema))
   use names <- result.try(query(
     tx,
@@ -1076,8 +1131,7 @@ pub fn survey(
 /// turns beside it would have to run again. It meets a turn only over a row that
 /// both of them write, and then one of the two runs again.
 pub fn aside(call: Call, run: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
-  use tx <- attempts(call)
-  use _ <- result.try(begin(tx, "REPEATABLE READ, READ WRITE"))
+  use tx <- attempts(call, Isolated("REPEATABLE READ, READ WRITE"))
   use _ <- result.try(fence(tx, call.schema, "", "", [], d.success(Nil)))
   run(tx)
 }
@@ -1090,7 +1144,7 @@ pub fn waiting(
   after: String,
 ) -> Result(List(#(String, String, String, Int)), Fault) {
   use call, _ <- retry(call, 1)
-  use tx <- transaction(call)
+  use tx <- transaction(call, Plain)
   use _ <- result.try(prelude(tx, call.schema))
   query(
     tx,
