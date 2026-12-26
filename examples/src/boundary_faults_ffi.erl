@@ -12,8 +12,8 @@
 
 -define(FLAG, boundary_faults_fault).
 
-%% Wrap pog_ffi:query/4 (every statement) and query_extended/2 (begin,
-%% commit and rollback). Idempotent.
+%% Wrap pog_ffi:query/4, which every statement goes through, also BEGIN, COMMIT
+%% and ROLLBACK. Idempotent.
 install() ->
     case erlang:function_exported(pog_ffi, '$boundary_query', 4) of
         true -> nil;
@@ -24,8 +24,7 @@ install() ->
             Renamed = [rename(F) || F <- Forms],
             {Init, [Eof]} = lists:split(length(Renamed) - 1, Renamed),
             Extra = [form(S) || S <- wrappers()],
-            Export = {attribute, 0, export,
-                      [{'$boundary_query', 4}, {'$boundary_query_extended', 2}]},
+            Export = {attribute, 0, export, [{'$boundary_query', 4}]},
             {Head, Body} = lists:splitwith(
                              fun({attribute, _, A, _}) -> A =/= spec andalso A =/= type;
                                 (_) -> false end, Init),
@@ -37,8 +36,6 @@ install() ->
     end.
 
 rename({function, L, query, 4, Cs}) -> {function, L, '$boundary_query', 4, Cs};
-rename({function, L, query_extended, 2, Cs}) ->
-    {function, L, '$boundary_query_extended', 2, Cs};
 rename(F) -> F.
 
 wrappers() ->
@@ -50,15 +47,26 @@ wrappers() ->
               {returned, Pid, Error} when Pid =:= self() ->
                   persistent_term:erase(boundary_faults_fault),
                   {error, Error};
-              _ -> '$boundary_query'(Pool, Sql, Arguments, Timeout)
-          end.",
-     "query_extended(Conn, Sql) ->
-          case persistent_term:get(boundary_faults_fault, none) of
-              {commit, Pid} when Pid =:= self(), Sql =:= <<\"commit\">> ->
+              {commit, Pid} when Pid =:= self(), Sql =:= <<\"COMMIT\">> ->
                   persistent_term:erase(boundary_faults_fault),
-                  _ = '$boundary_query_extended'(Conn, Sql),
+                  _ = '$boundary_query'(Pool, Sql, Arguments, Timeout),
                   convert_error(einval);
-              _ -> '$boundary_query_extended'(Conn, Sql)
+              {rollback, Pid} when Pid =:= self(), Sql =:= <<\"ROLLBACK\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  _ = '$boundary_query'(Pool, Sql, Arguments, Timeout),
+                  convert_error(einval);
+              {rollback_lost, Pid} when Pid =:= self(), Sql =:= <<\"ROLLBACK\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  _ = '$boundary_query'(Pool, Sql, Arguments, Timeout),
+                  {error, query_timeout};
+              {'begin', Pid} when Pid =:= self(), binary_part(Sql, 0, 5) =:= <<\"BEGIN\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  convert_error(einval);
+              {slow, Pid} when Pid =:= self(), binary_part(Sql, 0, 5) =:= <<\"BEGIN\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  timer:sleep(200),
+                  '$boundary_query'(Pool, Sql, Arguments, Timeout);
+              _ -> '$boundary_query'(Pool, Sql, Arguments, Timeout)
           end."].
 
 form(Source) ->
@@ -67,8 +75,11 @@ form(Source) ->
     Form.
 
 %% The calling process's next statement raises before it is sent
-%% (statement), or its next COMMIT is sent and then raises before the
-%% answer is read (commit).
+%% (statement), or its next COMMIT or ROLLBACK is sent and then raises before the
+%% answer is read (commit, rollback) or finds the connection closed
+%% (rollback_lost), or its next BEGIN raises before it is sent
+%% (begin) or takes 200 ms (slow).
+arm(starting) -> arm('begin');
 arm(Point) ->
     persistent_term:put(?FLAG, {Point, self()}),
     nil.

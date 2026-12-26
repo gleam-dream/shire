@@ -11,6 +11,8 @@
 //// - The driver raising on a statement (pog 4.1 raises for error shapes it
 ////   cannot convert, such as `einval`) is retried, not raised. The raise is
 ////   injected by `boundary_faults_ffi`, which wraps `pog_ffi` in this VM.
+//// - So is one that raises on BEGIN, or on the ROLLBACK after an exception of
+////   the application: nobody knows what the connection is good for.
 //// - The driver raising once COMMIT is sent is `Uncertain`, not raised.
 //// - Before COMMIT the failing statement is once the application's, in the
 ////   port that `step` saves with, and once Shire's: the receipt that `bare`
@@ -69,6 +71,13 @@ fn sever_after(ms: Int) -> Nil
 type Point {
   Statement
   Commit
+  Rollback
+  /// ROLLBACK returns that its connection is gone.
+  RollbackLost
+  /// BEGIN raises.
+  Starting
+  /// BEGIN takes 200 ms.
+  Slow
 }
 
 type Returned {
@@ -322,6 +331,62 @@ fn raise_at_commit(pool, admin: pog.Connection) -> Nil {
   )
 }
 
+/// The driver raises on BEGIN. That attempt began no transaction, and the time of
+/// a BEGIN is part of the wait for a connection.
+fn raise_at_begin(pool, admin: pog.Connection) -> Nil {
+  let app = app(pool, fn(_) { Nil })
+  // The store's own check of the release is over.
+  settle(app, "before")
+  let events = process.new_subject()
+  let watched =
+    App(..app, db: installed.observed(app.db, process.send(events, _)))
+  let told = fn(point, id) {
+    arm(point)
+    let assert Ok(Ok(runtime.Accepted(Nil))) = first_try(watched, app.step, id)
+      as { "a turn whose BEGIN failed or was slow was accepted: " <> id }
+    let assert Ok(telemetry.Called(attempts:, conflicts:, spent:, ..)) =
+      process.receive(events, 1000)
+    #(attempts, conflicts.connection, spent.connection)
+  }
+  let #(attempts, lost, _) = told(Starting, "raised")
+  s.check(#(attempts, lost) == #(1, 1), "one transaction, one lost connection")
+  let #(attempts, lost, waited) = told(Slow, "slow")
+  s.check(#(attempts, lost) == #(1, 0), "one transaction")
+  s.check(waited >= 200_000, "BEGIN counted as a wait for the connection")
+  s.check(steps(admin) == 3, "each committed once")
+  io.println(
+    "Boundary: a driver raise on BEGIN was retried and counted as no transaction, and the time of a slow BEGIN as the wait for a connection",
+  )
+}
+
+/// The application raises, and then the ROLLBACK fails: the driver raises, or
+/// says that the connection is gone.
+fn failed_rollback(pool, admin: pog.Connection) -> Nil {
+  let app =
+    app(pool, fn(k) {
+      use <- once("rollback " <> k)
+      case k {
+        "raised" -> arm(Rollback)
+        _ -> arm(RollbackLost)
+      }
+      panic as "the application's own"
+    })
+  list.each(["raised", "returned"], fn(id) {
+    case first_try(app, app.step, id) {
+      Ok(Ok(runtime.Accepted(Nil))) -> Nil
+      other ->
+        panic as {
+          "a turn whose rollback failed ("
+          <> id
+          <> ") was retried, got "
+          <> string.inspect(other)
+        }
+    }
+  })
+  s.check(steps(admin) == 2, "each committed once")
+  io.println("Boundary: a turn whose rollback failed was retried")
+}
+
 /// The same raise inside an automatic delivery is not a callback failure.
 fn raise_in_delivery(pool, admin: pog.Connection) -> Nil {
   let app = app(pool, fn(_) { once("delivery", fn() { arm(Statement) }) })
@@ -444,6 +509,8 @@ pub fn main() -> Nil {
     terminated,
     raise_before_commit,
     raise_at_commit,
+    raise_at_begin,
+    failed_rollback,
     raise_in_delivery,
     reads,
     lost_at_commit,

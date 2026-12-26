@@ -1,7 +1,7 @@
 -module(shire_test_ffi).
 -export([socket/0, scenario/0, micros/0, raises/1, count/1, quietly/1, raised/1, granted_after/1]).
 -export([alone/1, dead/1, pool_shape/2, connection_shape/2, other_pool/0, unknown_pool/0, lead/1]).
--export([driver_raises/0, unstarted/0]).
+-export([driver_raises/0, unstarted/0, statements/1]).
 -export([raised_in/1, env/1, exists/1, read/1, os_pid/0, child/3, kill/1, running/1, places/1, one/1, wake/1, linked/1, heap/0, shared/1, copied/1]).
 env(Name) -> list_to_binary(os:getenv(binary_to_list(Name), "")).
 %% Run the test of this module that SHIRE_SCENARIO names.
@@ -201,4 +201,27 @@ granted_after(First) ->
 granted(Scope, N) ->
     receive {Scope, _} -> granted(Scope, N + 1)
     after 200 -> N
+    end.
+
+%% What Work returns, and the first 60 characters of each statement that this
+%% process gave to the driver meanwhile.
+statements(Work) ->
+    Self = self(),
+    Heard = spawn_link(fun() -> heard([]) end),
+    Sent = {pgo_handler, extended_query, 6},
+    erlang:trace_pattern(Sent, true, [local]),
+    erlang:trace(Self, true, [call, {tracer, Heard}]),
+    Result = Work(),
+    erlang:trace(Self, false, [call]),
+    erlang:trace_pattern(Sent, false, [local]),
+    Delivered = erlang:trace_delivered(Self),
+    receive {trace_delivered, Self, Delivered} -> ok end,
+    Heard ! {give, Self},
+    receive {Heard, Queries} -> {Result, Queries} end.
+
+heard(Queries) ->
+    receive
+        {trace, _, call, {_, _, [_, Query | _]}} ->
+            heard([string:slice(unicode:characters_to_binary(Query), 0, 60) | Queries]);
+        {give, To} -> To ! {self(), lists:reverse(Queries)}
     end.

@@ -183,7 +183,8 @@ without steps 1 and 2.
 1. Check the address and the ID, encode the command and find the instance. Wait
    for the instance's turn and then for a place in the context
    ([admission](#admission-and-retries)).
-2. Open a serializable transaction. One statement sets the limits (750 ms for a
+2. Open a serializable transaction, with its isolation level in the same
+   statement. One more sets the limits (750 ms for a
    lock, and [for a statement](#the-limit-of-a-call)), the search path, and a setting that marks the
    transaction as this turn's own. It names no table, so it cannot wait.
 3. One statement checks [the release](#the-release-fence), reads the clock,
