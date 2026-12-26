@@ -179,7 +179,7 @@ granted_after(First) ->
     Self = self(),
     Hold = fun() ->
         spawn_link(fun() ->
-            shire_admission:with_slot(Scope, caller, false, Until, fun() ->
+            shire_admission:with_slot(Scope, caller, false, 16, Until, fun() ->
                 Self ! {Scope, self()},
                 receive go -> {done, {ok, nil}} end
             end)
@@ -191,7 +191,7 @@ granted_after(First) ->
         <<"broken">> -> broken;
         <<"contended">> -> {contended, lock}
     end,
-    [Ended = shire_admission:with_slot(Scope, caller, true, Until, fun() -> Ended end)
+    [Ended = shire_admission:with_slot(Scope, caller, true, 16, Until, fun() -> Ended end)
      || _ <- lists:seq(1, 6)],
     Others = [Hold() || _ <- lists:seq(1, 12)],
     N = granted(Scope, 1),
