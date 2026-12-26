@@ -31,6 +31,7 @@ import shire/port.{type Postgres}
 import shire/runtime.{Accepted}
 import shire/workflow
 import slot_check
+import statements_check
 import telemetry_check
 import unread_check
 
@@ -49,6 +50,7 @@ pub fn main() -> Nil {
   crowded_check.run(pool, configured)
   idle_check.run(pool)
   slot_check.run(pool)
+  statements_check.run(pool)
   held_check.run(pool)
   telemetry_check.run(pool)
   integer_check.run(pool, configured)
