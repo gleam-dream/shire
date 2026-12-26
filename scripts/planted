@@ -11,6 +11,7 @@
 #        scripts/planted memory       those of the simulation
 #        scripts/planted twins        those that keep memory and PostgreSQL equal
 #        scripts/planted ports        what a port writes in `load`, and how it raises
+#        scripts/planted transactions how a transaction begins and ends
 #        scripts/planted admission    those of a context's places and its queues
 #        scripts/planted pages        those of a worker's page, without a database
 #        scripts/planted lanes        those of a page on PostgreSQL
@@ -303,6 +304,20 @@ memory() {
   without "a repeat is one by the store's receipt" every_cut_and_resumption_test "$simulator" 'before.recorded(saved.id)' 'saved.id == ""'
 }
 
+transactions() {
+  module=statements_check
+  without "a turn is serializable" isolated "$sql" 'Isolated("SERIALIZABLE, READ WRITE")' 'Isolated("REPEATABLE READ, READ WRITE")'
+  without "a read is serializable" isolated "$sql" 'Isolated("SERIALIZABLE, READ ONLY")' 'Isolated("REPEATABLE READ, READ ONLY")'
+  without "a survey is of one moment" isolated "$sql" 'Isolated("REPEATABLE READ, READ ONLY")' 'Isolated("READ COMMITTED, READ ONLY")'
+  without "a repair is of one moment" isolated "$sql" 'Isolated("REPEATABLE READ, READ WRITE")' 'Isolated("READ COMMITTED, READ WRITE")'
+  without "a fault is rolled back" undone "$sql" 'use _ <- result.try(end("ROLLBACK"))' ''
+  without "an exception is rolled back" undone src/shire_ffi.erl 'Then(),' '_ = Then,'
+  without "a failed COMMIT is told" refused "$sql" 'end("COMMIT") |> result.replace(value)' '{
+      let _ = end("COMMIT")
+      Ok(value)
+    }'
+}
+
 admission() {
   server=true
   module=admission_test
@@ -384,4 +399,4 @@ lanes() {
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
 }
 
-"${1:?name the guards: erasure, links, listeners, events, chains, twins, ports, replay, memory, admission, pages or lanes}"
+"${1:?name the guards: erasure, links, listeners, events, chains, twins, ports, replay, memory, transactions, admission, pages or lanes}"

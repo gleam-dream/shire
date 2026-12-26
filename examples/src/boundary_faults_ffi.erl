@@ -51,6 +51,21 @@ wrappers() ->
                   persistent_term:erase(boundary_faults_fault),
                   _ = '$boundary_query'(Pool, Sql, Arguments, Timeout),
                   convert_error(einval);
+              {rollback, Pid} when Pid =:= self(), Sql =:= <<\"ROLLBACK\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  _ = '$boundary_query'(Pool, Sql, Arguments, Timeout),
+                  convert_error(einval);
+              {rollback_lost, Pid} when Pid =:= self(), Sql =:= <<\"ROLLBACK\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  _ = '$boundary_query'(Pool, Sql, Arguments, Timeout),
+                  {error, query_timeout};
+              {'begin', Pid} when Pid =:= self(), binary_part(Sql, 0, 5) =:= <<\"BEGIN\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  convert_error(einval);
+              {slow, Pid} when Pid =:= self(), binary_part(Sql, 0, 5) =:= <<\"BEGIN\">> ->
+                  persistent_term:erase(boundary_faults_fault),
+                  timer:sleep(200),
+                  '$boundary_query'(Pool, Sql, Arguments, Timeout);
               _ -> '$boundary_query'(Pool, Sql, Arguments, Timeout)
           end."].
 
@@ -60,8 +75,11 @@ form(Source) ->
     Form.
 
 %% The calling process's next statement raises before it is sent
-%% (statement), or its next COMMIT is sent and then raises before the
-%% answer is read (commit).
+%% (statement), or its next COMMIT or ROLLBACK is sent and then raises before the
+%% answer is read (commit, rollback) or finds the connection closed
+%% (rollback_lost), or its next BEGIN raises before it is sent
+%% (begin) or takes 200 ms (slow).
+arm(starting) -> arm('begin');
 arm(Point) ->
     persistent_term:put(?FLAG, {Point, self()}),
     nil.

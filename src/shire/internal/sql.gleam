@@ -431,10 +431,10 @@ fn connected(
   let response =
     driver(fn() {
       use conn <- with_connection(call.pool, until)
-      meter.count(spent, meter.Attempt)
-      meter.stage(spent, meter.Running)
       let tx = Tx(conn, until, call.marked)
       use <- between(tx, mode)
+      meter.count(spent, meter.Attempt)
+      meter.stage(spent, meter.Running)
       use value <- result.map(work(tx))
       process.send(marker, Nil)
       meter.stage(spent, meter.Commit)
