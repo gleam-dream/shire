@@ -83,7 +83,9 @@ part_obligations() {
     sleep 0.05
   done
   if ! wait "$race"; then
-    tail -n 80 "$tmp/owing.log"
+    # A caller that fails is far above the end, among what the driver logged.
+    cat "$tmp/owing.log"
+    grep -A 12 "runtime error" "$tmp/owing.log" || true
     exit 1
   fi
   grep "^postgres:" "$tmp/owing.log"
