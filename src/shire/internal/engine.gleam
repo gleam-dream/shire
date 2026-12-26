@@ -901,6 +901,7 @@ pub opaque type Store(mode) {
     only: Option(List(String)),
     checked: Bool,
     pace: sql.Pace,
+    places: Int,
     observer: Option(meter.Observer),
     /// What a store that was not opened checks at its first call.
     first: Option(First),
@@ -948,6 +949,11 @@ pub fn within(store: Store(Postgres), ms: Int) -> Store(Postgres) {
   Store(..store, pace: sql.within(ms))
 }
 
+/// Admission takes 256 callers of a context, so more places would stay empty.
+pub fn places(store: Store(Postgres), most: Int) -> Store(Postgres) {
+  Store(..store, places: int.clamp(most, min: 1, max: 256))
+}
+
 /// The same store for a worker, whatever its owner's callers accept.
 pub fn working(store: Store(Postgres)) -> Store(Postgres) {
   Store(..store, pace: sql.worker)
@@ -976,7 +982,8 @@ fn call(
 ) -> Result(a, Fault) {
   let schema = store.program.schema
   use spent <- meter.run(store.observer, schema.name, what, ending)
-  let call = sql.call(pool, schema, store.pace, spent)
+  let call =
+    sql.Call(..sql.call(pool, schema, store.pace, spent), places: store.places)
   use _ <- result.try(opened(store, call))
   run(call)
 }
@@ -1041,6 +1048,7 @@ pub fn memory(program: Program(Memory(db)), db: db) -> Store(Memory(db)) {
     None,
     False,
     usual,
+    sql.usual_places,
     None,
     None,
   )
@@ -1827,7 +1835,19 @@ fn opening(
   db: Database(Postgres),
 ) -> Store(Postgres) {
   let lineage = reference.new()
-  Store(program, db, lineage, dict.new(), [], None, False, usual, None, None)
+  Store(
+    program,
+    db,
+    lineage,
+    dict.new(),
+    [],
+    None,
+    False,
+    usual,
+    sql.usual_places,
+    None,
+    None,
+  )
 }
 
 /// Open the store now, if that was left to its first call.

@@ -64,6 +64,7 @@ const scenarios = [
   #("dying", dying),
   #("endless", endless),
   #("crowd", crowd),
+  #("fewer", fewer),
   #("letters", letters),
   #("broken", broken),
 ]
@@ -618,6 +619,38 @@ fn crowd(w: World) -> Nil {
     <> " callers had its turn after "
     <> int.to_string(before)
     <> " of them, and one caller more was told Busy",
+  )
+}
+
+/// A store that allows three places has three turns at once, though the pool has
+/// connections for more, and so has a worker on it.
+fn fewer(w: World) -> Nil {
+  let store = runtime.places(w.store, at_most: 3)
+  let scope = #(pog.named_connection(w.pool), "lanes")
+  let ended = process.new_subject()
+  list.each(numbers(5), fn(n) {
+    process.spawn(fn() {
+      let name = "held" <> n
+      process.send(ended, runtime.submit(store, name, w.work, #(name, "x")))
+    })
+  })
+  until("two that wait", 3000, fn() { places(scope) == #(3, 2) })
+  // Those that had a place go, and the two others have theirs.
+  list.each(numbers(5), fn(_) { process.send(taken(w).go, Nil) })
+  list.each(numbers(5), fn(_) {
+    let assert Ok(_) = next(w, ended)
+  })
+  list.each(numbers(5), fn(n) { queued(w, "held" <> n, "later") })
+  let worker = worker(store, 20)
+  until("two deliveries that wait", 3000, fn() { places(scope).0 == 3 })
+  list.each(numbers(5), fn(_) {
+    let one = taken(w)
+    let assert True = places(scope).0 <= 3
+    process.send(one.go, Nil)
+  })
+  let assert Ok(Nil) = runtime.stop(worker)
+  io.println(
+    "postgres: a store that allows three places had three turns at once, called and delivered",
   )
 }
 

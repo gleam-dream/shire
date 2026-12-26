@@ -341,9 +341,9 @@ the application, or revoke its rights.
 
 ## Pool size and `Busy`
 
-On one VM Shire runs at most 16 transactions at a time per context and pool.
-It starts at eight, and gets fewer only while more than a third of the attempts
-are lost to conflicts. A pool larger than 16 helps if several contexts share it,
+On one VM Shire runs at most 16 transactions at a time per context and pool,
+or as many as [you allow](#more-or-fewer-places). It starts at eight, and gets fewer
+only while more than a third of the attempts are lost to conflicts. A pool larger than 16 helps if several contexts share it,
 or if the application asks its own queries on it.
 
 A delivery worker delivers up to 16 items side by side, one per workflow
@@ -437,6 +437,28 @@ throws them away as its calls meet them, and so clears the pool for your own
 queries too. **A pool that Shire does not use keeps them while it is busy**, and
 each query that gets one fails, with pgo 0.20: use the pool that you gave Shire,
 or start your own again after a restart.
+
+### More or fewer places
+
+`runtime.places(store, at_most: 32)` lets the context have 32 transactions at once
+on this pool instead of 16. It helps if turns mostly wait, for a slow COMMIT or a
+network, and hardly meet each other's rows. Commands a second of 64 callers on a
+pool of 64 connections ([what was run](RESULTS.md#more-places-for-a-context)):
+
+| Places | A COMMIT of 1.8 ms | A COMMIT of 5.8 ms |
+| ---: | ---: | ---: |
+| 16 | 4,221 | 2,083 |
+| 32 | 5,072 | 3,254 |
+| 64 | 4,980 | 3,275 |
+
+- **Give the pool as many connections**, and count them for every node. Read 16 as
+  your number wherever this guide plans connections.
+- **Do it only if `spent.place` is long** in the [events](#events) while
+  `conflicts` are few. A context that loses a third of its attempts narrows
+  whatever you allow.
+- **Give the same number to every store of the context on the pool**, the one in
+  the worker's start function too. Otherwise the smaller one narrows the others.
+- A smaller number leaves connections to other contexts on a shared pool.
 
 ### When a host vanishes
 

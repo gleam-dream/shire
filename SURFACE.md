@@ -140,7 +140,7 @@ outside a turn and answers with a `Fault`.
 | `open`, `connect`, `link` | Open a PostgreSQL store; connect an outlet's receiver and say which items may go side by side, or serve it by a link |
 | `unopened` | A store that is opened by its first call: the other side of a link |
 | `checked` | Check every `save`, and that each rule gives the same twice, in tests |
-| `within`, `observed` | The same store with another limit for each call, or with an observer |
+| `within`, `places`, `observed` | The same store with another limit for each call, another number of transactions at once, or an observer |
 | `submit` → `Outcome` (`Accepted`, `Owed`, `Refused`) | Run one command |
 | `settlement` → `Settlement` (`Open`, `Settled`) | What became of a command that was `Owed` |
 | `ready`, `deliver` → `Recorded`; `Ticket` with `due`, `workflow`, `id` | Deliver queued work by hand, in tests |
@@ -157,7 +157,7 @@ outside a turn and answers with a `Fault`.
 Here and in the other modules a time is a `Timestamp` and a length a `Duration`,
 both of `gleam_time`. What `telemetry.Spent` measures is in microseconds.
 
-`read`, `open`, `unopened`, `connect`, `link`, `within`, `observed`, the workers and the operations except `now` take
+`read`, `open`, `unopened`, `connect`, `link`, `within`, `places`, `observed`, the workers and the operations except `now` take
 only a PostgreSQL store or definition. `at` and `data` take only a memory store.
 The rest takes both.
 
