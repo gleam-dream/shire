@@ -66,7 +66,7 @@ at the end, beside nothing. `scripts/check <part>` runs one part alone, and
 | Releases and formats | `upgrade_safety`, `release_fence`, `new_case`, `formats`, `replies` in `examples/src/` | See [FAILURES.md](FAILURES.md#releases). |
 | Shire's own tables | `examples/src/catalog_checks.gleam` | `open` refuses each kind of change by hand and accepts an extra index. |
 | Worker and supervision | `automatic`, `runtime_checks`, `supervision`, `lanes`, `delivery_*` in `examples/src/` | Quarantine, repair and resume; two workers on one schema; order within an instance; restarts. |
-| A context's places | `test/admission_test.gleam`, `scripts/planted admission` (parts `library` and `unshared`) | A quarter of the attempts lost keeps a context wide, and half lost narrows it to one. Beside a full queue of callers the worker has every second place, and an attempt after a lost one goes in front. It counts places and no time. |
+| A context's places | `test/admission_test.gleam`, `scripts/planted admission` (parts `library` and `unshared`) | A quarter of the attempts lost keeps a context wide, and half lost narrows it to one. Beside a full queue of callers the worker has every second place, and an attempt after a lost one goes in front. A store's own number of places is the most that its context has. It counts places and no time. |
 | A worker's page | `test/page_test.gleam`, `lanes_check.gleam`, `scripts/planted pages` and `lanes` (parts `library`, `lanes`, `unshared` and `unlaned`) | Free lanes take the next items beside a turn that is held, never two of one instance, and what was passed over is next. A stop, a wake, a fault and a look that fails are noticed in a page that does not end. A receiver written by hand is called side by side for items of different names, and for one name one at a time. |
 | Outlets | `examples/src/handoff.gleam`, `payout.gleam`, `asking.gleam` | A lost acknowledgement repeats the call, not the effect, over a link and with a receiver written by hand. What an outside service answers is recorded once. |
 | Backup | `examples/src/recovery.gleam` with `pg_dump` and `pg_restore` | A restored schema replays its old turn. After a release that upgrades the command's codec it delivers its old deadline, replays that turn, and still knows its old IDs after pruning. |
@@ -336,6 +336,24 @@ clean turns keep more places open than such a row can use. Without a worker, at
 3,000 a second, ten pairs gave 791 and 718. The ratio of a pair was 0.98 in the median and between 0.58 and 1.44, but for one of 0.05 in
 which the machine stood still (load 52). In the five pairs at a load of 15 or less
 it was 0.82: expect to lose about a sixth.
+
+### More places for a context
+
+64 callers, each with one command after the other, for 4 seconds: a deposit to one of
+many accounts. PostgreSQL and the client were in containers on the machine above with
+six cores each, and the database was in memory, with a wait at each flush of the WAL
+instead of a disk. The pool had 64 connections in every run. Medians of three runs,
+the three numbers by turns, at a load average of 4 to 9:
+
+| `at_most` | A COMMIT of 1.8 ms: commands/s | attempts each | A COMMIT of 5.8 ms: commands/s | attempts each |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 4,221 | 1.06 | 2,083 | 1.28 |
+| 32 | 5,072 | 1.14 | 3,254 | 1.32 |
+| 64 | 4,980 | 1.27 | 3,275 | 1.42 |
+
+The accounts were spread, and the tables new. The number was changed in the source
+for these runs, before `runtime.places` was there. The generator is no part of
+the gate.
 
 ### Beside one slow item
 

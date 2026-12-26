@@ -26,6 +26,7 @@ fn with_slot(
   scope: String,
   who: Who,
   again: Bool,
+  most: Int,
   until: Int,
   work: fn() -> Attempt,
 ) -> Attempt
@@ -50,18 +51,28 @@ type Holder =
   #(String, Subject(Attempt))
 
 type Lane {
-  Lane(name: String, held: Subject(Holder), ended: Subject(#(String, Attempt)))
+  Lane(
+    name: String,
+    /// What the store allows.
+    most: Int,
+    held: Subject(Holder),
+    ended: Subject(#(String, Attempt)),
+  )
 }
 
 fn lane(name: String) -> Lane {
-  Lane(name, process.new_subject(), process.new_subject())
+  lane_of(name, 16)
+}
+
+fn lane_of(name: String, most: Int) -> Lane {
+  Lane(name, most, process.new_subject(), process.new_subject())
 }
 
 /// Ask for a place, in a process of its own.
 fn ask(lane: Lane, name: String, who: Who, again: Bool) -> Nil {
   process.spawn(fn() {
     let ended =
-      with_slot(lane.name, who, again, clock() + 600_000, fn() {
+      with_slot(lane.name, who, again, lane.most, clock() + 600_000, fn() {
         let verdict = process.new_subject()
         process.send(lane.held, #(name, verdict))
         process.receive_forever(verdict)
@@ -156,6 +167,31 @@ pub fn half_lost_narrows_the_context_test() {
   let lane = lane("half")
   let running = callers(lane, 250)
   let assert 1 = width(lane, running, 200, 2)
+}
+
+/// No turn of these is lost, so nothing but the store's number stops the context.
+fn widest(name: String, most: Int) -> Int {
+  let lane = lane_of(name, most)
+  width(lane, callers(lane, 250), 220, 1000)
+}
+
+pub fn a_context_gets_as_many_places_as_its_store_allows_test() {
+  let assert 16 = widest("sixteen", 16)
+  let assert 24 = widest("more", 24)
+  // It starts with eight, unless the store allows fewer.
+  let assert 3 = widest("fewer", 3)
+  let assert 1 = widest("one", 1)
+}
+
+pub fn a_store_that_allows_fewer_narrows_the_context_test() {
+  let lane = lane("two stores")
+  let running = callers(lane, 20)
+  let assert 8 = list.length(running)
+  queue(Lane(..lane, most: 2), "careful", Caller, False)
+  // Nobody is interrupted: the places go as turns end, and none is given again.
+  let assert #(8, 13) = places(lane.name)
+  list.each(list.take(running, 6), finish(lane, _, Done(Ok(Nil))))
+  let assert #(2, 13) = places(lane.name)
 }
 
 pub fn a_flood_of_callers_leaves_the_worker_its_places_test() {

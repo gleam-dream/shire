@@ -308,6 +308,8 @@ admission() {
   module=admission_test
   without "a place is worth some conflicts" a_quarter_lost_keeps_the_context_wide_test "$admission" 'score=S-2' 'score=S-12'
   without "a place that loses more than it brings goes" half_lost_narrows_the_context_test "$admission" 'limit=max(1,N-1)' 'limit=N'
+  without "as many places as the store allows" a_context_gets_as_many_places_as_its_store_allows_test "$admission" 'min(Most,N+1)' 'min(16,N+1)'
+  without "no more places than the store allows" a_store_that_allows_fewer_narrows_the_context_test "$admission" 'limit=min(Most,Lane#lane.limit)' 'limit=Lane#lane.limit'
   without "a queue for the worker" a_flood_of_callers_leaves_the_worker_its_places_test "$admission" 'W =:= Who' 'is_atom(W)'
   without "places go to both in turn" a_flood_of_callers_leaves_the_worker_its_places_test "$admission" 'W =/= Last' 'W =:= Last'
   without "no refusal after a lost attempt" a_full_queue_does_not_refuse_an_attempt_that_was_admitted_test "$admission" 'not Again andalso length' 'length'
@@ -381,6 +383,7 @@ lanes() {
   without "one name has one lane" letters "$engine" '|> result.map(name)' '|> result.replace(work.id)'
   without "an item without a name is not offered" letters "$engine" 'let _ = name(command)' ''
   without "a run after a broken constraint goes in front" broken "$sql" '|| call.marked' ''
+  without "the store's own number of places" fewer "$engine" 'places: store.places' 'places: sql.usual_places'
   without "a worker's own queue at admission" crowd "$sql" 'Some(_) -> Worker' 'Some(_) -> Caller'
 }
 
