@@ -2,13 +2,14 @@
 %% VMs. No command payload or pool connection is sent to the queue manager.
 -module(shire_admission).
 -behaviour(gen_server).
--export([start_link/0, with_key/4, with_slot/5, init/1, handle_call/3, handle_cast/2, handle_info/2]).
+-export([start_link/0, with_key/4, with_slot/6, init/1, handle_call/3, handle_cast/2, handle_info/2]).
 
 start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 
 %% The first `running` entries of the queue hold a place, the others wait.
-%% `last` is who got the latest place.
--record(lane, {limit, score = 0, running = 0, queue = [], last = worker}).
+%% `last` is who got the latest place, and `most` how many places the store of
+%% the latest attempt allows.
+-record(lane, {limit, score = 0, running = 0, queue = [], last = worker, most = 1}).
 -define(WAITING, 256).
 
 %% A key lane wraps a Result; a schema lane wraps one transaction attempt,
@@ -22,13 +23,13 @@ start_link() -> gen_server:start_link({local,?MODULE},?MODULE,[],[]).
 %% admitted before, so it goes in front and no full queue refuses it: its work is
 %% not thrown away.
 with_key(Key, Who, Until, Work) ->
-    enter({key,Key}, Who, false, Until, Work, {error,busy}).
-with_slot(Scope, Who, Again, Until, Work) ->
-    enter({schema,Scope}, Who, Again, Until, Work, {done,{error,busy}}).
+    enter({key,Key}, Who, false, 1, Until, Work, {error,busy}).
+with_slot(Scope, Who, Again, Most, Until, Work) ->
+    enter({schema,Scope}, Who, Again, Most, Until, Work, {done,{error,busy}}).
 
-enter(Key, Who, Again, Until, Work, Busy) ->
+enter(Key, Who, Again, Most, Until, Work, Busy) ->
     Token = make_ref(),
-    case acquire({take,Key,Token,Who,Again},Key,Token,shire_ffi:left(Until)) of
+    case acquire({take,Key,Token,Who,Again,Most},Key,Token,shire_ffi:left(Until)) of
         {ok,Server} ->
             try Work() of
                 Result ->
@@ -74,7 +75,7 @@ init([]) -> {ok,{#{},#{}}}.
 initial({key,_}) -> #lane{limit=1};
 initial({schema,_}) -> #lane{limit=8}.
 
-handle_call({take,K,T,Who,Again},From={Pid,_},State={Keys,Refs}) ->
+handle_call({take,K,T,Who,Again,Most},From={Pid,_},State={Keys,Refs}) ->
     Lane = maps:get(K,Keys,initial(K)),
     #lane{queue=Queue,running=N} = Lane,
     case not Again andalso length([W || {_,_,_,W} <- Queue, W =:= Who]) >= ?WAITING of
@@ -86,7 +87,7 @@ handle_call({take,K,T,Who,Again},From={Pid,_},State={Keys,Refs}) ->
                 true -> {Held,Waiting} = lists:split(N,Queue), Held ++ [Entry|Waiting];
                 false -> Queue ++ [Entry]
             end,
-            Next = grant(Lane#lane{queue=Queued}),
+            Next = grant(Lane#lane{queue=Queued,most=Most,limit=min(Most,Lane#lane.limit)}),
             {noreply,{Keys#{K => Next},Refs#{M => {K,T}}}}
     end.
 
@@ -109,7 +110,7 @@ adjust(_,conflict,L=#lane{score=S}) -> weigh(L#lane{score=S-2});
 adjust(_,success,L=#lane{score=S}) -> weigh(L#lane{score=S+1});
 adjust(_,neutral,L) -> L.
 
-weigh(L=#lane{score=S,limit=N}) when S >= 12 -> L#lane{limit=min(16,N+1),score=0};
+weigh(L=#lane{score=S,limit=N,most=Most}) when S >= 12 -> L#lane{limit=min(Most,N+1),score=0};
 weigh(L=#lane{score=S,limit=N}) when S =< -12 -> L#lane{limit=max(1,N-1),score=0};
 weigh(L) -> L.
 

@@ -139,6 +139,25 @@ pub fn within(store: Store(Postgres), limit: Duration) -> Store(Postgres) {
   engine.within(store, moment.milliseconds(limit))
 }
 
+/// The same store, whose context runs at most this many transactions at once on
+/// its pool, in this VM. A new store allows 16. The context starts with eight, or
+/// with this number if that is less, and gets the others while few attempts are
+/// lost to conflicts.
+///
+/// More help if turns mostly wait, for a slow COMMIT or a network, and hardly
+/// meet each other's rows. Each may hold a connection, so give the pool as many.
+/// More places also bring more conflicts: measure before you go above 32. Fewer
+/// leave connections to other contexts on the pool.
+///
+/// Give every store of the context on this pool the same number, the one that
+/// `supervised` opens too. They share the places, and a call narrows the context
+/// to what its own store allows. Less than 1 counts as 1, more than 256 as 256.
+///
+/// A worker keeps its 16 lanes for each queue, whatever the places.
+pub fn places(store: Store(Postgres), at_most most: Int) -> Store(Postgres) {
+  engine.places(store, most)
+}
+
 /// The same store, reporting each of its calls to the `telemetry.observer` of
 /// this name, once the call has given back its connection and its place. A
 /// worker on it reports its deliveries as calls, and also when it starts,

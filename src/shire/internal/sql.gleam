@@ -112,11 +112,16 @@ pub type Call {
     until: Int,
     begin: Int,
     attempts: Option(Int),
+    /// How many transactions its context may have at once on this pool.
+    places: Int,
     spent: Meter,
     /// An attempt ended as `Broken`, so the next ones can undo a save.
     marked: Bool,
   )
 }
+
+/// How many places a context has if its store does not say.
+pub const usual_places = 16
 
 /// A call that starts now.
 pub fn call(
@@ -126,7 +131,16 @@ pub fn call(
   spent: Meter,
 ) -> Call {
   let begin = clock() + pace.begin
-  Call(pool, schema, begin + pace.finish, begin, pace.attempts, spent, False)
+  Call(
+    pool:,
+    schema:,
+    until: begin + pace.finish,
+    begin:,
+    attempts: pace.attempts,
+    places: usual_places,
+    spent:,
+    marked: False,
+  )
 }
 
 /// The rest of a call whose receiver has acknowledged. Giving up now would
@@ -482,9 +496,16 @@ fn slot(
   scope: #(pog.Connection, String),
   who: Who,
   again: Bool,
+  most: Int,
   until: Int,
   work: fn() -> Attempt(a),
 ) -> Attempt(a)
+
+/// Wait for a place of the context. `again` is an attempt that was admitted before.
+fn placed(call: Call, again: Bool, work: fn() -> Attempt(a)) -> Attempt(a) {
+  let scope = #(call.pool, call.schema.name)
+  slot(scope, who(call), again, call.places, call.begin, work)
+}
 
 @external(erlang, "shire_admission", "with_key")
 fn queued(
@@ -506,7 +527,7 @@ pub fn instance(
 
 fn attempts(call: Call, work: fn(Tx) -> Result(a, Fault)) -> Result(a, Fault) {
   use call, again <- retry(call, 1)
-  use <- slot(#(call.pool, call.schema.name), who(call), again, call.begin)
+  use <- placed(call, again)
   transaction(call, work)
 }
 
@@ -605,7 +626,7 @@ pub fn snapshot(
   run: fn(Tx) -> Result(a, Fault),
 ) -> Result(a, Fault) {
   use call, again <- retry(call, 1)
-  use <- slot(#(call.pool, call.schema.name), who(call), again, call.begin)
+  use <- placed(call, again)
   let ended = {
     use tx <- transaction(call)
     use _ <- result.try(begin(tx, "SERIALIZABLE, READ ONLY"))

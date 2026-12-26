@@ -281,7 +281,7 @@ need no action.
 Admission is local to a VM and comes before a connection is taken
 ([`shire_admission.erl`](src/shire_admission.erl)). An instance runs one turn at
 a time. A context on one pool starts with eight places and has between one and
-sixteen. It gets fewer only while more than a third of its attempts are lost to
+sixteen, or as many as `runtime.places(store, at_most:)` allows. It gets fewer only while more than a third of its attempts are lost to
 conflicts, and more while fewer are: one step for each twelve clean attempts,
 of which a lost one takes back two. Turns that share no more than a page of an
 index lose less than that, and narrowing for them costs more than their
