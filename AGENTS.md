@@ -30,6 +30,7 @@ you change `src/`: it states the guarantees and how each is kept.
 | `pilot/` | A packaged application under a restricted database role |
 | `consumers/` | Three larger applications, each with its design and a report of what was hard. [`energy`](consumers/energy/README.md) is the most complete. |
 | `hosts/` | Several nodes in containers. Only `scripts/hosts` runs it; it needs Docker. |
+| `benchmarks/` | Shire beside Commanded and SQL by hand. Only `benchmarks/run` runs it; it needs Docker. |
 | `scripts/` | The gate and its tools |
 
 ## Commands

@@ -444,6 +444,7 @@ other caller's p95 was 1.0 ms in both cases.
 
 Hosts of their own, a real network, clocks that drift or step, power loss,
 schemas of production size, runs longer than a minute, several workers under
-sustained load, more commands than a context serves for longer than a few
-seconds, and any comparison with another implementation. Containers of
-one machine share its kernel, its clock and its disk.
+sustained load, and more commands than a context serves for longer than a few
+seconds. Containers of one machine share its kernel, its clock and its disk.
+[benchmarks](benchmarks/README.md) compares Shire with Commanded and with SQL by
+hand, on one laptop.
