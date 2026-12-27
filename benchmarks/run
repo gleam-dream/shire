@@ -1,0 +1,116 @@
+#!/usr/bin/env bash
+# Compare Shire with other ways to do the same work. See README.md.
+# Usage: benchmarks/run [system/workload ...]
+#
+# Each run has a PostgreSQL and a client of its own, in containers on a network
+# of this script's, which it removes. It is no part of the gate.
+# BENCH_ROUNDS (3), BENCH_SECONDS (6) and BENCH_RATE (500 commands a second).
+# BENCH_PHASES: some of "one many fixed".
+# BENCH_DISK=steady (the default) keeps the database in memory and makes every
+# flush of the WAL wait BENCH_FLUSH_US (1000, or several in one string). BENCH_DISK=real uses Docker's disk.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+source <(grep -E '^(erlang|postgres)_image=' hosts/containers.sh)
+all="sql/guarantee shire/guarantee commanded/guarantee
+  sql/rule shire/rule shire_keyed/rule commanded/rule sql_unlocked/rule
+  sql/transfer shire/transfer commanded/transfer commanded_tuned/transfer sql_unlocked/transfer"
+export BENCH_PHASES=${BENCH_PHASES:-one many fixed}
+delays=${BENCH_FLUSH_US:-1000}
+export BENCH_ROUNDS=${BENCH_ROUNDS:-3} BENCH_SECONDS=${BENCH_SECONDS:-6} BENCH_RATE=${BENCH_RATE:-500}
+# Word splitting is meant: one word is one run.
+read -r -d '' -a runs <<< "${*:-$all}" || true
+
+case "${BENCH_DISK:-steady}" in
+  # The first to commit waits, and those that come meanwhile share its flush, as
+  # on a disk that takes that long.
+  steady)
+    storage=(--tmpfs /var/lib/postgresql/data:size=3g)
+    flush=(-c commit_siblings=0)
+    ;;
+  real) storage=() flush=() delays=0 ;;
+  *) echo "run: BENCH_DISK is steady or real" >&2; exit 1 ;;
+esac
+
+name="shire-bench-$$-$RANDOM"
+folder=$(mktemp -d /tmp/shire.XXXXXXXX)
+discard() {
+  local left
+  docker rm -f -v "$name-db" "$name-client" > /dev/null 2>&1 || true
+  docker network rm "$name" > /dev/null 2>&1 || true
+  rm -rf -- "$folder"
+  if ! left=$(docker ps -aq --filter "name=$name" && docker network ls -q --filter "name=$name") 2> /dev/null \
+    || [[ -n "$left" ]]; then
+    echo "run: Docker did not say that all is removed. Later: docker rm -f -v $name-db $name-client; docker network rm $name" >&2
+  fi
+}
+trap discard EXIT
+trap 'exit 130' INT TERM HUP
+
+(cd benchmarks/gleam && gleam export erlang-shipment > /dev/null)
+nix shell --inputs-from . nixpkgs#beam29Packages.elixir nixpkgs#beam29Packages.erlang \
+  -c env MIX_ENV=prod bash -euo pipefail -c '
+    cd benchmarks/commanded
+    mix local.hex --force --if-missing > /dev/null
+    mix local.rebar --force --if-missing > /dev/null
+    mix deps.get > /dev/null
+    mix compile
+    mkdir -p "$1/commanded/consolidated"
+    cp -RL _build/prod/lib/. "$1/commanded/lib"
+    cp _build/prod/lib/bench_commanded/consolidated/* "$1/commanded/consolidated/"
+    beams=$(elixir -e "IO.puts(Path.dirname(to_string(:code.lib_dir(:elixir))))")
+    for part in elixir logger eex; do cp -RL "$beams/$part" "$1/commanded/lib/$part"; done
+  ' _ "$folder"
+cp -RL benchmarks/gleam/build/erlang-shipment "$folder/gleam"
+chmod -R u+w "$folder"
+
+mkdir -p benchmarks/results
+missing=
+results="benchmarks/results/$(date +%Y%m%d-%H%M%S).terms"
+docker network create "$name" > /dev/null
+
+# once <system> <workload> <round>
+once() {
+  local code start
+  docker run -d --pull never --name "$name-db" --network "$name" --cpuset-cpus 0-5 \
+    --shm-size 1g ${storage[@]+"${storage[@]}"} -e POSTGRES_PASSWORD=bench "$postgres_image" \
+    -c shared_buffers=1GB -c max_wal_size=2GB -c checkpoint_timeout=30min \
+    -c "commit_delay=$BENCH_FLUSH_US" ${flush[@]+"${flush[@]}"} > /dev/null
+  # While it makes its cluster, it listens on its socket only.
+  until docker exec "$name-db" pg_isready -q -h 127.0.0.1; do sleep 0.2; done
+  if [[ "$1" == commanded* ]]; then
+    code="$folder/commanded"
+    start="{ok, _} = application:ensure_all_started(bench_commanded), logger:set_primary_config(level, error), 'Elixir.Bench':main(), halt()."
+    paths="-pa /code/lib/*/ebin -pa /code/consolidated"
+  else
+    code="$folder/gleam"
+    start="{ok, _} = application:ensure_all_started(bench), bench:main(), halt()."
+    paths="-pa /code/*/ebin"
+  fi
+  docker create --pull never --name "$name-client" --network "$name" --cpuset-cpus 6-11 \
+    -e BENCH_HOST="$name-db" -e BENCH_SYSTEM="$1" -e BENCH_WORKLOAD="$2" -e BENCH_ROUND="$3" \
+    -e BENCH_SECONDS -e BENCH_PHASES -e BENCH_FLUSH_US -e BENCH_SETUP -e BENCH_RATE -e ERL_CRASH_DUMP_BYTES=0 -e START="$start" \
+    "$erlang_image" sh -c "exec erl +fnu -noshell $paths -eval \"\$START\"" > /dev/null
+  docker cp -q "$code/." "$name-client:/code"
+  docker start -a "$name-client" | tee "$folder/out" | grep -v '^{result' >&2 || true
+  grep '^{result' "$folder/out" >> "$results" || missing="$missing $1/$2:$3"
+  docker rm -f -v "$name-db" "$name-client" > /dev/null
+}
+
+for ((round = 1; round <= BENCH_ROUNDS; round++)); do
+  # Each round starts with another system, so that none always has one place.
+  for ((i = 0; i < ${#runs[@]}; i++)); do
+    run=${runs[(i + round - 1) % ${#runs[@]}]}
+    for BENCH_FLUSH_US in $delays; do
+      export BENCH_FLUSH_US
+      echo "round $round: $run, flush $BENCH_FLUSH_US us" >&2
+      once "${run%/*}" "${run#*/}" "$round"
+    done
+  done
+done
+erl -noshell -pa benchmarks/gleam/build/erlang-shipment/bench/ebin \
+  -eval "bench_report:main(\"$results\"), halt()."
+echo "$results"
+if [[ -n "$missing" ]]; then
+  echo "run: no result, and none in the tables, from (system/workload:round)$missing" >&2
+  exit 1
+fi

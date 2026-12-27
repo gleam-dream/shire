@@ -1,0 +1,11 @@
+name = "bench"
+version = "0.1.0"
+description = "Shire and hand-written SQL under the load that the comparison gives every system."
+target = "erlang"
+
+[dependencies]
+shire = { path = "../.." }
+gleam_stdlib = ">= 1.3.0 and < 2.0.0"
+gleam_erlang = ">= 1.3.0 and < 2.0.0"
+gleam_otp = ">= 1.3.0 and < 2.0.0"
+pog = ">= 4.1.0 and < 4.2.0"

@@ -153,6 +153,7 @@ PostgreSQL server tools. With Nix, `nix develop` supplies the project tools.
 | `scripts/qualify` | The gate, with what an event, an order and owed replies cost, and 100,000 simulated schedules |
 | `scripts/bench <module>` | One example module on its own cluster, for measurements |
 | `scripts/hosts` | Nodes that are killed, cut off or replaced, wrong clocks, and a failover, in containers of one machine. It needs Docker, and names an image that is missing. `--processes` needs no Docker. The gate only compiles it |
+| `benchmarks/run` | Shire beside Commanded and SQL by hand, in containers of one machine: [what it found](benchmarks/README.md). It needs Docker, and is no part of the gate |
 | `scripts/generate <project>` | Writes the Gleam code of a project's SQL files |
 | `scripts/docs` | Builds the HTML API reference with guide links pinned to the current commit |
 | `scripts/excerpts` | Compares the code in these documents with its sources |
