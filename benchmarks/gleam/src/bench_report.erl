@@ -16,25 +16,34 @@ table(Name, Flush, Runs) ->
                     lists:keymember(S, 2, Runs)],
     Commits = lists:sort([maps:get(commit, element(6, R)) || R <- Runs]),
     io:format("~n## ~s, flush waits ~b us, a commit takes ~b us~n~n"
-        "| System | Data | Commands/s, 32 callers | Carried through/s | Left at the end | p50 ms, one caller | p50 / p99 ms at the fixed rate | WAL bytes | Attempts | DB / client CPU us |~n"
-        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |~n",
+        "| System | Data | Commands/s, 32 callers | Accepted/s | Carried through/s | Left at the end | p50 ms, one caller | p50 / p99 ms at the fixed rate | WAL bytes | Attempts | DB / client CPU us |~n"
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |~n",
         [Name, Flush, middle(Commits)]),
     [row(S, [R || R <- Runs, element(2, R) == S]) || S <- Systems].
 
 row(System, Runs) ->
     Of = fun(Phase, Key) ->
-        lists:sort([maps:get(Key, proplists:get_value(Phase, element(7, R), #{}), 0) || R <- Runs])
+        lists:sort([maps:get(Key, proplists:get_value(Phase, element(7, R)))
+                    || R <- Runs, lists:keymember(Phase, 1, element(7, R))])
     end,
     Verdicts = lists:usort([element(5, R) || R <- Runs]),
-    io:format("| ~s | ~s | ~s | ~s | ~b | ~s | ~s / ~s | ~b | ~.2f | ~b / ~b |~n",
+    io:format("| ~s | ~s | ~s | ~s | ~s | ~s | ~s | ~s / ~s | ~s | ~s | ~s / ~s |~n",
         [System, lists:join(", ", [atom_to_list(V) || V <- Verdicts]),
-         range(Of(many, per_second)), range(Of(many, done_per_second)), middle(Of(many, left)),
-         ms(Of(one, p50)), ms(Of(fixed, p50)), ms(Of(fixed, p99)), middle(Of(many, wal)),
-         float(middle(Of(many, attempts))), middle(Of(many, db_cpu)), middle(Of(many, client_cpu))]).
+         range(Of(many, per_second)), range(Of(many, accepted_per_second)),
+         range(Of(many, done_per_second)), whole(Of(many, left)),
+         ms(Of(one, p50)), ms(Of(fixed, p50)), ms(Of(fixed, p99)), whole(Of(many, wal)),
+         shown("~.2f", Of(many, attempts), 1.0), whole(Of(many, db_cpu)), whole(Of(many, client_cpu))]).
 
+%% A phase that was not run has no numbers.
+range([]) -> "not run";
 range(Sorted) ->
     io_lib:format("~b (~b to ~b)", [middle(Sorted), hd(Sorted), lists:last(Sorted)]).
 
 middle(Sorted) -> lists:nth((length(Sorted) + 1) div 2, Sorted).
 
-ms(Sorted) -> io_lib:format("~.1f", [middle(Sorted) / 1000]).
+whole(Sorted) -> shown("~b", Sorted, 1).
+
+ms(Sorted) -> shown("~.1f", Sorted, 0.001).
+
+shown(_, [], _) -> "not run";
+shown(Format, Sorted, Unit) -> io_lib:format(Format, [middle(Sorted) * Unit]).

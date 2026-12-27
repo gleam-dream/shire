@@ -34,7 +34,7 @@ run(Step, Query, Check, Settled) ->
     Failed = lists:append([maps:get(failed, R) || R <- All]),
     Wrong = lists:sum([maps:get(wrong, R) || R <- All]),
     Found = [binary_to_integer(X) || X <- binary:split(Query(Check), <<",">>, [global])],
-    Verdict = verdict(Workload, Accepted, Failed, Wrong, Found),
+    Verdict = verdict(Workload, atomics:get(Counter, 1), Accepted, Failed, Wrong, Found),
     Line = {result, list_to_atom(os:getenv("BENCH_SYSTEM")), list_to_atom(Workload),
             number("BENCH_ROUND"), Verdict,
             #{flush => number("BENCH_FLUSH_US"), commit => Commit,
@@ -190,21 +190,31 @@ usage(Query) ->
     {match, [Cpu]} = re:run(Own, "usage_usec ([0-9]+)", [{capture, all_but_first, binary}]),
     [binary_to_integer(X) || X <- binary:split(Text, <<",">>, [global]) ++ [Cpu]].
 
-figures({#{latencies := L, elapsed := Elapsed, busy := Busy, left := Left, late := Late}, [Wal, Xids, Db, Client]}) ->
+figures({#{latencies := L, accepted := Accepted, elapsed := Elapsed, busy := Busy, left := Left, late := Late}, [Wal, Xids, Db, Client]}) ->
     Sorted = list_to_tuple(lists:sort(L)),
     N = tuple_size(Sorted),
     At = fun(P) -> element(max(1, ceil(N * P / 100)), Sorted) end,
     #{commands => N, per_second => N * 1000000 div Elapsed,
-      done_per_second => N * 1000000 div (Elapsed + Late), left => Left, p50 => At(50), p95 => At(95),
+      accepted_per_second => Accepted * 1000000 div Elapsed,
+      done_per_second => Accepted * 1000000 div (Elapsed + Late), left => Left, p50 => At(50), p95 => At(95),
       p99 => At(99), wal => Wal div N, attempts => round(100 * Xids / N) / 100,
       db_cpu => Db div N, client_cpu => Client div N, busy => Busy}.
 
 %% Every accepted command is there once, and no other.
-verdict("guarantee", Accepted, [], 0, [Accepted, Accepted, 0]) -> ok;
-%% Ten invoices for each customer, but for those the end cut off.
-verdict("rule", Accepted, [], 0, [Accepted, 0, Short]) when Short =< 16 -> ok;
+verdict("guarantee", _, Accepted, [], 0, [Accepted, Accepted, 0]) when Accepted > 0 -> ok;
+%% Each customer has what the limit leaves room for, also one who has nothing.
+verdict("rule", Commands, Accepted, [], 0, [Accepted, 0, _]) when Accepted > 0 ->
+    case room(Commands) of Accepted -> ok; _ -> wrong end;
 %% Money is moved as often as was said, none is made or lost, and none is owed.
-verdict("transfer", Accepted, [], 0, [Accepted, 0, 0]) -> ok;
-verdict("transfer", _, _, _, [_, Made, Below]) when Made =/= 0; Below > 0 -> rule_broken;
-verdict("rule", _, _, _, [_, Over, _]) when Over > 0 -> rule_broken;
-verdict(_, _, _, _, _) -> wrong.
+verdict("transfer", _, Accepted, [], 0, [Accepted, 0, 0]) when Accepted > 0 -> ok;
+verdict("transfer", _, _, _, _, [_, Made, Below]) when Made =/= 0; Below > 0 -> rule_broken;
+verdict("rule", _, _, _, _, [_, Over, _]) when Over > 0 -> rule_broken;
+verdict(_, _, _, _, _, _) -> wrong.
+
+%% How many of the first so many commands of `rule` are to be accepted: for each
+%% customer the first ten, whichever these are.
+room(Commands) ->
+    Each = lists:foldl(fun(N, Sent) ->
+        maps:update_with(key("rule", N), fun(S) -> S + 1 end, 1, Sent)
+    end, #{}, lists:seq(1, Commands)),
+    lists:sum([min(10, Sent) || Sent <- maps:values(Each)]).

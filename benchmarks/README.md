@@ -80,11 +80,11 @@ broke the rule in every run.
 
 - **With many callers Shire serves several times what Commanded does, and how
   many times depends on the disk.** With 32 callers it was 1.2 times as many
-  where a commit took 0.13 ms, 3.6 to 7.3 times at 1.4 to 1.5 ms, and 12 times
+  where a commit took 0.13 ms, 4.2 to 7.3 times at 1.4 to 1.5 ms, and 12 times
   at 4.6 ms.
-- **With one caller Commanded answers a little sooner:** after 2.0 to 2.7 ms, and
+- **With one caller Commanded answers a little sooner:** after 2.0 to 2.9 ms, and
   Shire after 2.8 to 3.1 ms.
-- **SQL by hand is faster than both** in most rows, and Shire costs two to four
+- **SQL by hand is faster than both** in most rows, and Shire costs two to three
   times its processor time in the database. With a commit of 4.6 ms the two
   serve as many.
 
@@ -125,28 +125,30 @@ echo "SELECT pg_logical_emit_message(true, 'bench', 'x')" | pgbench -n -c 1 -T 1
 
 ### `rule`, a flush waits 1 ms
 
-As above.
+500 commands a second at the fixed rate. A commit took 1.5 ms. Half of the commands
+are refused, as the limit asks.
 
 | System | Data | Commands/s, 32 callers | p50 ms, one caller | p50 / p99 ms, fixed rate | WAL bytes | Attempts | CPU µs, database / client |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sql` | right | 4,456 (4,273 to 4,492) | 2.6 | 2.1 / 8.7 | 425 | 1.00 | 392 / 470 |
-| `shire` | right | 2,557 (2,231 to 2,727) | 2.8 | 2.5 / 4.6 | 1,347 | 1.51 | 1,335 / 1,246 |
-| `shire_keyed` | right | 2,666 (2,033 to 3,182) | 3.0 | 2.5 / 6.7 | 1,084 | 1.16 | 1,140 / 1,034 |
-| `commanded` | right | 717 (713 to 717) | 2.7 | 1.9 / 2.4 | 1,237 | 1.00 | 1,186 / 1,175 |
-| `sql_unlocked` | **rule broken** | 6,624 (6,094 to 7,198) | 2.3 | 1.9 / 2.8 | 393 | 1.00 | 369 / 436 |
+| `sql` | right | 4,068 (4,054 to 4,123) | 2.8 | 2.0 / 3.7 | 443 | 1.00 | 387 / 468 |
+| `shire` | right | 2,828 (2,721 to 2,948) | 3.1 | 2.4 / 4.1 | 1,312 | 1.51 | 1,229 / 1,186 |
+| `shire_keyed` | right | 3,131 (3,051 to 3,141) | 3.1 | 2.5 / 4.2 | 962 | 1.06 | 895 / 878 |
+| `commanded` | right | 666 (663 to 666) | 2.9 | 2.1 / 2.6 | 1,244 | 1.00 | 1,177 / 1,196 |
+| `sql_unlocked` | **rule broken** | 7,013 (6,941 to 7,027) | 2.9 | 2.1 / 3.0 | 393 | 1.00 | 332 / 400 |
 
 ### `transfer`, a flush waits 1 ms
 
 The fixed rate is 100 transfers a second here. For Commanded the latencies end
-when the money has left the first account.
+when the money has left the first account. A transfer that is refused, because the
+payer has no money left, counts in neither speed.
 
 | System | Data | Accepted/s, 32 callers | Carried through/s | On its way after 4 s | p50 / p99 ms, fixed rate | WAL bytes | Transactions |
 | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `sql` | right | 7,119 (7,103 to 7,163) | the same | 0 | 4.7 / 11.7 | 490 | 1.00 |
-| `shire` | right | 3,256 (3,050 to 4,302) | the same | 0 | 4.9 / 13.8 | 922 | 1.32 |
-| `commanded` | right in the end | 631 (628 to 631) | 129 (127 to 130) | 2,504 | 1.9 / 5.6 | 3,195 | 5.99 |
-| `commanded_tuned` | right in the end | 626 (625 to 627) | 243 (241 to 248) | 2,458 | 2.8 / 6.3 | 2,451 | 2.02 |
-| `sql_unlocked` | **money made or lost** | 7,739 (6,745 to 7,759) | the same | 0 | 4.4 / 13.2 | 379 | 1.00 |
+| `sql` | right | 6,736 (6,724 to 6,764) | the same | 0 | 4.4 / 13.4 | 491 | 1.00 |
+| `shire` | right | 4,069 (3,166 to 4,316) | the same | 0 | 5.0 / 14.0 | 806 | 1.14 |
+| `commanded` | right in the end | 626 (625 to 628) | 126 (126 to 127) | 2,498 | 1.9 / 8.4 | 3,190 | 5.98 |
+| `commanded_tuned` | right in the end | 625 (616 to 625) | 244 (240 to 245) | 2,455 | 2.6 / 5.5 | 2,448 | 2.02 |
+| `sql_unlocked` | **money made or lost** | 7,241 (7,216 to 7,276) | the same | 0 | 4.7 / 13.6 | 379 | 1.00 |
 
 At 100 transfers a second both forms of Commanded kept up, with one on its way at
 the end. The processor time is left out: the harness counts events while it waits,
@@ -155,7 +157,7 @@ and only Commanded makes it wait.
 ### How to run it again
 
 Nothing else may work on the machine. A first try beside a compiler gave Shire
-298 transfers a second in one round, and SQL 1,810.
+298 commands a second in one round of `transfer`, and SQL 1,810.
 
 ```sh
 export BENCH_SECONDS=4
@@ -183,4 +185,4 @@ So it is the cost of a new installation that
 [RESULTS.md](../RESULTS.md) also names, and it goes as the journal grows. The speed
 varied too much between these rounds to say what it gains. The 1.51 of `shire` in
 `rule` was not taken apart. There, invoices of one customer do conflict, and with
-the customer as the instance it was 1.16.
+the customer as the instance it was 1.06.

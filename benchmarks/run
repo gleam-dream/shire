@@ -34,9 +34,14 @@ esac
 name="shire-bench-$$-$RANDOM"
 folder=$(mktemp -d /tmp/shire.XXXXXXXX)
 discard() {
+  local left
   docker rm -f -v "$name-db" "$name-client" > /dev/null 2>&1 || true
   docker network rm "$name" > /dev/null 2>&1 || true
   rm -rf -- "$folder"
+  if ! left=$(docker ps -aq --filter "name=$name" && docker network ls -q --filter "name=$name") 2> /dev/null \
+    || [[ -n "$left" ]]; then
+    echo "run: Docker did not say that all is removed. Later: docker rm -f -v $name-db $name-client; docker network rm $name" >&2
+  fi
 }
 trap discard EXIT
 trap 'exit 130' INT TERM HUP
@@ -59,6 +64,7 @@ cp -RL benchmarks/gleam/build/erlang-shipment "$folder/gleam"
 chmod -R u+w "$folder"
 
 mkdir -p benchmarks/results
+missing=
 results="benchmarks/results/$(date +%Y%m%d-%H%M%S).terms"
 docker network create "$name" > /dev/null
 
@@ -86,7 +92,7 @@ once() {
     "$erlang_image" sh -c "exec erl +fnu -noshell $paths -eval \"\$START\"" > /dev/null
   docker cp -q "$code/." "$name-client:/code"
   docker start -a "$name-client" | tee "$folder/out" | grep -v '^{result' >&2 || true
-  grep '^{result' "$folder/out" >> "$results" || echo "$1/$2 round $3 gave no result" >&2
+  grep '^{result' "$folder/out" >> "$results" || missing="$missing $1/$2:$3"
   docker rm -f -v "$name-db" "$name-client" > /dev/null
 }
 
@@ -104,3 +110,7 @@ done
 erl -noshell -pa benchmarks/gleam/build/erlang-shipment/bench/ebin \
   -eval "bench_report:main(\"$results\"), halt()."
 echo "$results"
+if [[ -n "$missing" ]]; then
+  echo "run: no result, and none in the tables, from (system/workload:round)$missing" >&2
+  exit 1
+fi
