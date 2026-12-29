@@ -87,17 +87,18 @@ fn worker(limit: Int) -> Loop {
     let _ = page.step(Rules(..rules, halted:))
     #(errors, idle)
   }
-  let assert Ok(started) = start(0, fn() { Nil }, [tick], [])
+  let assert Ok(started) = start(0, fn() { #(fn() { Nil }, [tick], []) })
   Loop(..loop, pid: started.pid)
 }
 
 @external(erlang, "shire_poller", "start")
 fn start(
   errors: Int,
-  lost: fn() -> Nil,
-  own: List(fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)),
-  others: List(fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)),
+  work: fn() -> #(fn() -> Nil, List(Loops), List(Loops)),
 ) -> actor.StartResult(Nil)
+
+type Loops =
+  fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)
 
 @external(erlang, "shire_poller", "stop")
 fn stop(worker: Pid) -> Result(Nil, Nil)
@@ -990,7 +991,7 @@ pub fn a_process_of_a_worker_gets_no_copy_of_the_store_test() {
       let _ = page.step(Rules(..rules, look:, deliver:, halted:))
       #(errors, idle)
     }
-    let assert Ok(started) = start(0, fn() { Nil }, [tick], [])
+    let assert Ok(started) = start(0, fn() { #(fn() { Nil }, [tick], []) })
     Loop(..loop, pid: started.pid)
   }
   list.each(["page", "look", "delivery", "receiver"], fn(what) {
@@ -1000,6 +1001,28 @@ pub fn a_process_of_a_worker_gets_no_copy_of_the_store_test() {
   assert shared(worker.pid)
   let assert Ok(Nil) = stop(worker.pid)
   until(fn() { !shared(worker.pid) })
+}
+
+@external(erlang, "shire_test_ffi", "kept")
+fn kept(worker: Pid) -> Int
+
+@external(erlang, "shire_test_ffi", "copied")
+fn copied(term: a) -> Int
+
+/// A worker has a loop for each queue, and each of them holds the store. It is
+/// kept once, however many they are.
+pub fn a_worker_keeps_its_store_once_test() {
+  let store = list.repeat("part", 100_000)
+  let loop = fn(errors, _, _) {
+    let assert ["part", ..] = store
+    #(errors, 60_000)
+  }
+  let assert Ok(started) =
+    start(0, fn() {
+      #(fn() { Nil }, list.repeat(loop, 5), list.repeat(loop, 5))
+    })
+  assert kept(started.pid) < copied(store) * 2
+  let assert Ok(Nil) = stop(started.pid)
 }
 
 /// What the store takes is given back when a worker is killed, too.

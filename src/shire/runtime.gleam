@@ -994,9 +994,7 @@ type Tick =
 @external(erlang, "shire_poller", "start")
 fn start_worker(
   errors: Int,
-  lost: fn() -> Nil,
-  own: List(Tick),
-  others: List(Tick),
+  work: fn() -> #(fn() -> Nil, List(Tick), List(Tick)),
 ) -> actor.StartResult(Nil)
 
 /// Install this child under an existing OTP supervisor after the pool.
@@ -1037,21 +1035,20 @@ pub fn supervised(
   let store = engine.working(store)
   supervision.worker(fn() {
     use Nil <- result.try(runnable(store, poll_ms))
-    let lost = fn() { engine.report(store, telemetry.PageLost) }
-    // A page has so many lanes. So each receiver has a loop of its own, and one
-    // that is away or slow for all its instances holds nothing else back.
-    let ticking = fn(queue) {
-      fn(errors, halted, woken) {
-        turn(queue, lost, errors, poll_ms, Signs(halted, woken))
+    // The worker makes its loops itself, from the one store that it keeps.
+    let work = fn() {
+      let lost = fn() { engine.report(store, telemetry.PageLost) }
+      // A page has so many lanes. So each receiver has a loop of its own, and
+      // one that is away or slow for all its instances holds nothing else back.
+      let ticking = fn(queue) {
+        fn(errors, halted, woken) {
+          turn(queue, lost, errors, poll_ms, Signs(halted, woken))
+        }
       }
+      let #(own, others) = engine.loops(store)
+      #(lost, list.map(own, ticking), list.map(others, ticking))
     }
-    let #(own, others) = engine.loops(store)
-    use started <- result.map(start_worker(
-      0,
-      lost,
-      list.map(own, ticking),
-      list.map(others, ticking),
-    ))
+    use started <- result.map(start_worker(0, work))
     engine.report(store, telemetry.WorkerStarted)
     started
   })

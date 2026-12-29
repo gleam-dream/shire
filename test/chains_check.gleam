@@ -375,10 +375,11 @@ type Looked {
 @external(erlang, "shire_poller", "start")
 fn start_loops(
   first: Int,
-  lost: fn() -> Nil,
-  own: List(fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)),
-  others: List(fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)),
+  work: fn() -> #(fn() -> Nil, List(Loops), List(Loops)),
 ) -> actor.StartResult(Nil)
+
+type Loops =
+  fn(Int, fn() -> Bool, fn() -> Nil) -> #(Int, Int)
 
 /// A loop looks again at once when another loop wakes it, also if its own look
 /// had begun before. One of another context is left alone. No loop here would
@@ -412,7 +413,9 @@ fn woken(_: World) -> Nil {
     list.sort(all, fn(a: Looked, b: Looked) { string.compare(a.loop, b.loop) })
   }
   let assert Ok(worker) =
-    start_loops(0, fn() { Nil }, [loop("a"), loop("b")], [loop("other")])
+    start_loops(0, fn() {
+      #(fn() { Nil }, [loop("a"), loop("b")], [loop("other")])
+    })
   let assert [Looked("a", 0, _) as a, Looked("b", 0, _) as b, other] =
     by_name([looked(), looked(), looked()])
   goes(other, False)

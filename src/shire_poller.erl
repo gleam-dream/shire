@@ -8,7 +8,7 @@
 %% the backlog.
 -module(shire_poller).
 -behaviour(gen_server).
--export([start/4, stop/1, safe_delivery/1, protect/1, call_within/2]).
+-export([start/2, stop/1, safe_delivery/1, protect/1, call_within/2]).
 -export([begin_task/2, end_task/1, event/1, each/3]).
 -export([init/1, handle_call/3, handle_cast/2, handle_info/2, terminate/2, format_status/1]).
 
@@ -27,9 +27,9 @@
 -record(loop, {tick, poll, timer, page, own, woken=false}).
 -record(state, {loops, flags, lost}).
 
-start(Initial, Lost, Own, Others) ->
-    Ticks = [{Tick, true} || Tick <- Own] ++ [{Tick, false} || Tick <- Others],
-    case gen_server:start_link(?MODULE, {Initial,Lost,Ticks}, []) of
+%% Work gives what a page's death runs and the loops of the two kinds.
+start(Initial, Work) ->
+    case gen_server:start_link(?MODULE, {Initial,Work}, []) of
         {ok,Pid} -> {ok,{started,Pid,nil}};
         _ -> {error,{init_failed,<<"cannot start delivery worker">>}}
     end.
@@ -204,20 +204,24 @@ ends_with(Caller, Receiver) ->
 
 %% The next turn is a tagged timer message, so unrelated messages neither
 %% cancel the wait nor force an early database poll.
-init({Initial,Given,Ticks}) ->
+init({Initial,Work}) ->
     process_flag(trap_exit,true),
-    {Lost, Kept} = shared({Given, Ticks}),
-    Numbered = lists:zip(lists:seq(1, length(Kept)), Kept),
+    {Lost, Ours, Others} = (shared(Work))(),
+    Ticks = [{Tick, true} || Tick <- Ours] ++ [{Tick, false} || Tick <- Others],
+    Numbered = lists:zip(lists:seq(1, length(Ticks)), Ticks),
     Loops = maps:from_list(
               [{N, schedule(N, #loop{tick=Tick, poll=Initial, own=Own}, 0)}
                || {N, {Tick, Own}} <- Numbered]),
     {ok,#state{loops=Loops, flags=atomics:new(1, []), lost=Lost}, hibernate}.
 
-%% Term, where every process reads it in place. The ticks hold the store, with
+%% Term, where every process reads it in place. The work holds the store, with
 %% all that the application's functions hold, and a process that is started with
 %% a function gets a copy of what is in it, without its sharing: a worker starts
 %% one for each look and several for each delivery. A term from here is not
 %% copied. It is erased when the worker is gone, in whatever way.
+%%
+%% The loops are made from it afterwards. Each holds the store, so if they were
+%% put here themselves, the store would be here once for each of them.
 shared(Term) ->
     Worker = self(),
     Key = {?MODULE, Worker},
